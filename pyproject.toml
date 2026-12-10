@@ -10,7 +10,6 @@ dependencies = [
     "psycopg[binary]==3.2.13",
     "sqlalchemy==2.0.48",
     "alembic==1.16.5",
-    "alembic==1.16.5",
 ]
 
 [project.scripts]
@@ -22,6 +21,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dataris"]
+
+[tool.hatch.build]
+include = ["src/dataris/migrations/**/*.py", "src/dataris/migrations/alembic.ini"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "src/dataris/schemas" = "src/dataris/schemas"

@@ -16,6 +16,8 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+.compose-test/
+.local-certificates/
 
 # Temporary files
 *.tmp

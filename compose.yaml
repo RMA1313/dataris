@@ -1,0 +1,77 @@
+services:
+  dataris:
+    image: dataris:${DATARIS_IMAGE_TAG:-0.1.0}
+    build:
+      context: .
+    profiles: ["runtime"]
+    command: ["--help"]
+    environment:
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_DATABASE_SCHEMA: ${DATARIS_DATABASE_SCHEMA:-public}
+      DATARIS_MIGRATION_DATABASE: ${DATARIS_MIGRATION_DATABASE:-${DATARIS_POSTGRES_DB:-dataris}}
+      DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
+      DATARIS_POSTGRES_HOST: ${DATARIS_POSTGRES_HOST:-postgres}
+    volumes:
+      - type: bind
+        source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to a local config directory}
+        target: /run/config
+        read_only: true
+      - postgres-certificates:/run/certificates:ro
+      - type: bind
+        source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to a persistent local data directory}
+        target: /var/lib/dataris
+
+  postgres:
+    profiles: ["local-database"]
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: ${DATARIS_POSTGRES_DB:-dataris}
+      POSTGRES_USER: ${DATARIS_POSTGRES_USER:-dataris}
+      POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - postgres-certificates:/run/certificates:ro
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/certificates/server.crt
+      - -c
+      - ssl_key_file=/run/certificates/server.key
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  certificate-init:
+    image: python:3.12.13-slim-bookworm
+    profiles: ["certificate-init"]
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        apt-get update -qq && apt-get install -y -qq openssl >/dev/null &&
+        openssl req -x509 -newkey rsa:2048 -nodes -days 30
+        -keyout /certificates/ca.key -out /certificates/ca.crt
+        -subj '/CN=Dataris Local Test CA'
+        -addext 'basicConstraints=critical,CA:TRUE' &&
+        openssl req -newkey rsa:2048 -nodes -days 30
+        -keyout /certificates/server.key -out /tmp/server.csr
+        -subj '/CN=postgres' &&
+        printf 'subjectAltName=DNS:postgres\\n' >/tmp/server.ext &&
+        openssl x509 -req -in /tmp/server.csr -CA /certificates/ca.crt
+        -CAkey /certificates/ca.key -CAcreateserial -days 30
+        -extfile /tmp/server.ext -out /certificates/server.crt &&
+        chmod 600 /certificates/server.key &&
+        chown 999:999 /certificates/server.key /certificates/server.crt &&
+        chmod 644 /certificates/ca.crt &&
+        rm -f /certificates/ca.key /certificates/ca.srl
+    volumes:
+      - postgres-certificates:/certificates
+
+volumes:
+  postgres-data:
+  postgres-certificates:

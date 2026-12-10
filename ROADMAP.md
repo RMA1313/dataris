@@ -37,7 +37,7 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M01-T04 | Logging & Execution Boundary | done |
 | M01-T05 | PostgreSQL Connectivity | done |
 | M01-T06 | Migration Infrastructure | done |
-| M01-T07 | Development & Deployment Environment | not started |
+| M01-T07 | Development & Deployment Environment | done |
 | M01-T08 | Runtime Integration & Verification | not started |
 
 ## M00 — Engineering Foundation
