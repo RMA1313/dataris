@@ -284,3 +284,88 @@ def test_package_extension_uses_single_assertion_representation(metadata_fixture
     )
     assert "assertions" in descriptor["dataris:metadata"]
     assert "claims" not in descriptor["dataris:metadata"]
+
+
+def test_workbook_structure_observation_has_reusable_shape(
+    validator_factory, metadata_fixture_directory
+):
+    descriptor = json.loads(
+        (metadata_fixture_directory / "datapackage.json").read_text(encoding="utf-8")
+    )
+    structure = descriptor["resources"][1]["dataris:structures"]
+    validator = validator_factory("dataris-metadata-extension.schema.json")
+    validator.validate({"structures": structure})
+    for invalid in (
+        {**structure, "sheet_order": -1},
+        {**structure, "worksheets": []},
+        {**structure, "cached_values": "maybe"},
+        {**structure, "unexpected": True},
+    ):
+        assert not validator.is_valid({"structures": invalid})
+
+
+def test_contract_compatibility_examples_use_previously_valid_instances():
+    """Structural checks cannot determine whether changed semantics remain compatible."""
+    legacy_consumer = Draft7Validator(
+        {
+            "type": "object",
+            "required": ["name", "resources"],
+            "properties": {
+                "name": {"type": "string"},
+                "resources": {"type": "array"},
+            },
+            "additionalProperties": False,
+        }
+    )
+    new_consumer = Draft7Validator(
+        {
+            "type": "object",
+            "required": ["name", "resources"],
+            "properties": {
+                "name": {"type": "string"},
+                "resources": {"type": "array"},
+                "title": {"type": "string"},
+            },
+            "additionalProperties": False,
+        }
+    )
+    old_instance = {"name": "synthetic", "resources": []}
+    new_instance = {**old_instance, "title": "Synthetic"}
+    assert new_consumer.is_valid(old_instance)  # Forward: new reader accepts old data.
+    assert legacy_consumer.is_valid(old_instance)
+    assert not legacy_consumer.is_valid(new_instance)  # Closed schema blocks optional additions.
+    open_legacy_consumer = Draft7Validator(
+        {
+            "type": "object",
+            "required": ["name", "resources"],
+            "properties": {
+                "name": {"type": "string"},
+                "resources": {"type": "array"},
+            },
+        }
+    )
+    assert open_legacy_consumer.is_valid(new_instance)  # Backward when unknown fields are allowed.
+
+    required_property_schema = {
+        **new_consumer.schema,
+        "required": ["name", "resources", "title"],
+    }
+    assert not Draft7Validator(required_property_schema).is_valid(old_instance)
+    assert Draft7Validator(required_property_schema).is_valid(new_instance)
+
+    open_enum = Draft7Validator({"type": "string", "enum": ["csv", "json"]})
+    restricted_enum = Draft7Validator({"type": "string", "enum": ["csv"]})
+    previously_valid_value = "json"
+    assert open_enum.is_valid(previously_valid_value)
+    assert not restricted_enum.is_valid(previously_valid_value)
+
+    string_field = Draft7Validator({"type": "string"})
+    integer_field = Draft7Validator({"type": "integer"})
+    previously_valid_field = "42"
+    assert string_field.is_valid(previously_valid_field)
+    assert not integer_field.is_valid(previously_valid_field)
+
+    local_time = Draft7Validator({"type": "string", "description": "Local wall-clock time."})
+    utc_time = Draft7Validator({"type": "string", "description": "Interpreted as UTC."})
+    assert local_time.is_valid("09:00") and utc_time.is_valid("09:00")
+    # Structural validity cannot establish semantic compatibility; review is required.

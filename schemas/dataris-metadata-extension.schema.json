@@ -1,12 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://dataris.example/schemas/dataris-metadata-extension.schema.json",
-  "title": "Dataris metadata attribution extension",
-  "description": "Portable assertion envelope for authority, scope, language, and evidence absent from Data Package metadata.",
+  "$id": "https://dataris.invalid/schemas/dataris-metadata-extension.schema.json",
+  "title": "Dataris metadata and structural observation extensions",
+  "description": "Portable assertion attribution and format-specific structural observations not covered by Data Package or native resource descriptors.",
   "type": "object",
   "minProperties": 1,
   "properties": {
     "assertions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/assertion"}},
+    "structures": {"$ref": "#/$defs/workbook_structure"},
     "dataset_ref": {"$ref": "#/$defs/non_blank"},
     "snapshot_ref": {"$ref": "#/$defs/non_blank"},
     "acquisition_evidence_ref": {"$ref": "#/$defs/non_blank"},
@@ -52,6 +53,22 @@
         {"if": {"properties": {"authority": {"enum": ["translated", "transliterated"]}}, "required": ["authority"]}, "then": {"required": ["language", "method"]}},
         {"if": {"properties": {"authority": {"not": {"const": "unknown"}}}, "required": ["authority"]}, "then": {"required": ["evidence_ref"]}}
       ]
+    },
+    "workbook_structure": {
+      "type": "object",
+      "required": ["worksheets", "sheet_order"],
+      "properties": {
+        "worksheets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/non_blank"}, "uniqueItems": true},
+        "sheet_order": {"type": "integer", "minimum": 0},
+        "hidden_sheets": {"type": "array", "items": {"$ref": "#/$defs/non_blank"}, "uniqueItems": true},
+        "multiple_independent_tables": {"type": "boolean"},
+        "metadata_sheet": {"$ref": "#/$defs/non_blank"},
+        "merged_ranges": {"type": "array", "items": {"$ref": "#/$defs/non_blank"}, "uniqueItems": true},
+        "formula_cells": {"type": "array", "items": {"$ref": "#/$defs/non_blank"}, "uniqueItems": true},
+        "cached_values": {"enum": ["present", "not present", "unknown"]},
+        "evidence_ref": {"$ref": "#/$defs/non_blank"}
+      },
+      "additionalProperties": false
     }
   }
 }

@@ -4,7 +4,7 @@
       "contract_version": "1.0",
       "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1",
       "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"},
-      "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"},
+      "fingerprint": {"specification": "dataris-processing-v2", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"},
       "started_at": "2025-01-01T00:00:00Z",
       "completed_at": "2025-01-01T00:01:00Z",
       "outcome": "succeeded",
@@ -22,7 +22,7 @@
       "contract_version": "1.0",
       "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b7",
       "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "extraction"},
-      "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "reuse_eligibility": "unknown", "limitation": "Dependency identity is incomplete."},
+      "fingerprint": {"specification": "dataris-processing-v2", "algorithm": "sha-256", "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "reuse_eligibility": "unknown", "limitation": "Dependency identity is incomplete."},
       "started_at": "2025-01-01T00:00:00Z",
       "completed_at": "2025-01-01T00:01:00Z",
       "outcome": "failed",
@@ -34,7 +34,7 @@
     }
   ],
   "invalid": [
-    {"name": "succeeded_without_outputs", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "succeeded", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": ["evidence:run"]}},
-    {"name": "failed_claims_reusable_output", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "failed", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": [], "limitations": ["Failed."]}}
+    {"name": "succeeded_without_outputs", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v2", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "succeeded", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": ["evidence:run"]}},
+    {"name": "failed_claims_reusable_output", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v2", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "failed", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": [], "limitations": ["Failed."]}}
   ]
 }

@@ -22,7 +22,7 @@
       "type": "object",
       "required": ["specification", "algorithm", "value", "reuse_eligibility"],
       "properties": {
-        "specification": {"const": "dataris-processing-v1"},
+        "specification": {"const": "dataris-processing-v2"},
         "algorithm": {"const": "sha-256"},
         "value": {"$ref": "asset.schema.json#/$defs/sha256"},
         "reuse_eligibility": {"enum": ["eligible_for_evaluation", "ineligible", "unknown"]},

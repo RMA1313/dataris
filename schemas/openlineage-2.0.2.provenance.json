@@ -1,0 +1,10 @@
+{
+  "schema_url": "https://openlineage.io/spec/2-0-2/OpenLineage.json",
+  "source_url": "https://openlineage.io/spec/2-0-2/OpenLineage.json",
+  "upstream_repository": "https://github.com/OpenLineage/OpenLineage/blob/main/spec/OpenLineage.json",
+  "version": "2.0.2",
+  "license": "Apache-2.0",
+  "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+  "sha256": "69f68bee00b9beac88a87059c0102410e7bb05f3f43c46d02a0409831eceb0d2",
+  "dependencies": []
+}

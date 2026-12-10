@@ -10,7 +10,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 
 | Milestone | Outcome | Status |
 | --- | --- | --- |
-| M00 | Engineering Foundation | in progress |
+| M00 | Engineering Foundation | done |
 | M01 | Repository & Runtime | not started |
 | M02 | Source & Dataset Registry | not started |
 | M03 | Storage & Asset Management | not started |
@@ -45,4 +45,6 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M00-T12 | Define provenance and processing identity | done |
 | M00-T13 | Define delivery and publication contract | done |
 | M00-T14 | Define execution and operational contract | done |
-| M00-T15 | Integrate contracts and verify the baseline | not started |
+| M00-T15 | Integrate contracts and verify the baseline | done |
+
+M00-T15 closeout verifies the coherent synthetic acquisition-to-delivery chain, project-isolated fitness and authorization, package/manifest fixity, pinned offline OpenLineage 2.0.2 validation, representative schema compatibility behavior, and the historical regression baseline. Locked pytest passes (111 tests); Ruff checks, the measurement interoperability experiment, lock check, and diff checks pass. OpenLineage remains an exchange format; runtime emission, production acquisition/delivery, databases, and orchestration are deferred to their planned runtime work.

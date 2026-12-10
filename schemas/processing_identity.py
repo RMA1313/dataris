@@ -1,4 +1,4 @@
-"""Deterministic processing fingerprints for the dataris-processing-v1 contract."""
+"""Deterministic processing fingerprints for the dataris-processing-v2 contract."""
 
 import hashlib
 import json
@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-FINGERPRINT_SPECIFICATION = "dataris-processing-v1"
+FINGERPRINT_SPECIFICATION = "dataris-processing-v2"
 _NON_SEMANTIC_KEYS = frozenset(
     {
         "attempt_id",
@@ -38,32 +38,42 @@ def processing_fingerprint(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(FINGERPRINT_SPECIFICATION.encode("ascii") + b"\0" + encoded).hexdigest()
 
 
-def unordered_dependencies(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def unordered_dependencies(items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Return a canonical order for dependencies whose order is explicitly immaterial."""
-    normalized = [_normalize(item) for item in items]
-    return sorted(normalized, key=lambda item: json.dumps(item, ensure_ascii=False, sort_keys=True))
+    return sorted(
+        items,
+        key=lambda item: json.dumps(_normalize(item), ensure_ascii=False, sort_keys=True),
+    )
 
 
 def _normalize(value: Any) -> Any:
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
+    if value is None:
+        return ["null"]
+    if isinstance(value, bool):
+        return ["boolean", value]
+    if isinstance(value, str):
+        return ["string", value]
+    if isinstance(value, int):
+        return ["integer", str(value)]
     if isinstance(value, Decimal):
         if not value.is_finite():
             raise ValueError("Decimal values must be finite")
-        return {"$decimal": str(value)}
+        return ["decimal", str(value)]
     if isinstance(value, datetime):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("Datetime values must include a timezone")
         utc_value = value.astimezone(UTC).isoformat(timespec="microseconds")
-        return {"$datetime": utc_value.replace("+00:00", "Z")}
+        return ["datetime", utc_value.replace("+00:00", "Z")]
     if isinstance(value, date):
-        return {"$date": value.isoformat()}
+        return ["date", value.isoformat()]
     if isinstance(value, float):
         raise TypeError("Float values are unsupported; use Decimal or an explicitly typed string")
     if isinstance(value, Mapping):
         if not all(isinstance(key, str) for key in value):
             raise TypeError("Mapping keys must be strings")
-        return {key: _normalize(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_normalize(item) for item in value]
+        return ["object", [[key, _normalize(value[key])] for key in sorted(value)]]
+    if isinstance(value, list):
+        return ["list", [_normalize(item) for item in value]]
+    if isinstance(value, tuple):
+        return ["tuple", [_normalize(item) for item in value]]
     raise TypeError(f"Unsupported fingerprint value: {type(value).__name__}")

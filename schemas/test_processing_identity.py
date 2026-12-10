@@ -94,6 +94,20 @@ def test_exact_decimal_values_are_retained(semantic_inputs):
 
 
 @pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (Decimal("1"), {"$decimal": "1"}),
+        (date(2025, 1, 1), {"$date": "2025-01-01"}),
+        (True, 1),
+        (["value"], ("value",)),
+        (["a", "b"], {"0": "a", "1": "b"}),
+    ],
+)
+def test_supported_types_and_structures_have_distinct_fingerprints(first, second):
+    assert processing_fingerprint({"value": first}) != processing_fingerprint({"value": second})
+
+
+@pytest.mark.parametrize(
     "value",
     [0.1, float("nan"), {1: "non-string key"}, {"values": {"ambiguous", "set"}}, b"bytes"],
 )
@@ -125,7 +139,7 @@ def test_processing_schema_covers_multiple_inputs_and_outputs(validator_factory)
             "operation": "integration",
         },
         "fingerprint": {
-            "specification": "dataris-processing-v1",
+            "specification": "dataris-processing-v2",
             "algorithm": "sha-256",
             "value": "a" * 64,
             "reuse_eligibility": "eligible_for_evaluation",
