@@ -1,2 +1,3 @@
-province,population
-نمونه,100
+کد,amount,nullable,note
+001,12345678901234567890.10,,
+002,0.10,NULL,متن

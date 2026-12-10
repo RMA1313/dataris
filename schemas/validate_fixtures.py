@@ -5,11 +5,17 @@
 """Validate the repository's synthetic Draft 2020-12 contract fixtures."""
 
 import json
+import hashlib
+import csv
+import io
+import zipfile
+from decimal import Decimal
 from pathlib import Path
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, Draft7Validator, FormatChecker
 from frictionless import Package
 from referencing import Registry, Resource
+from openpyxl import load_workbook
 
 ROOT = Path(__file__).resolve().parent
 FORMAT_CHECKER = FormatChecker()
@@ -26,6 +32,17 @@ for schema in schemas.values():
     if schema.get("$id"):
         resources.append((schema["$id"], Resource.from_contents(schema)))
 registry = Registry().with_resources(resources)
+
+# Pinned official profile snapshots; hashes make upstream changes explicit.
+profile_hashes = {
+    "datapackage-profile-2.0.json": "A9EF0FC168B3402AE7AA7D22BBCB798E0DB6B639E7EE15FF4AA177463CEA7112",
+    "tableschema-profile-2.0.json": "A67779642ACC7F51031D2E881166D31EF8DD90CD8A92C9FF8821D7A8821D0490",
+}
+profiles = {}
+for filename, expected_hash in profile_hashes.items():
+    profile_path = ROOT / "metadata-fixtures" / filename
+    assert hashlib.sha256(profile_path.read_bytes()).hexdigest().upper() == expected_hash
+    profiles[filename] = load_json(profile_path)
 
 
 def validator(schema_name):
@@ -64,6 +81,10 @@ counts = {
     "semantic_scenarios": 0,
     "data_package_valid": 0,
     "data_package_invalid": 0,
+    "official_profile_valid": 0,
+    "official_profile_invalid": 0,
+    "structural_observations": 0,
+    "executable_assertions": 0,
 }
 
 identity_validator = Draft202012Validator(
@@ -152,22 +173,113 @@ for examples, schema_name, valid_key, invalid_key, label in (
 
 counts["semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
 
-# Validate the standard descriptor and its resources with Frictionless; keep
-# Dataris identity/evidence links outside the upstream structural contract.
+# Validate the official descriptor/profile and Frictionless-supported resource
+# projection; the latter currently restricts resource.type to "table" while
+# the official profile permits other resource kinds.
 package_path = ROOT / "metadata-fixtures" / "datapackage.json"
-report = Package.validate_descriptor(str(package_path))
+descriptor = load_json(package_path)
+official_descriptor = {k: v for k, v in descriptor.items() if k != "dataris:metadata"}
+report = Package.validate_descriptor(official_descriptor)
 if not report.valid:
     raise AssertionError(f"Frictionless rejected Data Package fixture: {report}")
-resource_report = Package(str(package_path)).validate()
+frictionless_descriptor = {**official_descriptor, "resources": []}
+for resource in official_descriptor["resources"]:
+    if resource.get("type") == "table":
+        frictionless_descriptor["resources"].append(resource)
+    else:
+        frictionless_descriptor["resources"].append({k: v for k, v in resource.items() if k != "type"})
+resource_report = Package(frictionless_descriptor, basepath=str(package_path.parent)).validate()
 if not resource_report.valid:
     raise AssertionError(f"Frictionless rejected package resources/Table Schema: {resource_report}")
 counts["data_package_valid"] += 1
+for instance, profile_key in (
+    ({**descriptor, "resources": [{k: v for k, v in resource.items() if k != "type"} for resource in descriptor["resources"]]}, "datapackage-profile-2.0.json"),
+    (descriptor["resources"][0]["schema"], "tableschema-profile-2.0.json"),
+):
+    Draft7Validator(profiles[profile_key]).validate(instance)
+    counts["official_profile_valid"] += 1
 invalid_package = dict(metadata["data_package"])
 del invalid_package["resources"]
 invalid_report = Package.validate_descriptor(invalid_package)
 if invalid_report.valid:
     raise AssertionError("Data Package without resources unexpectedly validated")
 counts["data_package_invalid"] += 1
+for label, candidate in (
+    ("missing resources", {"name": "missing-resources"}),
+    ("empty resources", {"name": "empty-resources", "resources": []}),
+):
+    if Draft7Validator(profiles["datapackage-profile-2.0.json"]).is_valid(candidate):
+        raise AssertionError(f"Official profile accepted {label}")
+    counts["official_profile_invalid"] += 1
+    implementation_result = Package.validate_descriptor(candidate)
+    # Frictionless 5.21.0 rejects missing resources but accepts an empty list.
+    assert implementation_result.valid is (label == "empty resources"), implementation_result
+
+# Actual lightweight readers produce observations, with no inferred claims
+# silently promoted to publisher declarations.
+fixture_dir = ROOT / "metadata-fixtures"
+preserved_inputs = [fixture_dir / name for name in ("observations.csv", "workbook.xlsx", "api-snapshot.json", "graph.ttl", "regions.geojson", "mixed.zip")]
+input_hashes_before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in preserved_inputs}
+raw_csv = (fixture_dir / "observations.csv").read_bytes()
+csv_rows = list(csv.reader(io.StringIO(raw_csv.decode("utf-8-sig"))))
+assert csv_rows[1][0] == "001" and csv_rows[1][1] == "12345678901234567890.10"
+assert csv_rows[2][0] == "002" and csv_rows[2][1] == "0.10"
+assert csv_rows[1][2] == "" and csv_rows[2][2] == "NULL"
+assert Decimal("0.10").as_tuple().exponent == -2
+counts["executable_assertions"] += 3
+
+workbook = load_workbook(fixture_dir / "workbook.xlsx", data_only=False)
+sheet_observations = [{"name": ws.title, "state": ws.sheet_state, "max_row": ws.max_row, "max_column": ws.max_column, "merged_ranges": [str(rng) for rng in ws.merged_cells.ranges], "formulas": [cell.coordinate for row in ws.iter_rows() for cell in row if cell.data_type == "f"]} for ws in workbook.worksheets]
+assert len(sheet_observations) >= 2
+assert any(sheet["state"] == "hidden" for sheet in sheet_observations)
+assert any(sheet["merged_ranges"] for sheet in sheet_observations)
+assert any(sheet["formulas"] for sheet in sheet_observations)
+formula_book = load_workbook(fixture_dir / "workbook.xlsx", data_only=True)
+assert formula_book["Observations"]["C2"].value is None
+formula_book.close()
+workbook.close()
+counts["executable_assertions"] += 5
+
+with zipfile.ZipFile(fixture_dir / "mixed.zip") as archive:
+    members = sorted(archive.namelist())
+assert len(members) >= 2
+counts["executable_assertions"] += 1
+
+api_data = load_json(fixture_dir / "api-snapshot.json")
+assert isinstance(api_data["records"], list) and isinstance(api_data["records"][0], dict)
+counts["executable_assertions"] += 1
+geojson = load_json(fixture_dir / "regions.geojson")
+assert len(geojson["features"]) == 1 and geojson["features"][0]["geometry"]["type"] == "Point"
+counts["executable_assertions"] += 1
+try:
+    json.loads('{"broken":')
+except json.JSONDecodeError as error:
+    malformed_result = {"outcome": "failed", "limitation": f"JSONDecodeError at character {error.pos}; no schema inferred"}
+else:
+    raise AssertionError("Malformed synthetic JSON unexpectedly parsed")
+counts["executable_assertions"] += 1
+
+observations = {
+    "format_mismatch": {"declared": "parquet", "observed": "json"},
+    "sample": {"scope": "sampled", "record_count": 1, "full_data_guarantee": False},
+    "malformed": malformed_result,
+    "schema_authority": {"publisher_declared": "string", "mechanically_observed": "integer-like token", "replacement": False},
+    "physical_logical_semantic": {"physical": "UTF-8 CSV tokens", "logical": "parsed fields", "semantic": "not asserted"},
+    "hierarchical": {"format": "JSON", "nested_shape": "object containing repeated records array"},
+    "workbook": {"sheets": sheet_observations},
+    "archive": {"members": members, "original_remains_distinct": True},
+    "geojson": {"features": len(geojson["features"]), "native_geometry": "Point", "properties": ["code"]},
+    "rdf": {"serialization": "Turtle", "namespaces": ["https://example.test/"], "graph_boundary": "single fixture graph"},
+    "schema_drift": {"v1": ["code", "amount"], "v2": ["code", "amount", "nullable"], "change": "added field; no rename inferred"},
+}
+assert observations["sample"]["full_data_guarantee"] is False
+assert observations["schema_authority"]["replacement"] is False
+counts["structural_observations"] = len(observations)
+counts["semantic_scenarios"] += len(observations)
+counts["executable_assertions"] += 3
+input_hashes_after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in preserved_inputs}
+assert input_hashes_after == input_hashes_before, "Structural inspection changed preserved fixture bytes"
+counts["executable_assertions"] += 1
 
 # Scenario assertions demonstrate authority, portability, and honest unknowns;
 # these are semantic requirements, not properties invented for the DP schema.

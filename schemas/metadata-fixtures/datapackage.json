@@ -6,10 +6,18 @@
   "description": "Synthetic example preserving the publisher title and language.",
   "version": "1.0.0",
   "created": "2026-01-01T00:00:00Z",
-  "keywords": ["population", "synthetic"],
-  "languages": ["fa"],
+  "keywords": [
+    "population",
+    "synthetic"
+  ],
+  "languages": [
+    "fa"
+  ],
   "sources": [
-    {"title": "Publisher methodology", "path": "methodology.md"}
+    {
+      "title": "Publisher methodology",
+      "path": "methodology.md"
+    }
   ],
   "resources": [
     {
@@ -22,17 +30,92 @@
       "schema": {
         "$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
         "fields": [
-          {"name": "province", "title": "استان", "type": "string", "description": "Publisher field label preserved."},
-          {"name": "population", "title": "جمعیت", "type": "integer", "description": "Synthetic count; unit not supplied by publisher."}
+          {
+            "name": "کد",
+            "title": "کد",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "string"
+          },
+          {
+            "name": "nullable",
+            "type": "string",
+            "missingValues": [
+              "NULL"
+            ]
+          },
+          {
+            "name": "note",
+            "type": "string"
+          }
         ]
+      },
+      "dialect": {
+        "delimiter": ",",
+        "quoteChar": "\"",
+        "doubleQuote": true,
+        "header": true,
+        "encoding": "utf-8"
       }
     },
-    {"name": "workbook", "title": "Workbook with multiple sheets", "path": "workbook.xlsx", "format": "xlsx", "mediatype": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "type": "file"},
-    {"name": "api-snapshot", "title": "Incremental API snapshot", "path": "api-snapshot.json", "format": "json", "mediatype": "application/json"},
-    {"name": "graph", "title": "RDF graph", "path": "graph.ttl", "format": "ttl", "mediatype": "text/turtle"},
-    {"name": "geospatial", "title": "GeoJSON resource", "path": "regions.geojson", "format": "geojson", "mediatype": "application/geo+json"},
-    {"name": "document", "title": "Source documentation", "path": "methodology.md", "format": "md", "mediatype": "text/markdown"},
-    {"name": "archive", "title": "Mixed-format archive", "path": "mixed.zip", "format": "zip", "mediatype": "application/zip"}
+    {
+      "name": "workbook",
+      "title": "Workbook with multiple sheets",
+      "path": "workbook.xlsx",
+      "format": "xlsx",
+      "mediatype": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "dataris:structures": {
+        "worksheets": [
+          "Summary",
+          "Observations",
+          "Metadata"
+        ],
+        "sheet_order": 1,
+        "hidden_sheets": ["Metadata"],
+        "multiple_independent_tables": true,
+        "metadata_sheet": "Metadata",
+        "merged_ranges": ["Summary!A3:B3"],
+        "formula_cells": ["Observations!C2"],
+        "cached_values": "not present"
+      }
+    },
+    {
+      "name": "api-snapshot",
+      "title": "Incremental API snapshot",
+      "path": "api-snapshot.json",
+      "format": "json",
+      "mediatype": "application/json"
+    },
+    {
+      "name": "graph",
+      "title": "RDF graph",
+      "path": "graph.ttl",
+      "format": "ttl",
+      "mediatype": "text/turtle"
+    },
+    {
+      "name": "geospatial",
+      "title": "GeoJSON resource",
+      "path": "regions.geojson",
+      "format": "geojson",
+      "mediatype": "application/geo+json"
+    },
+    {
+      "name": "document",
+      "title": "Source documentation",
+      "path": "methodology.md",
+      "format": "md",
+      "mediatype": "text/markdown"
+    },
+    {
+      "name": "archive",
+      "title": "Mixed-format archive",
+      "path": "mixed.zip",
+      "format": "zip",
+      "mediatype": "application/zip"
+    }
   ],
   "dataris:metadata": {
     "dataset_ref": "urn:dataris:dataset:01890f3e-7b2c-7abc-8def-0123456789d1",

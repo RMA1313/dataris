@@ -1,1 +1,1 @@
-{"snapshot":"synthetic","records":[{"id":1,"value":10}]}
+{"snapshot":"synthetic","records":[{"id":"001","value":{"amount":"0.10","unit":"unknown"},"tags":["a","b"]}]}
