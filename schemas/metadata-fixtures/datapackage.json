@@ -37,6 +37,7 @@
           },
           {
             "name": "amount",
+            "title": "مقدار / Amount",
             "type": "string"
           },
           {
@@ -58,6 +59,42 @@
         "doubleQuote": true,
         "header": true,
         "encoding": "utf-8"
+      },
+      "dataris:metadata": {
+        "assertions": [
+          {
+            "property": "title",
+            "scope": {"kind": "field", "field": "کد"},
+            "authority": "publisher-declared",
+            "value": "کد",
+            "language": "fa",
+            "evidence_ref": "urn:dataris:evidence:publisher-dictionary:synthetic"
+          },
+          {
+            "property": "description",
+            "scope": {"kind": "field", "field": "amount"},
+            "authority": "publisher-declared",
+            "value": "Original amount definition from publisher",
+            "language": "en",
+            "evidence_ref": "urn:dataris:evidence:publisher-dictionary:synthetic"
+          },
+          {
+            "property": "title",
+            "scope": {"kind": "field", "field": "amount"},
+            "authority": "translated",
+            "value": "مقدار",
+            "language": "fa",
+            "method": "human translation",
+            "evidence_ref": "urn:dataris:evidence:translation-review:synthetic"
+          },
+          {
+            "property": "type",
+            "scope": {"kind": "field", "field": "amount"},
+            "authority": "directly-observed",
+            "value": "decimal-text",
+            "evidence_ref": "urn:dataris:evidence:csv-reader:synthetic"
+          }
+        ]
       }
     },
     {
@@ -124,6 +161,10 @@
     "quality_acceptance_ref": "urn:dataris:lifecycle-assessment:01890f3e-7b2c-7abc-8def-0123456789e3",
     "authority": "publisher-declared",
     "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic",
-    "observed_at": "2026-01-01T00:00:00Z"
+    "observed_at": "2026-01-01T00:00:00Z",
+    "claims": [
+      {"property": "description", "authority": "publisher-declared", "value": "Synthetic example preserving the publisher title and language.", "language": "en", "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic"},
+      {"property": "title", "authority": "translated", "value": "مشاهدات جمعیت ساختگی", "language": "fa", "method": "human translation", "evidence_ref": "urn:dataris:evidence:translation-review:synthetic"}
+    ]
   }
 }

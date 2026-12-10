@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.example/schemas/dataris-metadata-extension.schema.json",
+  "title": "Dataris metadata attribution extension",
+  "description": "Portable assertion envelope for authority, scope, language, and evidence absent from Data Package metadata.",
+  "type": "object",
+  "properties": {
+    "assertions": {"type": "array", "items": {"$ref": "#/$defs/assertion"}},
+    "claims": {"type": "array", "items": {"$ref": "#/$defs/assertion"}},
+    "dataset_ref": {"type": "string", "minLength": 1},
+    "snapshot_ref": {"type": "string", "minLength": 1},
+    "acquisition_evidence_ref": {"type": "string", "minLength": 1},
+    "quality_acceptance_ref": {"type": "string", "minLength": 1},
+    "authority": {"$ref": "#/$defs/authority"},
+    "evidence_ref": {"type": "string", "minLength": 1},
+    "observed_at": {"type": "string", "format": "date-time"}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "authority": {"enum": ["publisher-declared", "directly-observed", "inferred", "normalized", "translated", "transliterated", "unknown"]},
+    "assertion": {
+      "type": "object",
+      "required": ["property", "authority", "value", "evidence_ref"],
+      "properties": {
+        "property": {"type": "string", "minLength": 1},
+        "scope": {
+          "type": "object", "required": ["kind"],
+          "properties": {
+            "kind": {"enum": ["dataset", "release", "resource", "field", "dimension", "series", "observation"]},
+            "field": {"type": "string", "minLength": 1},
+            "resource": {"type": "string", "minLength": 1},
+            "reference": {"type": "string", "minLength": 1}
+          },
+          "additionalProperties": false
+        },
+        "authority": {"$ref": "#/$defs/authority"},
+        "value": {},
+        "language": {"type": "string", "minLength": 1},
+        "method": {"type": "string", "minLength": 1},
+        "evidence_ref": {"type": "string", "minLength": 1},
+        "observed_at": {"type": "string", "format": "date-time"}
+      },
+      "additionalProperties": false
+    }
+  }
+}

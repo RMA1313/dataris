@@ -1,0 +1,11 @@
+# creator_id: https://example.test/agents/curator
+# license: https://creativecommons.org/publicdomain/zero/1.0/
+# mapping_set_id: https://example.test/mappings/v1
+# mapping_set_version: 1.0
+# mapping_tool: human-reviewed
+# mapping_source: https://example.test/source
+# sssom_version: 1.0.0
+# subject_source: https://example.test/source-scheme/v1
+# object_source: https://example.test/target-scheme/v1
+subject_id	subject_label	predicate_id	object_id	object_label	mapping_justification
+SRC:001	001	skos:exactMatch	TGT:001	001	semapv:ManualMappingCuration

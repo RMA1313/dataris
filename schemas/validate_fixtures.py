@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["jsonschema==4.25.1", "frictionless==5.21.0", "openpyxl==3.1.5"]
+# dependencies = ["jsonschema==4.25.1", "frictionless==5.21.0", "openpyxl==3.1.5", "rdflib==7.1.4", "langcodes==3.5.0", "language-data==1.3.0", "sssom==0.4.14"]
 # ///
 """Validate the repository's synthetic Draft 2020-12 contract fixtures."""
 
@@ -9,15 +9,20 @@ import hashlib
 import csv
 import io
 import zipfile
+import io
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from decimal import Decimal
+import unicodedata
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, Draft7Validator, FormatChecker
 from frictionless import Package
 from referencing import Registry, Resource
 from openpyxl import load_workbook
+from rdflib import Graph, URIRef
+from langcodes import Language
+from langcodes.tag_parser import LanguageTagError
 
 ROOT = Path(__file__).resolve().parent
 FORMAT_CHECKER = FormatChecker()
@@ -80,13 +85,15 @@ counts = {
     "acquisition_invalid": 0,
     "acquisition_state_valid": 0,
     "acquisition_state_invalid": 0,
-    "semantic_scenarios": 0,
+    "authored_semantic_scenarios": 0,
     "data_package_valid": 0,
     "data_package_invalid": 0,
     "official_profile_valid": 0,
     "official_profile_invalid": 0,
     "structural_observations": 0,
     "executable_assertions": 0,
+    "library_behavior_checks": 0,
+    "standard_interoperability_checks": 0,
 }
 
 identity_validator = Draft202012Validator(
@@ -173,7 +180,7 @@ for examples, schema_name, valid_key, invalid_key, label in (
             raise AssertionError(f"{label} negative fixture unexpectedly valid: {case['name']}")
         counts[invalid_key] += 1
 
-counts["semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
+counts["authored_semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
 
 # Validate the unmodified descriptor against the pinned official profile.
 package_path = ROOT / "metadata-fixtures" / "datapackage.json"
@@ -188,6 +195,12 @@ resource_report = Package(descriptor, basepath=str(package_path.parent)).validat
 if not resource_report.valid:
     raise AssertionError(f"Frictionless rejected package resources/Table Schema: {resource_report}")
 counts["data_package_valid"] += 1
+extension_validator = validator("dataris-metadata-extension.schema.json")
+extension_validator.validate(descriptor["dataris:metadata"])
+for resource in descriptor["resources"]:
+    if "dataris:metadata" in resource:
+        extension_validator.validate(resource["dataris:metadata"])
+counts["executable_assertions"] += 2
 for instance, profile_key in (
     (descriptor, "datapackage-profile-2.0.json"),
     (descriptor["resources"][0]["schema"], "tableschema-profile-2.0.json"),
@@ -216,6 +229,58 @@ invalid_type["resources"][1]["type"] = "geospatial"
 if Draft7Validator(profiles["datapackage-profile-2.0.json"], format_checker=FORMAT_CHECKER).is_valid(invalid_type):
     raise AssertionError("Official Data Package profile unexpectedly accepted resource.type=geospatial")
 counts["official_profile_invalid"] += 1
+
+fixture_dir = ROOT / "metadata-fixtures"
+# Parse actual RDF fixture and verify it is a usable graph.
+graph = Graph().parse(fixture_dir / "graph.ttl", format="turtle")
+assert (URIRef("https://example.test/item"), URIRef("https://example.test/value"), None) in graph
+counts["standard_interoperability_checks"] += 1
+
+# The synthetic TSV is parsed with the maintained SSSOM 0.4.14 toolkit.
+from sssom.parsers import parse_sssom_table
+
+sssom_data = parse_sssom_table(
+    io.StringIO((fixture_dir / "semantic-mapping.sssom.tsv").read_text(encoding="utf-8")),
+    prefix_map={
+        "SRC": "https://example.test/source/",
+        "TGT": "https://example.test/target/",
+        "skos": "http://www.w3.org/2004/02/skos/core#",
+        "semapv": "https://w3id.org/semapv/vocab/",
+    },
+)
+assert sssom_data.metadata["mapping_set_id"] == "https://example.test/mappings/v1"
+assert sssom_data.metadata["mapping_set_version"] == 1.0
+mapping = sssom_data.df.iloc[0]
+assert mapping["subject_id"] == "SRC:001" and mapping["object_id"] == "TGT:001"
+assert mapping["predicate_id"] == "skos:exactMatch"
+assert mapping["mapping_justification"] == "semapv:ManualMappingCuration"
+counts["standard_interoperability_checks"] += 1
+
+# Unicode normalization and language-tag behavior come from maintained libraries.
+original_persian = "ي ك ۱۲۳‌"
+normalized_nfc = unicodedata.normalize("NFC", original_persian)
+assert normalized_nfc == original_persian
+assert unicodedata.normalize("NFC", "e\u0301") == "é"
+assert original_persian != original_persian.replace("ي", "ی").replace("ك", "ک")
+assert Language.get("fa-Arab").is_valid() and Language.get("en-US").is_valid()
+try:
+    Language.get("en-INVALIDTAG")
+except LanguageTagError:
+    pass
+else:
+    raise AssertionError("langcodes accepted malformed language tag")
+assert Language.get("und").is_valid()
+counts["library_behavior_checks"] += 7
+counts["standard_interoperability_checks"] += 2
+
+# ZoneInfo fold/gap are intentionally unresolved until explicit policy applies.
+ny = ZoneInfo("America/New_York")
+fold_early = datetime(2024, 11, 3, 1, 30, tzinfo=ny, fold=0)
+fold_late = datetime(2024, 11, 3, 1, 30, tzinfo=ny, fold=1)
+gap_local = datetime(2024, 3, 10, 2, 30, tzinfo=ny)
+assert fold_early.utcoffset() != fold_late.utcoffset()
+assert gap_local.astimezone(ZoneInfo("UTC")).astimezone(ny).replace(tzinfo=None) != gap_local.replace(tzinfo=None)
+counts["library_behavior_checks"] += 2
 
 # Actual lightweight readers produce observations, with no inferred claims
 # silently promoted to publisher declarations.
@@ -279,7 +344,6 @@ observations = {
 assert observations["sample"]["full_data_guarantee"] is False
 assert observations["schema_authority"]["replacement"] is False
 counts["structural_observations"] = len(observations)
-counts["semantic_scenarios"] += len(observations)
 counts["executable_assertions"] += 3
 input_hashes_after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in preserved_inputs}
 assert input_hashes_after == input_hashes_before, "Structural inspection changed preserved fixture bytes"
@@ -312,7 +376,7 @@ assert scenarios["unknown_redistribution"]["rights"] == "unknown"
 assert scenarios["unknown_redistribution"]["delivery_authorized"] is False
 assert scenarios["relocation"]["evidence_ref"] == scenarios["relocation"]["evidence_ref_after_relocation"]
 assert len(scenarios["multiple_distributions"]["resource_refs"]) == 2
-counts["semantic_scenarios"] += len(scenarios)
+counts["authored_semantic_scenarios"] += len(scenarios)
 
 t09_scenarios = {
     "scoped_authority": {"dataset": {"authority": "publisher-declared", "unit": "kg"}, "field": {"authority": "directly-observed", "unit": "g", "evidence_ref": "urn:dataris:evidence:reader"}},
@@ -325,6 +389,6 @@ t09_scenarios = {
 assert t09_scenarios["scoped_authority"]["field"]["evidence_ref"]
 assert t09_scenarios["unknown_crs"]["crs"] == "unknown"
 assert t09_scenarios["observation_status"]["value"] == 0 and not t09_scenarios["observation_status"]["missing"]
-counts["semantic_scenarios"] += len(t09_scenarios)
+counts["authored_semantic_scenarios"] += len(t09_scenarios)
 
 print(json.dumps(counts, sort_keys=True))
