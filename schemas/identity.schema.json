@@ -13,7 +13,7 @@
     },
     "entity_kind": {
       "type": "string",
-      "enum": ["publisher", "source", "collector", "dataset", "release", "snapshot", "distribution", "acquisition", "asset", "asset_location", "processing_run", "project", "data_product", "delivery_destination", "delivery_attempt", "delivery_receipt"]
+      "enum": ["publisher", "source", "collector", "dataset", "release", "snapshot", "distribution", "acquisition", "asset", "asset_location", "processing_run", "project", "data_product", "delivery_destination", "delivery_publication", "delivery_attempt", "delivery_receipt"]
     },
     "external_identifier": {
       "type": "object",

@@ -81,6 +81,12 @@ wheels = [
 ]
 
 [[package]]
+name = "bagit"
+version = "1.9.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/a0/8866b4c6f894af0eb10e4964157f3241dd4117700fc010e7825471d51a13/bagit-1.9.0.tar.gz", hash = "sha256:9455006c2d1df88be95ec1fccabc5ea623389589ea4c85b3d85bd256f29d7656", size = 23443, upload-time = "2025-06-13T17:44:26.969Z" }
+
+[[package]]
 name = "certifi"
 version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
@@ -288,6 +294,7 @@ source = { virtual = "." }
 
 [package.dev-dependencies]
 test = [
+    { name = "bagit" },
     { name = "frictionless" },
     { name = "jsonschema" },
     { name = "langcodes" },
@@ -307,6 +314,7 @@ test = [
 
 [package.metadata.requires-dev]
 test = [
+    { name = "bagit", specifier = "==1.9.0" },
     { name = "frictionless", specifier = "==5.21.0" },
     { name = "jsonschema", specifier = "==4.25.1" },
     { name = "langcodes", specifier = "==3.5.0" },

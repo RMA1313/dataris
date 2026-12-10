@@ -1,6 +1,7 @@
 """Structural contract regression cases."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -121,3 +122,31 @@ def test_quality_assessment_examples(validator_factory, examples):
         validator.validate(instance)
     for case in data["invalid"]:
         assert not validator.is_valid(case["instance"]), case["name"]
+
+
+def test_delivery_contract_records_and_rejections(validator_factory, examples):
+    validator = validator_factory("delivery.schema.json")
+    data = examples["delivery"]
+    for key in ("policy", "publication", "attempt", "receipt"):
+        validator.validate(data[key])
+
+    invalid_records = {
+        "delivery_policy": data["policy"],
+        "publication": data["publication"],
+        "delivery_attempt": data["attempt"],
+    }
+    for case in data["invalid"]:
+        candidate = deepcopy(invalid_records[case["kind"]])
+        if "remove" in case:
+            candidate.pop(case["remove"])
+        candidate.update(case.get("set", {}))
+        assert not validator.is_valid(candidate), case["name"]
+
+
+def test_delivery_attempt_and_publication_have_distinct_ids(examples):
+    delivery = examples["delivery"]
+    assert delivery["attempt"]["attempt_id"] != delivery["publication"]["publication_id"]
+
+
+def test_delivery_receipt_does_not_invent_consumer_acknowledgment(examples):
+    assert examples["delivery"]["receipt"]["acknowledgment"]["status"] == "not_requested"

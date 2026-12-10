@@ -53,6 +53,7 @@ def examples() -> dict[str, dict]:
         "metadata.examples.json",
         "quality-assessment.examples.json",
         "processing.examples.json",
+        "delivery.examples.json",
     )
     return {
         Path(filename).name.removesuffix(".examples.json"): read_json(SCHEMA_DIRECTORY / filename)

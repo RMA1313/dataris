@@ -105,6 +105,54 @@ def test_data_package_and_table_schema_official_profiles(metadata_fixture_direct
     Draft7Validator(table_schema).validate(descriptor["resources"][0]["schema"])
 
 
+def test_portable_bronze_bag_is_validated_by_bagit_and_frictionless(tmp_path):
+    import bagit
+
+    payload = tmp_path / "payload-source"
+    payload.mkdir()
+    resource_path = payload / "observations.csv"
+    resource_path.write_bytes(b"id,value\n1,42\n")
+    descriptor = {
+        "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+        "name": "synthetic-bronze-snapshot",
+        "id": "urn:dataris:dataset:synthetic-1",
+        "version": "snapshot:synthetic-1",
+        "licenses": [
+            {"name": "CC0-1.0", "path": "https://creativecommons.org/publicdomain/zero/1.0/"}
+        ],
+        "resources": [
+            {
+                "name": "observations",
+                "path": "data/observations.csv",
+                "format": "csv",
+                "mediatype": "text/csv",
+                "bytes": resource_path.stat().st_size,
+            }
+        ],
+        "dataris:delivery": {
+            "layer": "Bronze",
+            "acceptance_ref": "urn:dataris:acceptance:synthetic-1",
+            "source_refs": ["urn:dataris:acquisition:synthetic-1"],
+            "limitations": ["Public license metadata alone does not grant redistribution rights."],
+        },
+    }
+    (tmp_path / "datapackage.json").write_text(json.dumps(descriptor), encoding="utf-8")
+    bag = bagit.make_bag(str(payload), checksums=["sha256"])
+    # Keep the descriptor as a tag file at the bag root, where consumers expect it.
+    (payload / "datapackage.json").write_text(json.dumps(descriptor), encoding="utf-8")
+    bag = bagit.Bag(str(payload))
+    assert bag.is_valid()
+    assert Package.validate_descriptor(descriptor).valid
+
+    bag_resource_path = payload / "data" / "observations.csv"
+    original = bag_resource_path.read_bytes()
+    bag_resource_path.write_bytes(b"id,value\n1,99\n")
+    assert not bagit.Bag(str(payload)).is_valid()
+    bag_resource_path.write_bytes(original)
+    bag_resource_path.unlink()
+    assert not bagit.Bag(str(payload)).is_valid()
+
+
 def test_invalid_resource_type_rejected_by_official_profile(metadata_fixture_directory):
     descriptor = json.loads(
         (metadata_fixture_directory / "datapackage.json").read_text(encoding="utf-8")

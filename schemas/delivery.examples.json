@@ -1,0 +1,62 @@
+{
+  "policy": {
+    "contract_version": "1.0",
+    "kind": "delivery_policy",
+    "policy_id": "01890f3e-7b2c-7abc-8def-0123456789f1",
+    "project_ref": "01890f3e-7b2c-7abc-8def-0123456789c1",
+    "destination_ref": "01890f3e-7b2c-7abc-8def-0123456789f2",
+    "authorization_ref": "authorization://project-one/archive",
+    "scope": {"datasets": ["01890f3e-7b2c-7abc-8def-0123456789d1"], "versions": ["snapshot:01890f3e-7b2c-7abc-8def-0123456789e1"], "layers": ["Bronze"], "resources": []},
+    "acceptance_policy_ref": "policy://bronze-acceptance/v1",
+    "redistribution_evidence_ref": "evidence://license/redistribution-permitted",
+    "refresh": "on_acceptance",
+    "integrity": "full_sha256",
+    "retention": {"policy_ref": "policy://archive-retention/v1", "replacement": "explicit_supersession"},
+    "conflict_policy": "verify_existing"
+  },
+  "publication": {
+    "contract_version": "1.0", "kind": "publication",
+    "publication_id": "01890f3e-7b2c-7abc-8def-0123456789f3",
+    "project_ref": "01890f3e-7b2c-7abc-8def-0123456789c1",
+    "destination_ref": "01890f3e-7b2c-7abc-8def-0123456789f2",
+    "subject": {"kind": "snapshot", "id": "01890f3e-7b2c-7abc-8def-0123456789e1", "version": "observed:2026-01-01", "layer": "Bronze", "acceptance_ref": "01890f3e-7b2c-7abc-8def-0123456789f4"},
+    "package_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "manifest_path": "releases/observed-2026-01-01/manifest.json",
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "completion_marker_path": "releases/observed-2026-01-01/COMPLETE.json",
+    "completion_marker_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "state": "complete"
+  },
+  "attempt": {
+    "contract_version": "1.0", "kind": "delivery_attempt",
+    "attempt_id": "01890f3e-7b2c-7abc-8def-0123456789f5",
+    "publication_ref": "01890f3e-7b2c-7abc-8def-0123456789f3",
+    "project_ref": "01890f3e-7b2c-7abc-8def-0123456789c1",
+    "destination_ref": "01890f3e-7b2c-7abc-8def-0123456789f2",
+    "subject": {"kind": "snapshot", "id": "01890f3e-7b2c-7abc-8def-0123456789e1", "version": "observed:2026-01-01", "layer": "Bronze", "acceptance_ref": "01890f3e-7b2c-7abc-8def-0123456789f4"},
+    "package_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "started_at": "2026-01-01T01:00:00Z", "completed_at": "2026-01-01T01:00:02Z",
+    "transfer": {"tool": "rclone", "version": "1.x", "method": "copy_immutable"},
+    "outcome": "succeeded",
+    "verification": {"result": "full", "method": "local-sha256", "scope": "full_sha256", "verified_at": "2026-01-01T01:00:02Z", "expected": [{"path": "data/observations.csv", "byte_size": 12, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}], "observed": [{"path": "data/observations.csv", "byte_size": 12, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}], "missing": [], "unexpected": [], "mismatching": [], "unsupported": []},
+    "produced": [], "transferred": [{"path": "data/observations.csv", "byte_size": 12, "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}], "reused": [],
+    "object_counts": {"produced": 0, "transferred": 1, "reused": 0}, "bytes": {"produced": 0, "transferred": 12, "reused": 0},
+    "publication_evidence_ref": "evidence://publication/verified-manifest",
+    "limitations": []
+  },
+  "receipt": {
+    "contract_version": "1.0", "kind": "delivery_receipt",
+    "receipt_id": "01890f3e-7b2c-7abc-8def-0123456789f6",
+    "publication_ref": "01890f3e-7b2c-7abc-8def-0123456789f3",
+    "attempt_ref": "01890f3e-7b2c-7abc-8def-0123456789f5",
+    "recorded_at": "2026-01-01T01:00:03Z", "evidence_ref": "evidence://internal-delivery-record",
+    "acknowledgment": {"status": "not_requested"}
+  },
+  "invalid": [
+    {"name": "unknown_redistribution_authorization", "kind": "delivery_policy", "remove": "redistribution_evidence_ref"},
+    {"name": "unsafe_publication_path", "kind": "publication", "set": {"manifest_path": "../manifest.json"}},
+    {"name": "staging_publication_has_completion_marker", "kind": "publication", "set": {"state": "staging"}},
+    {"name": "partial_attempt_claimed_succeeded", "kind": "delivery_attempt", "set": {"outcome": "succeeded", "verification": {"result": "partial"}}},
+    {"name": "attempt_without_completion_evidence", "kind": "delivery_attempt", "set": {"outcome": "succeeded", "publication_evidence_ref": null}}
+  ]
+}
