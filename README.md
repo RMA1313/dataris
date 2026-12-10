@@ -27,6 +27,8 @@ uv run dataris --version
 
 The `dataris` command provides standard help, project-version reporting, and `validate`. `--log-level` selects a standard Python logging level, and `--log-json` writes structured diagnostics to stderr. Validation results remain on stdout; expected input/contract failures return exit code 1 and command-line usage errors return 2. Install the package into an environment with `uv pip install .` to use its console command independently of the repository.
 
+PostgreSQL connectivity uses SQLAlchemy Core 2.0 and Psycopg 3.2. Add a `database` mapping to a YAML file with `host`, `port`, `database`, `username`, and `password_secret`; the latter names an environment variable resolved only when creating the engine. Optional settings are `connect_timeout`, `pool_size`, `max_overflow`, `pool_timeout`, `sslmode`, and `sslrootcert`. TLS defaults to `verify-full`; `disable` is accepted only for localhost/loopback. Run `dataris db check --config PATH` to perform a bounded `SELECT 1`. This checks connectivity only; it does not establish migration readiness or operational authorization. Reusable callers use `DatabaseSettings`, `create_postgres_engine`, `connection`, `transaction`, `check_connection`, and `dispose_engine` from `dataris.database`; engine creation does not connect until use.
+
 ## Configuration and secrets
 
 `dataris.configuration.load_yaml(path)` reads one UTF-8 YAML document from the explicit path (relative paths use the caller's current directory), with a 1 MiB limit, safe-tag restrictions, duplicate-key rejection, and a mapping root by default. It parses documents; it does not validate them against domain JSON Schemas. PyYAML's YAML 1.1 implicit typing applies, so quote values such as `yes`, `no`, and date-like strings when they must remain strings.
@@ -43,6 +45,8 @@ uv run --locked --group test ruff check .
 uv run --locked --group test ruff format --check .
 uv run --locked --group test pyright
 ```
+
+Real PostgreSQL integration tests are marked `postgres` and require `DATARIS_TEST_DSN` pointing to an isolated test database. Run them with `uv run --locked --group test pytest -q -m postgres`; no persistent domain tables are created.
 
 Reusable callables may use `ExecutionContext` and `operation_boundary` from `dataris.execution` to log operation start, successful completion, or sanitized failure with elapsed monotonic time. The context is explicit correlation metadata, not a persisted execution or provenance record. Callers must place only safe scalar values in its optional metadata; resolved secrets, authorization data, signed URLs, and input payloads must not be logged. The boundary preserves exception propagation. CLI expected failures map to process exit 1; domain outcomes and lifecycle acceptance remain separate.
 

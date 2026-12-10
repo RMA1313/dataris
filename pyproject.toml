@@ -7,6 +7,8 @@ dependencies = [
     "jsonschema==4.25.1",
     "referencing==0.37.0",
     "pyyaml==6.0.3",
+    "psycopg[binary]==3.2.13",
+    "sqlalchemy==2.0.48",
 ]
 
 [project.scripts]
@@ -48,6 +50,7 @@ test = [
 [tool.pytest.ini_options]
 testpaths = ["tests", "schemas"]
 addopts = "-ra"
+markers = ["postgres: requires an explicitly configured PostgreSQL integration database"]
 
 [tool.coverage.run]
 branch = true
@@ -68,7 +71,7 @@ select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "ISC", "N", "PGH", "PIE", "PT",
 
 [tool.ruff.lint.per-file-ignores]
 "schemas/test_*.py" = ["S101", "PT006", "PT018", "DTZ001"]
-"tests/test_*.py" = ["S101", "PT006", "PT018", "DTZ001"]
+"tests/test_*.py" = ["S101", "PT006", "PT012", "PT018", "DTZ001", "S105", "S603"]
 "schemas/experiments/*.py" = ["S101", "PT018"]
 
 [tool.pyright]

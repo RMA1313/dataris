@@ -7,6 +7,12 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from dataris.configuration import ConfigurationError, load_yaml
+from dataris.database import (
+    DatabaseSettings,
+    check_connection,
+    create_postgres_engine,
+    dispose_engine,
+)
 from dataris.execution import ExecutionContext, operation_boundary
 from dataris.logging import configure_logging
 from dataris.validation import ContractError, SchemaRegistry
@@ -37,6 +43,10 @@ def create_parser() -> argparse.ArgumentParser:
     validate = commands.add_parser("validate", help="validate a document against a contract")
     validate.add_argument("--schema", required=True, help="explicit JSON Schema identifier")
     validate.add_argument("--file", required=True, type=Path, help="JSON or YAML document")
+    database = commands.add_parser("db", help="PostgreSQL connectivity operations")
+    database_commands = database.add_subparsers(dest="database_command", required=True)
+    check = database_commands.add_parser("check", help="check PostgreSQL connectivity")
+    check.add_argument("--config", required=True, type=Path, help="YAML database configuration")
     return parser
 
 
@@ -58,6 +68,23 @@ def main() -> int:
             # The operation boundary already emitted one sanitized failure event.
             return 1
         print(f"Valid: {arguments.schema}")
+    elif arguments.command == "db" and arguments.database_command == "check":
+        engine = None
+        try:
+            document = load_yaml(arguments.config)
+            values = document.get("database")
+            settings = DatabaseSettings.from_mapping(values)
+            engine = create_postgres_engine(settings)
+            check_connection(engine)
+        except (ConfigurationError, OSError, RuntimeError):
+            print("PostgreSQL connectivity check failed; review config and service availability.")
+            return 1
+        finally:
+            if engine is not None:
+                dispose_engine(engine)
+        print(
+            "PostgreSQL connectivity check succeeded. This does not indicate migration readiness."
+        )
     return 0
 
 

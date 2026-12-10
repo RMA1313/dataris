@@ -12,7 +12,7 @@ The logical path is source identification and acquisition, preserved raw data, d
 | --- | --- |
 | Configuration and contracts | YAML configuration under Git control, parsed safely with PyYAML; JSON Schema for machine-validated contracts. Runtime parsing is bounded, rejects duplicate keys and unsafe tags, and remains separate from domain contract validation. Environment-variable secret references are resolved only at point of use. |
 | Orchestration | Apache Airflow schedules and observes workflows. Collectors and processing components do not import or depend on Airflow. |
-| Operational state | PostgreSQL. Airflow metadata and Dataris operational state use separate databases or schemas, roles, and ownership boundaries; neither is the data lake. |
+| Operational state | PostgreSQL accessed through SQLAlchemy Core 2.x and Psycopg 3. Airflow metadata and Dataris operational state use separate databases or schemas, roles, and ownership boundaries; neither is the data lake. |
 | Acquisition | Prefer direct HTTP with maintained HTTP libraries for straightforward sources; use `dlt` for suitable incremental APIs, Scrapy for crawling, and Playwright only where browser execution is necessary. Acquisition preserves source responses/artifacts and records provenance. |
 | Processing | Polars, DuckDB, and PyArrow provide interoperable tabular processing and columnar IO. Use Parquet with Zstandard where suitable; retain original formats when transformation is not warranted. |
 | Storage | `pathlib` and configurable locations support local storage. Data layout is independent of orchestration and lifecycle code. Storage adapters must not make local paths or a single vendor mandatory. |
@@ -21,7 +21,7 @@ The logical path is source identification and acquisition, preserved raw data, d
 | Development assistance | Codex can help build and maintain collectors. Routine scheduled execution remains deterministic and does not require an AI agent. |
 | Observability and evidence | Standard Python logging, Airflow's native monitoring, and portable provenance records. Do not introduce a separate monitoring platform without demonstrated need. |
 
-Selected tools are options by workload, not mandatory core dependencies. Add dependencies and services only when an active implementation needs them. The current package metadata supports CPython `>=3.12,<3.13`; other Python versions are not yet claimed. Airflow dependency management remains separate from Dataris.
+Selected tools are options by workload, not mandatory core dependencies. Add dependencies and services only when an active implementation needs them. PostgreSQL engine creation is explicit and lazy; SQLAlchemy supplies the native bounded pool and health check, callers own engine disposal, and SQLAlchemy transaction contexts own commit/rollback. Database TLS verifies remote servers by default; disabling TLS is limited to explicit local loopback configuration. Psycopg's binary extra supports Windows development and avoids a system-library prerequisite; deployment can switch to `psycopg[c]` where the operating system manages libpq. The current package metadata supports CPython `>=3.12,<3.13`; other Python versions are not yet claimed. Airflow dependency management remains separate from Dataris.
 
 ## Schema consumption and typed Python interoperability
 
