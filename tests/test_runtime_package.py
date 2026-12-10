@@ -21,7 +21,6 @@ def test_help_exits_successfully() -> None:
         check=False,
         text=True,
     )
-
     assert result.returncode == 0
     assert "usage: dataris" in result.stdout
 
@@ -30,10 +29,8 @@ def test_version_reports_distribution_metadata(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(cli, "version", lambda _: "2.3.4")
-
     with pytest.raises(SystemExit) as result:
         cli.create_parser().parse_args(["--version"])
-
     assert result.value.code == 0
     assert capsys.readouterr().out == "dataris 2.3.4\n"
 
@@ -41,7 +38,6 @@ def test_version_reports_distribution_metadata(
 def test_unknown_argument_exits_with_usage_error() -> None:
     with pytest.raises(SystemExit) as result:
         cli.create_parser().parse_args(["--unknown"])
-
     assert result.value.code == 2
 
 

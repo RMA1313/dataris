@@ -10,7 +10,7 @@ The logical path is source identification and acquisition, preserved raw data, d
 
 | Concern | Responsibility and choice |
 | --- | --- |
-| Configuration and contracts | YAML configuration under Git control; JSON Schema for machine-validated contracts. |
+| Configuration and contracts | YAML configuration under Git control, parsed safely with PyYAML; JSON Schema for machine-validated contracts. Runtime parsing is bounded, rejects duplicate keys and unsafe tags, and remains separate from domain contract validation. Environment-variable secret references are resolved only at point of use. |
 | Orchestration | Apache Airflow schedules and observes workflows. Collectors and processing components do not import or depend on Airflow. |
 | Operational state | PostgreSQL. Airflow metadata and Dataris operational state use separate databases or schemas, roles, and ownership boundaries; neither is the data lake. |
 | Acquisition | Prefer direct HTTP with maintained HTTP libraries for straightforward sources; use `dlt` for suitable incremental APIs, Scrapy for crawling, and Playwright only where browser execution is necessary. Acquisition preserves source responses/artifacts and records provenance. |
@@ -191,6 +191,8 @@ The storage, logical asset, asset-location, acquisition, and acquisition-state s
 Version-controlled source, collector, and project configuration is defined by the Draft 2020-12 schemas in `schemas/`. Each entity carries `contract_version: "1.0"` and reuses the canonical identity definitions. Configuration records describe intent; cursors, acquisition history, runtime health, and execution state belong in operational state. Structural validation does not establish cross-record reference existence, schedule validity, runtime capability, or authorization.
 
 Sources may be registered with incomplete publication metadata and may refer to datasets/distributions later discovered at acquisition time. Collector versions identify immutable implementations; project references select shared sources/datasets without changing their identity or acquisition policy. Source-specific acquisition configuration and state remain separate when credentials, scope, or settings differ. Secrets are represented only by references, with environment-specific resolution outside committed configuration. These schemas reject unknown core properties; collector extension values remain constrained by the collector's declared schema, and unsupported contract versions require an explicit schema update.
+
+Application settings are limited to currently implemented runtime needs and remain distinct from deployment settings and source/collector/project/delivery contracts. `dataris.configuration` accepts explicit file paths and performs bounded safe YAML parsing only; it does not perform schema validation or file inclusion. PyYAML's YAML 1.1 implicit scalar typing is retained and documented. Settings precedence is shallow and explicit: defaults, supplied document, caller-selected environment overrides, then explicit parameters. Secret references remain strings in configuration; environment values are fetched only when needed and are never written back.
 
 ## Acquisition and incremental state
 

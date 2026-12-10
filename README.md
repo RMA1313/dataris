@@ -27,6 +27,12 @@ uv run dataris --version
 
 The `dataris` command currently provides standard help and project-version reporting. Install the package into an environment with `uv pip install .` to use its console command independently of the repository.
 
+## Configuration and secrets
+
+`dataris.configuration.load_yaml(path)` reads one UTF-8 YAML document from the explicit path (relative paths use the caller's current directory), with a 1 MiB limit, safe-tag restrictions, duplicate-key rejection, and a mapping root by default. It parses documents; it does not validate them against domain JSON Schemas. PyYAML's YAML 1.1 implicit typing applies, so quote values such as `yes`, `no`, and date-like strings when they must remain strings.
+
+`compose_settings` applies shallow precedence in this order: application defaults, explicit document, recognized environment overrides, then explicit command-line parameters. Callers select recognized environment keys; there is no automatic environment expansion or recursive merge. Missing keys inherit lower-precedence values, while explicit `null` and empty strings replace them and must be validated by the consuming capability. Source `credential_bindings` remain environment-variable names. Call `resolve_secret(reference)` only at the point a credential is needed; missing and empty variables raise a sanitized `ConfigurationError`. Never serialize resolved values or include them in logs, exceptions, or portable records.
+
 Run the existing engineering verification commands from the repository root:
 
 ```sh

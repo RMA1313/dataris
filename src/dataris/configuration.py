@@ -1,0 +1,112 @@
+"""Explicit YAML configuration loading and environment secret resolution."""
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_MAX_CONFIGURATION_BYTES = 1_048_576
+
+
+class ConfigurationError(ValueError):
+    """A configuration document could not be read or parsed safely."""
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects duplicate mapping keys."""
+
+
+def _construct_unique_mapping(
+    loader: _UniqueKeyLoader, node: yaml.MappingNode, deep: bool = False
+) -> dict[Any, Any]:
+    loader.flatten_mapping(node)
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            duplicate = key in mapping
+        except TypeError as error:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                "found an unhashable mapping key",
+                key_node.start_mark,
+            ) from error
+        if duplicate:
+            raise yaml.constructor.ConstructorError(
+                "while constructing a mapping",
+                node.start_mark,
+                f"found duplicate key {key!r}",
+                key_node.start_mark,
+            )
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
+)
+
+
+def load_yaml(path: str | Path, *, mapping_root: bool = True) -> Any:
+    """Read one bounded UTF-8 YAML document from an explicit path.
+
+    Relative paths are resolved from the caller's current directory. YAML 1.1
+    implicit typing follows PyYAML (for example, unquoted ``yes`` is boolean).
+    """
+    config_path = Path(path).expanduser().resolve()
+    try:
+        with config_path.open("rb") as stream:
+            contents = stream.read(_MAX_CONFIGURATION_BYTES + 1)
+    except OSError as error:
+        raise ConfigurationError(f"Cannot read configuration file: {config_path}") from error
+    if len(contents) > _MAX_CONFIGURATION_BYTES:
+        raise ConfigurationError("Configuration file exceeds the 1 MiB size limit")
+    try:
+        text = contents.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ConfigurationError(f"Configuration file is not valid UTF-8: {config_path}") from error
+    try:
+        documents = list(yaml.load_all(text, Loader=_UniqueKeyLoader))
+    except yaml.YAMLError as error:
+        raise ConfigurationError(
+            f"Malformed or unsafe YAML in configuration file: {config_path}"
+        ) from error
+    if len(documents) != 1:
+        raise ConfigurationError("Configuration file must contain exactly one YAML document")
+    document = documents[0]
+    if mapping_root and not isinstance(document, Mapping):
+        raise ConfigurationError("Configuration document root must be a mapping")
+    return document
+
+
+def compose_settings(
+    defaults: Mapping[str, Any],
+    document: Mapping[str, Any] | None = None,
+    environment: Mapping[str, Any] | None = None,
+    parameters: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply shallow precedence: defaults, document, environment, parameters.
+
+    Only explicitly supplied recognized keys should be passed in the override
+    mappings. Values, including null and empty strings, replace lower layers.
+    """
+    settings = dict(defaults)
+    for overrides in (document, environment, parameters):
+        if overrides is not None:
+            settings.update(overrides)
+    return settings
+
+
+def resolve_secret(reference: str, *, environ: Mapping[str, str] | None = None) -> str:
+    """Resolve an environment-variable reference without retaining its value."""
+    import os
+
+    environment = os.environ if environ is None else environ
+    value = environment.get(reference)
+    if value is None or value == "":
+        raise ConfigurationError(
+            f"Required secret environment variable is missing or empty: {reference}"
+        )
+    return value
