@@ -76,7 +76,7 @@
         "hidden_sheets": ["Metadata"],
         "multiple_independent_tables": true,
         "metadata_sheet": "Metadata",
-        "merged_ranges": ["Summary!A3:B3"],
+        "merged_ranges": ["Summary!A4:B4"],
         "formula_cells": ["Observations!C2"],
         "cached_values": "not present"
       }

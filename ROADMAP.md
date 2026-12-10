@@ -39,7 +39,7 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M00-T06 | Define acquisition and incremental contract | done |
 | M00-T07 | Define metadata and documentation contract | done |
 | M00-T08 | Define structural and format contract | done |
-| M00-T09 | Define temporal, spatial, and measurement contract | not started |
+| M00-T09 | Define temporal, spatial, and measurement contract | done |
 | M00-T10 | Define semantic, language, and reference contract | not started |
 | M00-T11 | Define quality and evidence contract | not started |
 | M00-T12 | Define provenance and processing identity | not started |

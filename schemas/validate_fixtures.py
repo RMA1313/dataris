@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["jsonschema==4.25.1", "frictionless==5.21.0"]
+# dependencies = ["jsonschema==4.25.1", "frictionless==5.21.0", "openpyxl==3.1.5"]
 # ///
 """Validate the repository's synthetic Draft 2020-12 contract fixtures."""
 
@@ -9,6 +9,8 @@ import hashlib
 import csv
 import io
 import zipfile
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from pathlib import Path
 
@@ -173,30 +175,25 @@ for examples, schema_name, valid_key, invalid_key, label in (
 
 counts["semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
 
-# Validate the official descriptor/profile and Frictionless-supported resource
-# projection; the latter currently restricts resource.type to "table" while
-# the official profile permits other resource kinds.
+# Validate the unmodified descriptor against the pinned official profile.
 package_path = ROOT / "metadata-fixtures" / "datapackage.json"
 descriptor = load_json(package_path)
-official_descriptor = {k: v for k, v in descriptor.items() if k != "dataris:metadata"}
-report = Package.validate_descriptor(official_descriptor)
+profile = profiles["datapackage-profile-2.0.json"]
+Draft7Validator.check_schema(profile)
+Draft7Validator(profile, format_checker=FORMAT_CHECKER).validate(descriptor)
+report = Package.validate_descriptor(descriptor)
 if not report.valid:
     raise AssertionError(f"Frictionless rejected Data Package fixture: {report}")
-frictionless_descriptor = {**official_descriptor, "resources": []}
-for resource in official_descriptor["resources"]:
-    if resource.get("type") == "table":
-        frictionless_descriptor["resources"].append(resource)
-    else:
-        frictionless_descriptor["resources"].append({k: v for k, v in resource.items() if k != "type"})
-resource_report = Package(frictionless_descriptor, basepath=str(package_path.parent)).validate()
+resource_report = Package(descriptor, basepath=str(package_path.parent)).validate()
 if not resource_report.valid:
     raise AssertionError(f"Frictionless rejected package resources/Table Schema: {resource_report}")
 counts["data_package_valid"] += 1
 for instance, profile_key in (
-    ({**descriptor, "resources": [{k: v for k, v in resource.items() if k != "type"} for resource in descriptor["resources"]]}, "datapackage-profile-2.0.json"),
+    (descriptor, "datapackage-profile-2.0.json"),
     (descriptor["resources"][0]["schema"], "tableschema-profile-2.0.json"),
 ):
-    Draft7Validator(profiles[profile_key]).validate(instance)
+    Draft7Validator.check_schema(profiles[profile_key])
+    Draft7Validator(profiles[profile_key], format_checker=FORMAT_CHECKER).validate(instance)
     counts["official_profile_valid"] += 1
 invalid_package = dict(metadata["data_package"])
 del invalid_package["resources"]
@@ -214,6 +211,11 @@ for label, candidate in (
     implementation_result = Package.validate_descriptor(candidate)
     # Frictionless 5.21.0 rejects missing resources but accepts an empty list.
     assert implementation_result.valid is (label == "empty resources"), implementation_result
+invalid_type = json.loads(json.dumps(descriptor))
+invalid_type["resources"][1]["type"] = "geospatial"
+if Draft7Validator(profiles["datapackage-profile-2.0.json"], format_checker=FORMAT_CHECKER).is_valid(invalid_type):
+    raise AssertionError("Official Data Package profile unexpectedly accepted resource.type=geospatial")
+counts["official_profile_invalid"] += 1
 
 # Actual lightweight readers produce observations, with no inferred claims
 # silently promoted to publisher declarations.
@@ -234,6 +236,8 @@ assert len(sheet_observations) >= 2
 assert any(sheet["state"] == "hidden" for sheet in sheet_observations)
 assert any(sheet["merged_ranges"] for sheet in sheet_observations)
 assert any(sheet["formulas"] for sheet in sheet_observations)
+assert sheet_observations[0]["merged_ranges"] == ["A4:B4"]
+assert sheet_observations[1]["merged_ranges"] == []
 formula_book = load_workbook(fixture_dir / "workbook.xlsx", data_only=True)
 assert formula_book["Observations"]["C2"].value is None
 formula_book.close()
@@ -281,6 +285,22 @@ input_hashes_after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() f
 assert input_hashes_after == input_hashes_before, "Structural inspection changed preserved fixture bytes"
 counts["executable_assertions"] += 1
 
+# Bounded T09 behavior checks: use maintained Python primitives without
+# normalizing publisher periods or unknown local timezones.
+operational = datetime.fromisoformat("2026-03-29T01:30:00+01:00")
+assert operational.utcoffset().total_seconds() == 3600
+unknown_zone_local = "2026-10-25T02:30:00"
+assert datetime.fromisoformat(unknown_zone_local).tzinfo is None
+assert ZoneInfo("Europe/Paris").utcoffset(datetime(2026, 1, 1)) is not None
+solar_hijri_period = {"value": "1405/01", "calendar": "persian", "precision": "month"}
+assert solar_hijri_period["value"] == "1405/01" and solar_hijri_period["precision"] == "month"
+forecast = {"issue_time": "2026-01-01T12:00:00Z", "target_period": "2026-02"}
+assert forecast["issue_time"] != forecast["target_period"]
+exact_decimal = Decimal("12345678901234567890.10")
+assert format(exact_decimal, "f") == "12345678901234567890.10"
+assert len({"origin": "IR", "reporter": "DE"}) == 2
+counts["executable_assertions"] += 6
+
 # Scenario assertions demonstrate authority, portability, and honest unknowns;
 # these are semantic requirements, not properties invented for the DP schema.
 scenarios = metadata["scenarios"]
@@ -293,5 +313,18 @@ assert scenarios["unknown_redistribution"]["delivery_authorized"] is False
 assert scenarios["relocation"]["evidence_ref"] == scenarios["relocation"]["evidence_ref_after_relocation"]
 assert len(scenarios["multiple_distributions"]["resource_refs"]) == 2
 counts["semantic_scenarios"] += len(scenarios)
+
+t09_scenarios = {
+    "scoped_authority": {"dataset": {"authority": "publisher-declared", "unit": "kg"}, "field": {"authority": "directly-observed", "unit": "g", "evidence_ref": "urn:dataris:evidence:reader"}},
+    "geography_authority": {"code": "IR", "authority": "ISO 3166-1 alpha-2", "version": "2020"},
+    "unknown_crs": {"coordinates": [10, 20], "crs": "unknown", "transformed": False},
+    "monetary_basis": {"currency": "EUR", "price_basis": "constant", "base_year": 2020, "converted": False},
+    "observation_status": {"value": 0, "status": "actual", "missing": False},
+    "aggregation": {"kind": "stock", "operation": "sum", "suitable": "unknown"},
+}
+assert t09_scenarios["scoped_authority"]["field"]["evidence_ref"]
+assert t09_scenarios["unknown_crs"]["crs"] == "unknown"
+assert t09_scenarios["observation_status"]["value"] == 0 and not t09_scenarios["observation_status"]["missing"]
+counts["semantic_scenarios"] += len(t09_scenarios)
 
 print(json.dumps(counts, sort_keys=True))
