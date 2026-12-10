@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/acquisition.schema.json",
+  "title": "Dataris acquisition attempt",
+  "description": "Structural record of one acquisition execution; reference matching, completeness, and evidence durability require runtime evaluation.",
+  "type": "object",
+  "required": ["contract_version", "acquisition_id", "source_ref", "collector", "configuration_ref", "access_boundary_ref", "strategy", "requested_scope", "started_at", "outcome", "evidence_refs"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "acquisition_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "source_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "dataset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "distribution_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "collector": {"type": "object", "required": ["id", "version"], "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "version": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "additionalProperties": false},
+    "configuration_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Reference or effective configuration fingerprint; do not duplicate configuration fields."},
+    "access_boundary_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-secret identity for the applicable access/credential boundary; never a credential."},
+    "strategy": {"enum": ["full", "snapshot", "incremental"]},
+    "attempt_kind": {"enum": ["normal", "backfill", "retry"], "default": "normal"},
+    "requested_scope": {"type": "object", "minProperties": 1, "description": "Collector-defined non-secret scope such as locations, ranges, pages, or partitions."},
+    "started_at": {"type": "string", "format": "date-time"},
+    "completed_at": {"type": "string", "format": "date-time"},
+    "outcome": {"enum": ["succeeded", "no_change", "partial", "failed", "blocked", "cancelled"]},
+    "produced_asset_refs": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "uniqueItems": true},
+    "reused_asset_refs": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "uniqueItems": true},
+    "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "evidence": {"$ref": "#/$defs/acquisition_evidence"},
+    "failure_category": {"enum": ["access_denied", "authentication_failure", "rate_limited", "timeout", "invalid_response", "integrity_mismatch", "insufficient_storage", "other"]},
+    "failure_reason": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Sanitized failure, blocking, or cancellation reason; never include credentials or protected payloads."},
+    "limitations": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "previous_attempt_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "retry_of_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}
+  },
+  "$defs": {
+    "acquisition_evidence": {
+      "type": "object",
+      "description": "Minimal reusable, sanitized acquisition observation. Preserve applicable metadata without credentials, authorization headers, secret-bearing URLs, or protected payloads.",
+      "required": ["retrieved_at", "mechanism"],
+      "properties": {
+        "requested_location": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "effective_location": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "retrieved_at": {"type": "string", "format": "date-time"},
+        "mechanism": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "For example HTTP, API client, filesystem import, or object-store read."},
+        "request_method": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Applicable method, such as GET or a collector-defined operation."},
+        "response_status": {"type": ["integer", "string"]},
+        "response_metadata": {"type": "object", "description": "Relevant sanitized response metadata; omit authorization and secret-bearing values."},
+        "source_version": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "source_modified_at": {"type": "string", "format": "date-time"},
+        "modification_indicators": {"type": "object", "description": "Sanitized validators or source modification indicators such as ETag or Last-Modified."},
+        "requested_scope": {"type": "object", "minProperties": 1},
+        "observed_scope": {"type": "object", "minProperties": 1},
+        "completion": {"enum": ["complete", "partial", "empty"]},
+        "durable_progress_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+        "produced_asset_refs": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "uniqueItems": true},
+        "reused_asset_refs": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "uniqueItems": true},
+        "empty_result_evidence_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Evidence reference establishing that the requested scope was successfully checked and contained no results."}
+      },
+      "anyOf": [
+        {"required": ["requested_location"]},
+        {"required": ["effective_location"]},
+        {"required": ["mechanism"]},
+        {"required": ["source_version"]},
+        {"required": ["requested_scope"]},
+        {"required": ["durable_progress_refs"]},
+        {"required": ["empty_result_evidence_ref"]}
+      ],
+      "unevaluatedProperties": false
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"outcome": {"enum": ["succeeded", "no_change", "partial", "failed", "blocked", "cancelled"]}}, "required": ["outcome"]}, "then": {"required": ["completed_at"]}},
+    {"if": {"properties": {"outcome": {"enum": ["succeeded", "no_change", "partial"]}}, "required": ["outcome"]}, "then": {"properties": {"evidence_refs": {"minItems": 1}}}},
+    {"if": {"properties": {"outcome": {"const": "partial"}}, "required": ["outcome"]}, "then": {"required": ["limitations"]}},
+    {"if": {"properties": {"outcome": {"enum": ["failed", "blocked", "cancelled"]}}, "required": ["outcome"]}, "then": {"required": ["failure_reason"]}},
+    {"if": {"properties": {"outcome": {"const": "failed"}}, "required": ["outcome"]}, "then": {"required": ["failure_category"]}},
+    {"if": {"properties": {"outcome": {"enum": ["succeeded", "no_change", "partial"]}}, "required": ["outcome"]}, "then": {"not": {"anyOf": [{"required": ["failure_category"]}, {"required": ["failure_reason"]}]}}},
+    {"if": {"properties": {"outcome": {"const": "failed"}}, "required": ["outcome"]}, "then": {"not": {"anyOf": [{"required": ["limitations"]}]}}},
+    {"if": {"properties": {"attempt_kind": {"const": "retry"}}, "required": ["attempt_kind"]}, "then": {"required": ["retry_of_ref"]}},
+    {"if": {"properties": {"attempt_kind": {"const": "backfill"}}, "required": ["attempt_kind"]}, "then": {"properties": {"requested_scope": {"minProperties": 1}}}}
+  ],
+  "unevaluatedProperties": false
+}

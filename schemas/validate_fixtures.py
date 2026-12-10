@@ -38,6 +38,8 @@ contracts = load_json(ROOT / "contracts.examples.json")
 lifecycle = load_json(ROOT / "lifecycle-assessment.examples.json")
 acceptance = load_json(ROOT / "layer-acceptance.examples.json")
 storage_assets = load_json(ROOT / "storage-assets.examples.json")
+acquisition = load_json(ROOT / "acquisition.examples.json")
+acquisition_state = load_json(ROOT / "acquisition-state.examples.json")
 counts = {
     "schema_checks": len(schemas),
     "identity_valid": 0,
@@ -53,6 +55,11 @@ counts = {
     "identity_composition_valid": 0,
     "storage_asset_valid": 0,
     "storage_asset_invalid": 0,
+    "acquisition_valid": 0,
+    "acquisition_invalid": 0,
+    "acquisition_state_valid": 0,
+    "acquisition_state_invalid": 0,
+    "semantic_scenarios": 0,
 }
 
 identity_validator = Draft202012Validator(
@@ -125,5 +132,20 @@ for group, schema_name in (("storage_invalid", "storage.schema.json"), ("asset_i
         if v.is_valid(case["instance"]):
             raise AssertionError(f"Storage/asset negative fixture unexpectedly valid: {case['name']}")
         counts["storage_asset_invalid"] += 1
+
+for examples, schema_name, valid_key, invalid_key, label in (
+    (acquisition, "acquisition.schema.json", "acquisition_valid", "acquisition_invalid", "Acquisition"),
+    (acquisition_state, "acquisition-state.schema.json", "acquisition_state_valid", "acquisition_state_invalid", "Acquisition state"),
+):
+    v = validator(schema_name)
+    for item in examples["valid"]:
+        v.validate(item)
+        counts[valid_key] += 1
+    for case in examples["invalid"]:
+        if v.is_valid(case["instance"]):
+            raise AssertionError(f"{label} negative fixture unexpectedly valid: {case['name']}")
+        counts[invalid_key] += 1
+
+counts["semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
 
 print(json.dumps(counts, sort_keys=True))

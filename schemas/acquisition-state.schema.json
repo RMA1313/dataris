@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/acquisition-state.schema.json",
+  "title": "Dataris committed acquisition checkpoint reference",
+  "description": "Committed checkpoints only; first-time acquisition has no checkpoint record. State is collector-owned, and unresolved or incompatible compatibility requires runtime evaluation and blocks reuse or progress advancement.",
+  "type": "object",
+  "required": ["contract_version", "state_ref_id", "source_ref", "collector", "scope_key", "configuration_ref", "access_boundary_ref", "state_owner", "state_format", "state_version", "state_ref", "last_committed_acquisition_ref", "progress_evidence_ref", "compatibility", "reset_required"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "state_ref_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "source_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "dataset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "distribution_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "collector": {"type": "object", "required": ["id", "version"], "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "version": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "additionalProperties": false},
+    "scope_key": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Stable identity for requested scope and partition."},
+    "configuration_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "access_boundary_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Non-secret access-boundary identity."},
+    "state_owner": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "For example dlt, Scrapy, or collector-managed native state."},
+    "state_format": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "state_version": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "state_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "cursor_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "watermark": {"type": ["string", "number"]},
+    "last_committed_acquisition_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "progress_evidence_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Evidence for durable committed progress."},
+    "compatibility": {"enum": ["compatible", "requires_evaluation", "incompatible"]},
+    "reset_required": {"type": "boolean"},
+    "backfill_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Independent historical backfill state reference when applicable."}
+  },
+  "allOf": [
+    {"if": {"properties": {"compatibility": {"const": "compatible"}}, "required": ["compatibility"]}, "then": {"properties": {"reset_required": {"const": false}}}},
+    {"if": {"properties": {"compatibility": {"enum": ["requires_evaluation", "incompatible"]}}, "required": ["compatibility"]}, "then": {"properties": {"reset_required": {"const": true}}}}
+  ],
+  "unevaluatedProperties": false
+}
