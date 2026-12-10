@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Reusable data engineering tools for acquiring and preparing data"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "jsonschema==4.25.1",
+    "referencing==0.37.0",
     "pyyaml==6.0.3",
 ]
 
@@ -17,8 +19,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/dataris"]
 
+[tool.hatch.build.targets.sdist.force-include]
+"src/dataris/schemas" = "src/dataris/schemas"
+
 [tool.hatch.build.targets.sdist]
-include = ["src/dataris", "README.md", "ARCHITECTURE.md", "AGENTS.md", "pyproject.toml"]
+include = ["src/dataris", "schemas/*.examples.json", "schemas/openlineage-2.0.2.provenance.json", "README.md", "ARCHITECTURE.md", "AGENTS.md", "pyproject.toml"]
 
 [dependency-groups]
 test = [

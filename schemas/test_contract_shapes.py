@@ -5,9 +5,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from conftest import build_schema_registry
 from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
+
+from dataris.validation import SchemaRegistry
 
 
 @pytest.mark.parametrize(
@@ -25,13 +25,13 @@ def test_schema_is_valid_draft_2020_12(schemas, schema_name):
 def test_schema_registry_rejects_duplicate_identifiers():
     schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:test"}
     with pytest.raises(ValueError, match="Duplicate schema identifier"):
-        build_schema_registry({"first": schema, "second": schema.copy()})
+        SchemaRegistry({"first.schema.json": schema, "second.schema.json": schema.copy()})
 
 
 def test_schema_registry_rejects_unsupported_dialect():
     schema = {"$schema": "https://json-schema.org/draft/2019-09/schema", "$id": "urn:test"}
     with pytest.raises(ValueError, match="Unsupported schema dialect"):
-        build_schema_registry({"legacy": schema})
+        SchemaRegistry({"legacy": schema})
 
 
 @pytest.mark.parametrize(
@@ -119,13 +119,20 @@ def test_identity_examples_and_composition(examples):
     data = examples["identity"]
     schema = data["synthetic_entity_schema"]
     identity_schema = json.loads(
-        (Path(__file__).parent / "identity.schema.json").read_text(encoding="utf-8")
+        (
+            Path(__file__).parents[1] / "src" / "dataris" / "schemas" / "identity.schema.json"
+        ).read_text(encoding="utf-8")
     )
     Draft202012Validator.check_schema(schema)
-    registry = Registry().with_resource(
-        identity_schema["$id"], Resource.from_contents(identity_schema)
+    combined = SchemaRegistry(
+        {
+            "identity.schema.json": identity_schema,
+            "https://dataris.invalid/schemas/synthetic-entity.schema.json": schema,
+        }
     )
-    Draft202012Validator(schema, registry=registry).validate(data["synthetic_entity_valid"])
+    combined.validator("https://dataris.invalid/schemas/synthetic-entity.schema.json").validate(
+        data["synthetic_entity_valid"]
+    )
 
 
 def test_quality_assessment_examples(validator_factory, examples):

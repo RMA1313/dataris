@@ -6,11 +6,67 @@ from typing import Any
 
 import yaml
 
+from dataris.validation import InstanceValidationError, SchemaRegistry
+
 _MAX_CONFIGURATION_BYTES = 1_048_576
 
 
 class ConfigurationError(ValueError):
     """A configuration document could not be read or parsed safely."""
+
+
+def load_validated_yaml(
+    path: str | Path, contract_id: str, *, registry: SchemaRegistry | None = None
+) -> Any:
+    """Parse, JSON-normalize, and structurally validate secret-free YAML."""
+    document = load_yaml(path)
+    try:
+        json_document = _as_json_value(document)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ConfigurationError(
+            "Configuration contains values that cannot be represented as JSON"
+        ) from error
+    try:
+        (registry or SchemaRegistry()).validate(contract_id, json_document)
+    except InstanceValidationError as error:
+        raise ConfigurationError(str(error)) from error
+    return json_document
+
+
+def _as_json_value(value: Any, active: set[int] | None = None, depth: int = 0) -> Any:
+    if depth > 100:
+        raise ValueError("excessive nesting")
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        import math
+
+        if not math.isfinite(value):
+            raise ValueError("non-finite number")
+        return value
+    if isinstance(value, list):
+        active = set() if active is None else active
+        identity = id(value)
+        if identity in active:
+            raise ValueError("recursive sequence")
+        active.add(identity)
+        try:
+            return [_as_json_value(item, active, depth + 1) for item in value]
+        finally:
+            active.remove(identity)
+    if isinstance(value, Mapping):
+        active = set() if active is None else active
+        identity = id(value)
+        if identity in active:
+            raise ValueError("recursive mapping")
+        active.add(identity)
+        try:
+            if not all(isinstance(key, str) for key in value):
+                raise ValueError("non-string object key")
+            return {key: _as_json_value(item, active, depth + 1) for key, item in value.items()}
+        finally:
+            active.remove(identity)
+    raise TypeError("unsupported YAML value")
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):

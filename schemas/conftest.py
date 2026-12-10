@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
-from jsonschema.validators import validator_for
-from referencing import Registry, Resource
+from jsonschema import Draft202012Validator
+
+from dataris.validation import SchemaRegistry
 
 SCHEMA_DIRECTORY = Path(__file__).resolve().parent
-FORMAT_CHECKER = FormatChecker()
+AUTHORITATIVE_SCHEMA_DIRECTORY = Path(__file__).resolve().parents[1] / "src" / "dataris" / "schemas"
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -20,39 +20,22 @@ def read_json(path: Path) -> dict[str, Any]:
 
 @pytest.fixture(scope="session")
 def schemas() -> dict[str, dict[str, Any]]:
-    return {path.name: read_json(path) for path in SCHEMA_DIRECTORY.glob("*.schema.json")}
+    return {
+        path.name: read_json(path) for path in AUTHORITATIVE_SCHEMA_DIRECTORY.glob("*.schema.json")
+    }
 
 
 @pytest.fixture(scope="session")
-def schema_registry(schemas: dict[str, dict[str, Any]]) -> Registry:
-    return build_schema_registry(schemas)
-
-
-def build_schema_registry(schemas: dict[str, dict[str, Any]]) -> Registry:
-    """Build a local registry while rejecting repeated IDs and other dialects."""
-    registry = Registry()
-    identifiers: set[str] = set()
-    for name, schema in schemas.items():
-        schema_id = schema.get("$id")
-        if not schema_id:
-            continue
-        if validator_for(schema) is not Draft202012Validator:
-            raise ValueError(f"Unsupported schema dialect in {name}: {schema.get('$schema')!r}")
-        if schema_id in identifiers:
-            raise ValueError(f"Duplicate schema identifier {schema_id!r} in {name}")
-        identifiers.add(schema_id)
-        registry = registry.with_resource(schema_id, Resource.from_contents(schema))
-    return registry
+def schema_registry(schemas: dict[str, dict[str, Any]]) -> SchemaRegistry:
+    return SchemaRegistry(schemas)
 
 
 @pytest.fixture(scope="session")
 def validator_factory(
-    schemas: dict[str, dict[str, Any]], schema_registry: Registry
+    schemas: dict[str, dict[str, Any]], schema_registry: SchemaRegistry
 ) -> Callable[[str], Draft202012Validator]:
     def create_validator(schema_name: str) -> Draft202012Validator:
-        return Draft202012Validator(
-            schemas[schema_name], registry=schema_registry, format_checker=FORMAT_CHECKER
-        )
+        return schema_registry.validator(schemas[schema_name]["$id"])
 
     return create_validator
 

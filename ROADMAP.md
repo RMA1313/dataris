@@ -33,7 +33,7 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | --- | --- | --- |
 | M01-T01 | Python Runtime & Packaging | done |
 | M01-T02 | Configuration & Secrets | done |
-| M01-T03 | Runtime Contract Validation | not started |
+| M01-T03 | Runtime Contract Validation | done |
 | M01-T04 | Logging & Execution Boundary | not started |
 | M01-T05 | PostgreSQL Connectivity | not started |
 | M01-T06 | Migration Infrastructure | not started |
