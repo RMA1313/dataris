@@ -46,13 +46,15 @@ M01 closeout verified the Windows CPython 3.12 runtime with all 164 tests passin
 
 | Task | Outcome | Status |
 | --- | --- | --- |
-| T01 | Core Registry Persistence | in progress |
-| T02 | Dataset Versions & Distributions | not started |
+| T01 | Core Registry Persistence | done |
+| T02 | Dataset Versions & Distributions | done |
 | T03 | Identity Resolution & Deduplication | not started |
 | T04 | Project Association & Configuration Reconciliation | not started |
 | T05 | Registry CLI, Real Source Registration & Integration | not started |
 
 Asset management, acquisition, profiling, delivery, and orchestration remain in their existing milestones.
+
+M02-T02 closeout completes the release, snapshot, and distribution registry with canonical UUID identity, verified external identifiers, cross-dataset foreign keys, release supersession, append-only historical observations, and mutable distribution endpoints. Revision 0002 now declares its historical core tables explicitly; unpublished dataset version structures are consolidated in revision 0003. PostgreSQL 17 migration, drift, concurrency, rollback, and TLS integration checks pass.
 
 ## M00 — Engineering Foundation
 

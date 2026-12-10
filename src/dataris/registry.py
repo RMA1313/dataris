@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     MetaData,
     String,
@@ -34,7 +38,9 @@ if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
     from sqlalchemy.engine.row import RowMapping
 
-EntityKind = Literal["publisher", "source", "collector", "dataset"]
+EntityKind = Literal[
+    "publisher", "source", "collector", "dataset", "release", "snapshot", "distribution"
+]
 ENTITY_CONTRACTS: dict[EntityKind, str] = {
     "publisher": "https://dataris.invalid/schemas/identity.schema.json",
     "source": "https://dataris.invalid/schemas/source.schema.json",
@@ -117,6 +123,98 @@ datasets = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
+dataset_releases = Table(
+    "dataset_releases",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("version", String(512)),
+    Column("version_known", Boolean, nullable=False),
+    Column("published_at", DateTime(timezone=True)),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("registered_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("supersedes_id", Uuid(as_uuid=True)),
+    UniqueConstraint("dataset_id", "version", name="uq_dataset_releases_dataset_version"),
+    UniqueConstraint("dataset_id", "id", name="uq_dataset_releases_dataset_id"),
+    CheckConstraint(
+        "(version_known AND version IS NOT NULL) OR (NOT version_known AND version IS NULL)",
+        name="ck_dataset_releases_version_state",
+    ),
+    ForeignKeyConstraint(
+        ["dataset_id", "supersedes_id"],
+        ["dataset_releases.dataset_id", "dataset_releases.id"],
+        name="fk_dataset_releases_supersedes_same_dataset",
+    ),
+)
+dataset_snapshots = Table(
+    "dataset_snapshots",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("release_id", Uuid(as_uuid=True)),
+    Column("observed_at", DateTime(timezone=True), nullable=False),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("registered_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("dataset_id", "id", name="uq_dataset_snapshots_dataset_id"),
+    ForeignKeyConstraint(
+        ["dataset_id", "release_id"],
+        ["dataset_releases.dataset_id", "dataset_releases.id"],
+        name="fk_dataset_snapshots_release_same_dataset",
+    ),
+)
+distributions = Table(
+    "distributions",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("release_id", Uuid(as_uuid=True)),
+    Column("source_id", Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT")),
+    Column("access_url", String(2048), nullable=False),
+    Column("media_type", String(255)),
+    Column("format", String(255)),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("registered_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(
+        ["dataset_id", "release_id"],
+        ["dataset_releases.dataset_id", "dataset_releases.id"],
+        name="fk_distributions_release_same_dataset",
+    ),
+    ForeignKeyConstraint(
+        ["source_id", "dataset_id"],
+        ["source_datasets.source_id", "source_datasets.dataset_id"],
+        name="fk_distributions_source_dataset",
+    ),
+)
 source_datasets = Table(
     "source_datasets",
     registry_metadata,
@@ -132,6 +230,7 @@ source_datasets = Table(
         ForeignKey("datasets.id", ondelete="RESTRICT"),
         primary_key=True,
     ),
+    UniqueConstraint("source_id", "dataset_id", name="uq_source_datasets_pair"),
 )
 source_collectors = Table(
     "source_collectors",
@@ -200,6 +299,25 @@ class RegistryRecord:
     metadata: Mapping[str, Any]
     configuration: Mapping[str, Any] | None = None
     descriptor: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class DatasetVersionRecord:
+    """A publisher release, observed snapshot, or dataset distribution."""
+
+    kind: Literal["release", "snapshot", "distribution"]
+    id: UUID
+    dataset_id: UUID
+    release_id: UUID | None
+    version: str | None
+    version_known: bool | None
+    published_at: Any | None
+    observed_at: Any | None
+    access_url: str | None
+    source_id: UUID | None
+    media_type: str | None
+    format: str | None
+    metadata: Mapping[str, Any]
 
 
 class Registry:
@@ -282,7 +400,7 @@ class Registry:
 
     def by_verified_external_id(
         self, connection: Connection, kind: EntityKind, scheme: str, value: str
-    ) -> RegistryRecord | None:
+    ) -> RegistryRecord | DatasetVersionRecord | None:
         """Resolve only verified scheme/value identities assigned to the requested kind."""
         row = (
             connection.execute(
@@ -305,7 +423,11 @@ class Registry:
             .mappings()
             .one_or_none()
         )
-        return None if row is None else _record(kind, row)
+        if row is None:
+            return None
+        if kind in ("release", "snapshot", "distribution"):
+            return _versioned_record(kind, row)
+        return _record(kind, row)
 
     def list(
         self, connection: Connection, kind: EntityKind, *, limit: int = 50, offset: int = 0
@@ -361,6 +483,65 @@ class Registry:
             raise RegistryError(f"Unknown canonical {kind} identity {identity}")
         return _record(kind, updated)
 
+    def register_release(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> DatasetVersionRecord:
+        """Register an immutable publisher release, including explicitly unknown versions."""
+        return _register_versioned(connection, "release", document)
+
+    def register_snapshot(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> DatasetVersionRecord:
+        """Record a dated observation, optionally associated with a publisher release."""
+        return _register_versioned(connection, "snapshot", document)
+
+    def register_distribution(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> DatasetVersionRecord:
+        """Register a distribution endpoint independently from release identity."""
+        return _register_versioned(connection, "distribution", document)
+
+    def get_versioned(
+        self,
+        connection: Connection,
+        kind: Literal["release", "snapshot", "distribution"],
+        identity: UUID,
+    ) -> DatasetVersionRecord | None:
+        table = _version_table(kind)
+        row = (
+            connection.execute(select(table).where(table.c.id == identity)).mappings().one_or_none()
+        )
+        return None if row is None else _versioned_record(kind, row)
+
+    def list_releases(self, connection: Connection, dataset_id: UUID) -> list[DatasetVersionRecord]:
+        rows = connection.execute(
+            select(dataset_releases)
+            .where(dataset_releases.c.dataset_id == dataset_id)
+            .order_by(dataset_releases.c.registered_at, dataset_releases.c.id)
+        ).mappings()
+        return [_versioned_record("release", row) for row in rows]
+
+    def list_snapshots(
+        self, connection: Connection, dataset_id: UUID
+    ) -> list[DatasetVersionRecord]:
+        rows = connection.execute(
+            select(dataset_snapshots)
+            .where(dataset_snapshots.c.dataset_id == dataset_id)
+            .order_by(dataset_snapshots.c.observed_at, dataset_snapshots.c.id)
+        ).mappings()
+        return [_versioned_record("snapshot", row) for row in rows]
+
+    def list_distributions(
+        self, connection: Connection, dataset_id: UUID, *, release_id: UUID | None = None
+    ) -> list[DatasetVersionRecord]:
+        query = select(distributions).where(distributions.c.dataset_id == dataset_id)
+        if release_id is not None:
+            query = query.where(distributions.c.release_id == release_id)
+        rows = connection.execute(
+            query.order_by(distributions.c.registered_at, distributions.c.id)
+        ).mappings()
+        return [_versioned_record("distribution", row) for row in rows]
+
     def _validate(self, kind: EntityKind, document: Mapping[str, Any]) -> None:
         try:
             self._validator.validate(ENTITY_CONTRACTS[kind], dict(document))
@@ -398,12 +579,203 @@ class Registry:
 
 
 def _entity_table(kind: EntityKind) -> Table:
-    return {
+    tables = {
         "publisher": publishers,
         "source": sources,
         "collector": collectors,
         "dataset": datasets,
+    }
+    if kind in tables:
+        return tables[kind]
+    return _version_table(kind)  # type: ignore[arg-type]
+
+
+def _version_table(kind: Literal["release", "snapshot", "distribution"]) -> Table:
+    return {
+        "release": dataset_releases,
+        "snapshot": dataset_snapshots,
+        "distribution": distributions,
     }[kind]
+
+
+def _register_versioned(
+    connection: Connection,
+    kind: Literal["release", "snapshot", "distribution"],
+    document: Mapping[str, Any],
+) -> DatasetVersionRecord:
+    required = {"id", "dataset_id"}
+    if not required.issubset(document):
+        raise RegistryValidationError(f"{kind} requires id and dataset_id")
+    Registry._reject_secrets(document)
+    identity = UUID(str(document["id"]))
+    dataset_id = UUID(str(document["dataset_id"]))
+    if (
+        connection.execute(
+            select(datasets.c.id).where(datasets.c.id == dataset_id)
+        ).scalar_one_or_none()
+        is None
+    ):
+        raise RegistryError(f"Unknown dataset reference {dataset_id}")
+    if kind == "release":
+        if "version" not in document:
+            raise RegistryValidationError(
+                "release version must be supplied; use None when explicitly unknown"
+            )
+        known = document["version"] is not None
+        if known and (not isinstance(document["version"], str) or not document["version"].strip()):
+            raise RegistryValidationError("release version must be a non-empty string or None")
+        values = {
+            "dataset_id": dataset_id,
+            "version": document["version"],
+            "version_known": known,
+            "published_at": _datetime_value(document.get("published_at")),
+            "metadata": dict(document.get("metadata", {})),
+            "supersedes_id": UUID(str(document["supersedes_id"]))
+            if document.get("supersedes_id")
+            else None,
+        }
+    elif kind == "snapshot":
+        if document.get("observed_at") is None:
+            raise RegistryValidationError("snapshot requires observed_at")
+        values = {
+            "dataset_id": dataset_id,
+            "release_id": UUID(str(document["release_id"])) if document.get("release_id") else None,
+            "observed_at": _datetime_value(document["observed_at"]),
+            "metadata": dict(document.get("metadata", {})),
+        }
+    else:
+        url = document.get("access_url")
+        if not isinstance(url, str) or not url.strip():
+            raise RegistryValidationError("distribution requires access_url")
+        parsed_url = urlsplit(url)
+        if (
+            parsed_url.username is not None
+            or parsed_url.password is not None
+            or parsed_url.query
+            or parsed_url.fragment
+        ):
+            raise RegistryValidationError(
+                "distribution URL must not contain credentials, query values, or fragments"
+            )
+        source_id = UUID(str(document["source_id"])) if document.get("source_id") else None
+        if (
+            source_id is not None
+            and connection.execute(
+                select(source_datasets.c.source_id).where(
+                    source_datasets.c.source_id == source_id,
+                    source_datasets.c.dataset_id == dataset_id,
+                )
+            ).scalar_one_or_none()
+            is None
+        ):
+            raise RegistryError("Distribution source is not associated with the dataset")
+        values = {
+            "dataset_id": dataset_id,
+            "release_id": UUID(str(document["release_id"])) if document.get("release_id") else None,
+            "source_id": source_id,
+            "access_url": url,
+            "media_type": document.get("media_type"),
+            "format": document.get("format"),
+            "metadata": dict(document.get("metadata", {})),
+        }
+    table = _version_table(kind)
+    try:
+        with connection.begin_nested():
+            connection.execute(
+                pg_insert(registry_identities)
+                .values(id=identity, kind=kind)
+                .on_conflict_do_nothing(index_elements=[registry_identities.c.id])
+            )
+            owner = connection.execute(
+                select(registry_identities.c.kind)
+                .where(registry_identities.c.id == identity)
+                .with_for_update()
+            ).scalar_one()
+            if owner != kind:
+                raise IdentityConflictError(
+                    f"Canonical identity {identity} is already registered as {owner}"
+                )
+            connection.execute(
+                pg_insert(table)
+                .values(id=identity, **values)
+                .on_conflict_do_nothing(index_elements=[table.c.id])
+            )
+            row = (
+                connection.execute(select(table).where(table.c.id == identity).with_for_update())
+                .mappings()
+                .one()
+            )
+            distribution_endpoint_changed = (
+                kind == "distribution" and row["access_url"] != values["access_url"]
+            )
+            if distribution_endpoint_changed:
+                connection.execute(
+                    update(table)
+                    .where(table.c.id == identity)
+                    .values(access_url=values["access_url"])
+                )
+                row = (
+                    connection.execute(select(table).where(table.c.id == identity)).mappings().one()
+                )
+            if any(
+                row[key] != value
+                for key, value in values.items()
+                if not (distribution_endpoint_changed and key == "access_url")
+            ):
+                raise IdentityConflictError(
+                    f"Canonical {kind} identity {identity} has conflicting registration"
+                )
+            if kind == "release" and values["version_known"]:
+                existing = connection.execute(
+                    select(table.c.id).where(
+                        table.c.dataset_id == dataset_id,
+                        table.c.version == values["version"],
+                        table.c.id != identity,
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    raise IdentityConflictError(
+                        "Publisher release version is already assigned within this dataset"
+                    )
+    except IntegrityError as error:
+        raise IdentityConflictError(
+            f"Canonical {kind} identity {identity} conflicts with stored data"
+        ) from error
+    _register_external_ids(
+        connection, kind, identity, document.get("external_ids", ()), verified=False
+    )
+    for external_id in document.get("verified_external_ids", ()):
+        _register_external_ids(connection, kind, identity, (external_id,), verified=True)
+    row = connection.execute(select(table).where(table.c.id == identity)).mappings().one()
+    return _versioned_record(kind, row)
+
+
+def _versioned_record(
+    kind: Literal["release", "snapshot", "distribution"], row: RowMapping
+) -> DatasetVersionRecord:
+    return DatasetVersionRecord(
+        kind,
+        row["id"],
+        row["dataset_id"],
+        row.get("release_id"),
+        row.get("version"),
+        row.get("version_known"),
+        row.get("published_at"),
+        row.get("observed_at"),
+        row.get("access_url"),
+        row.get("source_id"),
+        row.get("media_type"),
+        row.get("format"),
+        row.get("metadata", {}),
+    )
+
+
+def _datetime_value(value: Any | None) -> datetime | None:
+    if value is None or isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    raise RegistryValidationError("Timestamp must be a datetime or ISO 8601 string")
 
 
 def _entity_payload(

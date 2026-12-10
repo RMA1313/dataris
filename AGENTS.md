@@ -16,6 +16,7 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 - Treat execution success, data quality, readiness, requirement coverage, licensing, and delivery authorization as separate outcomes.
 - Add dependencies, services, abstractions, and documentation only to support an active, justified requirement. Do not add empty modules or speculative implementations.
 - Keep each decision or contract authoritative in one location. Do not copy policy between documents.
+- Historical migrations must be deterministic and self-contained; schema operations must not derive from mutable current application metadata or future domain models. Production-applied migrations remain immutable unless an explicitly authorized compatibility strategy requires otherwise. Unpublished development revisions may be corrected before deployment.
 - Do not let routine administrative issues, missing task IDs, or minor documentation inconsistencies block authorized engineering work.
 - Do not silently change material architectural decisions or approved roadmap boundaries.
 - Do not require repeated approval for routine engineering decisions.

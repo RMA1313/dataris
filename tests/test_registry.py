@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from dataris.registry import (
@@ -17,7 +17,11 @@ from dataris.registry import (
     Registry,
     RegistryError,
     RegistryValidationError,
+    dataset_releases,
+    dataset_snapshots,
+    distributions,
     external_identifiers,
+    registry_identities,
     registry_metadata_for_schema,
     source_datasets,
 )
@@ -52,6 +56,8 @@ def _postgres_engine(tmp_path: Path):
     environment = os.environ.copy()
     environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
     environment["DATARIS_DATABASE_SCHEMA"] = schema
+    if engine.url.password is not None:
+        environment["DATARIS_TEST_PASSWORD"] = engine.url.password
     command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
     result = subprocess.run(
         command + ["upgrade", "head"], env=environment, capture_output=True, text=True
@@ -293,6 +299,57 @@ def test_concurrent_verified_registration_creates_one_entity(tmp_path: Path) -> 
         base_engine.dispose()
 
 
+@pytest.mark.parametrize("kind", ["release", "snapshot", "distribution"])
+def test_concurrent_dataset_version_registration_is_idempotent(tmp_path: Path, kind: str) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    dataset_id = UUID("550e8400-e29b-41d4-a716-446655440081")
+    identity = UUID("550e8400-e29b-41d4-a716-446655440082")
+    collector_id = "550e8400-e29b-41d4-a716-446655440083"
+    source_id = "550e8400-e29b-41d4-a716-446655440084"
+    documents = {
+        "release": {"id": identity, "dataset_id": dataset_id, "version": "synthetic-v1"},
+        "snapshot": {
+            "id": identity,
+            "dataset_id": dataset_id,
+            "observed_at": "2026-04-01T00:00:00Z",
+        },
+        "distribution": {
+            "id": identity,
+            "dataset_id": dataset_id,
+            "access_url": "https://example.test/synthetic.csv",
+        },
+    }
+    barrier = threading.Barrier(2)
+    try:
+        with engine.begin() as connection:
+            registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            if kind == "distribution":
+                registry.register(connection, "collector", _collector(collector_id))
+                registry.register(
+                    connection, "source", _source(source_id, collector_id, [str(dataset_id)])
+                )
+                documents[kind]["source_id"] = UUID(source_id)
+
+        def register():
+            barrier.wait(timeout=10)
+            with engine.begin() as connection:
+                method = {
+                    "release": registry.register_release,
+                    "snapshot": registry.register_snapshot,
+                    "distribution": registry.register_distribution,
+                }[kind]
+                return method(connection, documents[kind]).id
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(lambda _: register(), range(2))) == [identity, identity]
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
 def test_foreign_keys_and_pagination_bounds_are_enforced(tmp_path: Path) -> None:
     engine, base_engine, schema = _postgres_engine(tmp_path)
     registry = Registry()
@@ -308,6 +365,195 @@ def test_foreign_keys_and_pagination_bounds_are_enforced(tmp_path: Path) -> None
                     dataset_id=UUID("550e8400-e29b-41d4-a716-446655440052"),
                 )
             )
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_dataset_version_registry_preserves_releases_snapshots_and_distributions(
+    tmp_path: Path,
+) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    dataset_id = UUID("550e8400-e29b-41d4-a716-446655440061")
+    source_id = UUID("550e8400-e29b-41d4-a716-446655440062")
+    collector_id = UUID("550e8400-e29b-41d4-a716-446655440063")
+    release_id = UUID("550e8400-e29b-41d4-a716-446655440064")
+    next_release_id = UUID("550e8400-e29b-41d4-a716-446655440072")
+    unknown_release_id = UUID("550e8400-e29b-41d4-a716-446655440065")
+    snapshot_ids = [
+        UUID("550e8400-e29b-41d4-a716-446655440066"),
+        UUID("550e8400-e29b-41d4-a716-446655440067"),
+    ]
+    distribution_ids = [
+        UUID("550e8400-e29b-41d4-a716-446655440068"),
+        UUID("550e8400-e29b-41d4-a716-446655440069"),
+    ]
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            registry.register(connection, "collector", _collector(str(collector_id)))
+            registry.register(
+                connection,
+                "source",
+                _source(str(source_id), str(collector_id), [str(dataset_id)]),
+            )
+            release = registry.register_release(
+                connection,
+                {"id": release_id, "dataset_id": dataset_id, "version": "2026.1"},
+            )
+            assert (
+                registry.register_release(
+                    connection,
+                    {"id": release_id, "dataset_id": dataset_id, "version": "2026.1"},
+                )
+                == release
+            )
+            unknown_release = registry.register_release(
+                connection,
+                {"id": unknown_release_id, "dataset_id": dataset_id, "version": None},
+            )
+            assert unknown_release.version is None and unknown_release.version_known is False
+            next_release = registry.register_release(
+                connection,
+                {
+                    "id": next_release_id,
+                    "dataset_id": dataset_id,
+                    "version": "2026.2",
+                    "supersedes_id": release_id,
+                },
+            )
+            assert next_release.id == next_release_id
+            with pytest.raises(IdentityConflictError):
+                registry.register_release(
+                    connection,
+                    {
+                        "id": UUID("550e8400-e29b-41d4-a716-446655440073"),
+                        "dataset_id": dataset_id,
+                        "version": "2026.1",
+                    },
+                )
+            snapshots = [
+                registry.register_snapshot(
+                    connection,
+                    {
+                        "id": identity,
+                        "dataset_id": dataset_id,
+                        "observed_at": observed,
+                        "release_id": release_id,
+                    },
+                )
+                for identity, observed in zip(
+                    snapshot_ids, ("2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"), strict=True
+                )
+            ]
+            assert [
+                record.id for record in registry.list_snapshots(connection, dataset_id)
+            ] == snapshot_ids
+            assert all(record.release_id == release_id for record in snapshots)
+            first_distribution = registry.register_distribution(
+                connection,
+                {
+                    "id": distribution_ids[0],
+                    "dataset_id": dataset_id,
+                    "release_id": release_id,
+                    "source_id": source_id,
+                    "access_url": "https://example.test/data/current",
+                    "format": "CSV",
+                },
+            )
+            repeated_distribution = registry.register_distribution(
+                connection,
+                {
+                    "id": distribution_ids[0],
+                    "dataset_id": dataset_id,
+                    "release_id": release_id,
+                    "source_id": source_id,
+                    "access_url": "https://example.test/data/current",
+                    "format": "CSV",
+                },
+            )
+            assert first_distribution == repeated_distribution
+            registry.register_distribution(
+                connection,
+                {
+                    "id": distribution_ids[1],
+                    "dataset_id": dataset_id,
+                    "source_id": source_id,
+                    "access_url": "https://example.test/data/archive",
+                    "format": "JSON",
+                },
+            )
+            assert len(registry.list_distributions(connection, dataset_id)) == 2
+            mutable_endpoint = registry.register_distribution(
+                connection,
+                {
+                    "id": distribution_ids[1],
+                    "dataset_id": dataset_id,
+                    "source_id": source_id,
+                    "access_url": "https://example.test/data/archive-v2",
+                    "format": "JSON",
+                },
+            )
+            assert mutable_endpoint.access_url == "https://example.test/data/archive-v2"
+            with pytest.raises(IdentityConflictError):
+                registry.register_distribution(
+                    connection,
+                    {
+                        "id": distribution_ids[0],
+                        "dataset_id": dataset_id,
+                        "access_url": "https://example.test/data/changed",
+                        "format": "CSV",
+                    },
+                )
+            assert (
+                registry.register_distribution(
+                    connection,
+                    {
+                        "id": distribution_ids[1],
+                        "dataset_id": dataset_id,
+                        "source_id": source_id,
+                        "access_url": "https://example.test/data/archive",
+                        "format": "JSON",
+                    },
+                ).id
+                == distribution_ids[1]
+            )
+            with pytest.raises(IntegrityError), connection.begin_nested():
+                connection.execute(
+                    dataset_snapshots.insert().values(
+                        id=UUID("550e8400-e29b-41d4-a716-446655440070"),
+                        dataset_id=UUID("550e8400-e29b-41d4-a716-446655440071"),
+                        release_id=release_id,
+                        observed_at="2026-04-01T00:00:00Z",
+                    )
+                )
+            assert (
+                len(
+                    connection.execute(
+                        select(dataset_releases.c.id).where(
+                            dataset_releases.c.dataset_id == dataset_id
+                        )
+                    ).all()
+                )
+                == 3
+            )
+        with engine.connect() as connection:
+            assert (
+                len(
+                    connection.execute(
+                        select(registry_identities.c.id).where(
+                            registry_identities.c.kind == "distribution"
+                        )
+                    ).all()
+                )
+                == 2
+            )
+        assert dataset_releases.name == "dataset_releases"
+        assert distributions.name == "distributions"
     finally:
         engine.dispose()
         with base_engine.begin() as connection:

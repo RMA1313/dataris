@@ -222,7 +222,48 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         environment["DATARIS_TEST_PASSWORD"] = password
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
-        for arguments in (["upgrade", "head"], ["upgrade", "head"], ["current"], ["heads"]):
+        for arguments in (
+            ["upgrade", "0002_core_registry"],
+            ["upgrade", "0002_core_registry"],
+            ["current"],
+        ):
+            result = subprocess.run(
+                command + list(arguments), env=environment, capture_output=True, text=True
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+        with engine.begin() as connection:
+            connection.execute(text(f'SET search_path TO "{schema}"'))
+            names_at_revision = set(inspect(connection).get_table_names())
+            assert names_at_revision == {
+                "dataris_alembic_version",
+                "registry_identities",
+                "publishers",
+                "sources",
+                "collectors",
+                "datasets",
+                "source_collectors",
+                "source_datasets",
+                "external_identifiers",
+            }
+            connection.execute(
+                text(  # noqa: S608
+                    f'INSERT INTO "{schema}".registry_identities (id, kind) '  # noqa: S608
+                    "VALUES (CAST(:identity AS uuid), 'dataset')"
+                ),
+                {"identity": "550e8400-e29b-41d4-a716-446655440099"},
+            )  # noqa: S608 - generated isolated schema identifier
+            connection.execute(
+                text(
+                    f'INSERT INTO "{schema}".datasets (id) VALUES (CAST(:identity AS uuid))'  # noqa: S608
+                ),
+                {"identity": "550e8400-e29b-41d4-a716-446655440099"},
+            )  # noqa: S608 - generated isolated schema identifier
+        for arguments in (
+            ["upgrade", "head"],
+            ["upgrade", "head"],
+            ["current"],
+            ["heads"],
+        ):
             result = subprocess.run(
                 command + list(arguments), env=environment, capture_output=True, text=True
             )
@@ -236,7 +277,32 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0002_core_registry"
+            assert revision == "0003_dataset_versions"
+            assert (  # noqa: S608 - generated test schema identifier
+                connection.execute(
+                    text(f'SELECT count(*) FROM "{schema}".datasets')  # noqa: S608
+                ).scalar_one()
+                == 1
+            )
+            inspector = inspect(connection)
+            foreign_keys = {
+                (table, item["name"])
+                for table in inspector.get_table_names(schema=schema)
+                for item in inspector.get_foreign_keys(table, schema=schema)
+            }
+            assert ("distributions", "fk_distributions_source_dataset") in foreign_keys
+            assert (
+                "dataset_snapshots",
+                "fk_dataset_snapshots_release_same_dataset",
+            ) in foreign_keys
+            assert (
+                "dataset_releases",
+                "fk_dataset_releases_supersedes_same_dataset",
+            ) in foreign_keys
+            assert any(
+                item["name"] == "uq_source_datasets_pair"
+                for item in inspector.get_unique_constraints("source_datasets", schema=schema)
+            )
             rows = connection.execute(
                 text(
                     "SELECT count(*) FROM information_schema.tables "
@@ -244,7 +310,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 8
+            assert rows == 11
         assert engine.pool.checkedout() == 0
     finally:
         with engine.begin() as connection:
