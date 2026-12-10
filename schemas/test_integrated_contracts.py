@@ -173,7 +173,9 @@ def contract_chain(tmp_path, examples, validator_factory, metadata_fixture_direc
         assessment_refs=[lifecycle["assessment_id"]],
     )
     project_fitness = []
-    for project, result, assessment_suffix in zip(projects, ("pass", "fail"), ("a2", "a3")):
+    for project, result, assessment_suffix in zip(
+        projects, ("pass", "fail"), ("a2", "a3"), strict=True
+    ):
         project_fitness.append(
             {
                 **lifecycle,

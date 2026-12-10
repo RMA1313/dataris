@@ -1,0 +1,13 @@
+# Text files use LF in the repository; Git converts on checkout where appropriate.
+* text=auto eol=lf
+
+# Binary assets and archives are never line-ending normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.xlsx binary
+*.parquet binary
+*.pdf binary
