@@ -34,7 +34,6 @@ include = ["src/dataris", "schemas/*.examples.json", "schemas/openlineage-2.0.2.
 [dependency-groups]
 test = [
     "frictionless==5.21.0",
-    "jsonschema==4.25.1",
     "bagit==1.9.0",
     "langcodes==3.5.0",
     "language-data==1.3.0",
@@ -43,7 +42,6 @@ test = [
     "pyarrow==23.0.1",
     "pyproj==3.7.2",
     "pytest==9.0.3",
-    "referencing==0.37.0",
     "rdflib==7.1.4",
     "ruff==0.16.1",
     "sssom==0.4.14",
@@ -59,6 +57,7 @@ markers = ["postgres: requires an explicitly configured PostgreSQL integration d
 [tool.coverage.run]
 branch = true
 source = ["dataris"]
+patch = ["subprocess"]
 omit = ["schemas/conftest.py", "schemas/test_*.py", "schemas/experiments/*.py"]
 
 [tool.coverage.report]

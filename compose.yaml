@@ -10,7 +10,6 @@ services:
       DATARIS_DATABASE_SCHEMA: ${DATARIS_DATABASE_SCHEMA:-public}
       DATARIS_MIGRATION_DATABASE: ${DATARIS_MIGRATION_DATABASE:-${DATARIS_POSTGRES_DB:-dataris}}
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
-      DATARIS_POSTGRES_HOST: ${DATARIS_POSTGRES_HOST:-postgres}
     volumes:
       - type: bind
         source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to a local config directory}

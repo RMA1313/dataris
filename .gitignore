@@ -10,6 +10,7 @@ env/
 .pytest_cache/
 .ruff_cache/
 .coverage
+.coverage.*
 htmlcov/
 
 # Build artifacts
@@ -18,6 +19,9 @@ dist/
 *.egg-info/
 .compose-test/
 .local-certificates/
+.wheel-verify/
+.audit-verify/
+.audit-requirements.txt
 
 # Temporary files
 *.tmp
@@ -30,6 +34,9 @@ dist/
 .env
 .env.*
 !.env.example
+*.key
+*.pem
+*.crt
 
 # Editor and operating-system files
 .vscode/

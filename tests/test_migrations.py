@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 
 from dataris.database import (
     DatabaseConnectionError,
@@ -195,20 +196,28 @@ def _start_postgres(
 @pytest.mark.skipif(not os.environ.get("DATARIS_TEST_DSN"), reason="requires isolated PostgreSQL")
 def test_migrations_against_postgres(tmp_path: Path) -> None:
     dsn = os.environ["DATARIS_TEST_DSN"]
+    database_url = make_url(dsn)
+    password = database_url.password
+    if password is None:
+        pytest.fail("DATARIS_TEST_DSN must include credentials for the isolated test database")
     engine = create_engine(dsn)
     try:
         with engine.begin() as connection:
             connection.execute(text("DROP TABLE IF EXISTS dataris_alembic_version"))
         configuration = tmp_path / "database.yml"
         configuration.write_text(
-            "database:\n  host: 127.0.0.1\n  port: 55432\n  database: dataris_test\n"
-            "  username: dataris_migrator\n  password_secret: DATARIS_TEST_PASSWORD\n"
+            "database:\n"
+            f"  host: {database_url.host}\n"
+            f"  port: {database_url.port or 5432}\n"
+            f"  database: {database_url.database}\n"
+            f"  username: {database_url.username}\n"
+            "  password_secret: DATARIS_TEST_PASSWORD\n"
             "  sslmode: disable\n",
             encoding="utf-8",
         )
         environment = os.environ.copy()
         environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
-        environment["DATARIS_TEST_PASSWORD"] = "synthetic-local-password"
+        environment["DATARIS_TEST_PASSWORD"] = password
         environment["DATARIS_DATABASE_SCHEMA"] = "public"
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         for arguments in (["upgrade", "head"], ["upgrade", "head"], ["current"], ["heads"]):

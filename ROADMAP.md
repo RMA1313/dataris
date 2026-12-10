@@ -11,7 +11,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | Milestone | Outcome | Status |
 | --- | --- | --- |
 | M00 | Engineering Foundation | done |
-| M01 | Repository & Runtime | in progress |
+| M01 | Repository & Runtime | done |
 | M02 | Source & Dataset Registry | not started |
 | M03 | Storage & Asset Management | not started |
 | M04 | Acquisition Toolkit | not started |
@@ -38,7 +38,9 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M01-T05 | PostgreSQL Connectivity | done |
 | M01-T06 | Migration Infrastructure | done |
 | M01-T07 | Development & Deployment Environment | done |
-| M01-T08 | Runtime Integration & Verification | not started |
+| M01-T08 | Runtime Integration & Verification | done |
+
+M01 closeout verified the Windows CPython 3.12 runtime with all 164 tests passing, including PostgreSQL integration cases, and retained an offline suite of 158 passes with six expected infrastructure skips. The installed wheel ran outside the repository on Windows; the locked runtime image ran on Debian Linux. Compose checks covered an external TLS PostgreSQL endpoint, explicit migrations, one-shot execution, and named-volume persistence. A native Linux host was unavailable; Linux runtime verification used the container image.
 
 ## M00 — Engineering Foundation
 
