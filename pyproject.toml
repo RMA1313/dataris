@@ -1,9 +1,22 @@
 [project]
-name = "dataris-contracts"
+name = "dataris"
 version = "0.1.0"
-description = "Dataris contract fixtures and verification"
-requires-python = ">=3.11,<3.15"
+description = "Reusable data engineering tools for acquiring and preparing data"
+requires-python = ">=3.12,<3.13"
 dependencies = []
+
+[project.scripts]
+dataris = "dataris.cli:main"
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dataris"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/dataris", "README.md", "ARCHITECTURE.md", "AGENTS.md", "pyproject.toml"]
 
 [dependency-groups]
 test = [
@@ -31,7 +44,7 @@ addopts = "-ra"
 
 [tool.coverage.run]
 branch = true
-source = ["schemas"]
+source = ["dataris", "schemas"]
 omit = ["schemas/conftest.py", "schemas/test_*.py", "schemas/experiments/*.py"]
 
 [tool.coverage.report]
@@ -39,8 +52,8 @@ show_missing = true
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
-include = ["schemas/**/*.py"]
+target-version = "py312"
+include = ["src/dataris/**/*.py", "schemas/**/*.py"]
 extend-exclude = ["schemas/metadata-fixtures"]
 
 [tool.ruff.lint]
@@ -51,6 +64,6 @@ select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "ISC", "N", "PGH", "PIE", "PT",
 "schemas/experiments/*.py" = ["S101", "PT018"]
 
 [tool.pyright]
-pythonVersion = "3.11"
-include = ["schemas/processing_identity.py", "schemas/conftest.py"]
+pythonVersion = "3.12"
+include = ["src/dataris/**/*.py", "schemas/processing_identity.py", "schemas/conftest.py"]
 typeCheckingMode = "standard"

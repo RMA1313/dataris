@@ -17,11 +17,11 @@ The logical path is source identification and acquisition, preserved raw data, d
 | Processing | Polars, DuckDB, and PyArrow provide interoperable tabular processing and columnar IO. Use Parquet with Zstandard where suitable; retain original formats when transformation is not warranted. |
 | Storage | `pathlib` and configurable locations support local storage. Data layout is independent of orchestration and lifecycle code. Storage adapters must not make local paths or a single vendor mandatory. |
 | Delivery | `rclone` provides transfer to local destinations and client-owned S3. Delivery configuration, authorization, and credentials belong to the owning project; transfer is independent of processing stage. |
-| Engineering and deployment | `uv`, pytest, Ruff, GitLab CI/CD, and Docker Compose support development and deployment. Compose is a deployment convenience, not an application dependency. |
+| Engineering and deployment | CPython 3.12 is the supported runtime; `uv`, pytest, Ruff, GitLab CI/CD, and Docker Compose support development and deployment. The installable package uses the Hatchling PEP 517 build backend and standard `argparse` for its minimal CLI. Compose is a deployment convenience, not an application dependency. |
 | Development assistance | Codex can help build and maintain collectors. Routine scheduled execution remains deterministic and does not require an AI agent. |
 | Observability and evidence | Standard Python logging, Airflow's native monitoring, and portable provenance records. Do not introduce a separate monitoring platform without demonstrated need. |
 
-Selected tools are options by workload, not mandatory core dependencies. Add dependencies and services only when an active implementation needs them. Choose the Python version when runtime implementation begins, based on verified compatibility across required libraries and deployment targets; do not choose by novelty.
+Selected tools are options by workload, not mandatory core dependencies. Add dependencies and services only when an active implementation needs them. The current package metadata supports CPython `>=3.12,<3.13`; other Python versions are not yet claimed. Airflow dependency management remains separate from Dataris.
 
 ## Schema consumption and typed Python interoperability
 

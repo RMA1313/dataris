@@ -12,11 +12,22 @@ The intended flow preserves source data in Bronze, supports progressively standa
 
 ## Engineering foundation
 
-The repository contains architecture, versioned JSON Schema contracts, synthetic fixtures, and offline verification. JSON Schema Draft 2020-12 is the authoritative structural contract; local references are resolved with `jsonschema` and `referencing`, with network retrieval disabled. Adopted interoperability standards and their scope are recorded in [ARCHITECTURE.md](ARCHITECTURE.md). There are no runtime services, collectors, or data processing implementations. Runtime selection, persistence, orchestration, production acquisition and delivery, and the supported production Python version remain deferred to M01 or later. The project license remains undecided pending owner authorization.
+The repository contains architecture, versioned JSON Schema contracts, synthetic fixtures, offline verification, and the minimal installable Dataris runtime package. JSON Schema Draft 2020-12 is the authoritative structural contract; local references are resolved with `jsonschema` and `referencing`, with network retrieval disabled. Adopted interoperability standards and their scope are recorded in [ARCHITECTURE.md](ARCHITECTURE.md). Runtime services, collectors, and data processing implementations remain deferred. The project license remains undecided pending owner authorization.
 
 ## Setup and verification
 
-Install `uv` and Python 3.11–3.14, then run these commands from the repository root:
+Install `uv` and CPython 3.12. Install the project and test tools from the repository root:
+
+```sh
+uv python pin 3.12
+uv sync --group test
+uv run dataris --help
+uv run dataris --version
+```
+
+The `dataris` command currently provides standard help and project-version reporting. Install the package into an environment with `uv pip install .` to use its console command independently of the repository.
+
+Run the existing engineering verification commands from the repository root:
 
 ```sh
 uv lock --check

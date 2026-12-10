@@ -11,7 +11,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | Milestone | Outcome | Status |
 | --- | --- | --- |
 | M00 | Engineering Foundation | done |
-| M01 | Repository & Runtime | not started |
+| M01 | Repository & Runtime | in progress |
 | M02 | Source & Dataset Registry | not started |
 | M03 | Storage & Asset Management | not started |
 | M04 | Acquisition Toolkit | not started |
@@ -26,6 +26,19 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M13 | Operational Hardening | not started |
 
 Milestone outcomes after M00 are planning-level scope boundaries, not approval to implement future systems early. Refine tasks when a milestone becomes active.
+
+## M01 — Repository & Runtime
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| M01-T01 | Python Runtime & Packaging | done |
+| M01-T02 | Configuration & Secrets | not started |
+| M01-T03 | Runtime Contract Validation | not started |
+| M01-T04 | Logging & Execution Boundary | not started |
+| M01-T05 | PostgreSQL Connectivity | not started |
+| M01-T06 | Migration Infrastructure | not started |
+| M01-T07 | Development & Deployment Environment | not started |
+| M01-T08 | Runtime Integration & Verification | not started |
 
 ## M00 — Engineering Foundation
 
