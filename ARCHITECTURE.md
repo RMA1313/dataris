@@ -4,7 +4,7 @@
 
 Dataris is a modular Python monorepo assembled from established tools, not a new data platform. It must scale operationally to 1,000+ heterogeneous sources through reusable collectors and configuration rather than one-off source code or a custom framework. Projects and sources remain independently configurable; shared operational infrastructure must not make their data or ownership inseparable.
 
-The logical path is source identification and acquisition, preserved raw data, discovery and acceptance, optional Silver transformations, Gold integration and validation, then authorized delivery. Lifecycle stages define evidence and acceptance boundaries, not required task or DAG boundaries. Delivery is an independent capability and can publish an accepted output regardless of which lifecycle stage produced it. T00 covers source and dataset identity, including applicable distribution identity. T10 concerns logical Gold product release; destination-specific delivery authorization and physical transfer remain independent.
+The logical path is source identification and acquisition, preserved raw data, discovery and acceptance, optional Silver transformations, Gold integration and validation, then authorized delivery. Lifecycle stages define evidence and acceptance boundaries, not required task or DAG boundaries. Delivery is an independent capability and can publish any accepted, versioned Bronze, Silver, or Gold artifact or package. It does not require a project-scoped Gold data product. T00 covers source and dataset identity, including applicable distribution identity. T10 concerns logical Gold product release; destination-specific delivery authorization and physical transfer remain independent.
 
 ## Responsibilities and selected technologies
 
@@ -36,6 +36,35 @@ Selected tools are options by workload, not mandatory core dependencies. Add dep
 - Protect original source content from modification or silent replacement.
 - Bound concurrency, memory, storage use, and source request rates. Increase scale progressively based on representative workload measurements.
 - Deliver accepted outputs independently to multiple authorized destinations, including local archives and client-owned S3. Delivery packages must be consumable without Dataris, Airflow, or operational databases.
+
+## Canonical domain model
+
+This is a conceptual model, not a table layout. Relationships describe allowed links; they do not imply shared ownership or authorization.
+
+| Concept | Identity and responsibility | Relationships and scope |
+| --- | --- | --- |
+| Publisher | Organization or agent responsible for publishing; stable internal ID, optional namespaced external IDs. | One publisher can operate many sources; publisher identity may be unknown. |
+| Source | Publisher's access point or publication context; stable internal ID independent of URL/title. | One source can publish multiple datasets; URLs and titles are mutable aliases/metadata. |
+| Collector / version | Reusable acquisition logic and an immutable identifiable code version. | A collector can serve many sources; a source can use multiple collector versions. Configuration is source/run scoped. |
+| Dataset | Logical, versioned body of data, aligned with DCAT `Dataset`; stable internal ID and optional publisher IDs. | A source may publish many datasets; one dataset may be referenced by multiple sources/projects. |
+| Release / snapshot | Publisher-issued release is an externally evidenced version; observed snapshot is an internally recorded state when no publisher release is asserted. | Both belong to a dataset. Never infer a publisher release or historical time from observation. |
+| Distribution | A representation/access option for a dataset or release, aligned with DCAT `Distribution`; stable internal ID. | A dataset/release can have multiple formats, endpoints, or distributions. A changed URL is not by itself a new dataset. |
+| Acquisition | One event/attempt to retrieve a distribution or source, with outcome and provenance. | Many acquisitions can observe the same release and assets; retries are distinct events. |
+| Asset | Logical preserved artifact with stable internal ID, provenance, and optional verified fingerprint. | Acquisitions can refer to assets; identical bytes do not imply identical assets. |
+| Asset location | A physical location/replica for an asset, with observed integrity/availability state. | One asset can have multiple locations. Verified relocation changes locations, not asset ID. Missing, deleted, and corrupted are distinct states. |
+| Processing run / evidence | Run is an execution attempt; evidence records inputs, code/config version, outputs, and outcome, using PROV-O Entity/Activity/Agent concepts. | Many attempts can target one logical output identity. Retry preserves run history; output reuse/upsert policy is implementation-specific. |
+| Project | Consumer boundary for requirements, permissions, semantic models, and delivery policies. | Many projects may reference shared datasets, collectors, and assets without sharing access rights. |
+| Data product | Project-scoped logical output and its version/release evidence. | Built from identified inputs and processing runs; distinct from a run attempt. |
+| Delivery destination | Project-controlled endpoint/configuration and authorization boundary. | A product can target multiple destinations; destinations may serve multiple products subject to authorization. |
+| Delivery attempt / receipt | Attempt is one transfer execution; receipt is destination evidence/acknowledgment. | Retries create attempts, not new products; each attempt may have zero or more receipts. |
+
+One-to-many and many-to-many links above are conceptual associations; implementations may represent them with association records when needed. External IDs are `(scheme, value)` pairs, scoped to their assigning authority and entity kind. Missing IDs remain missing. Human aliases aid discovery and can change. Conflicting records are reconciled only with explicit evidence: retain the chosen canonical ID, record aliases and provenance, and mark merged IDs as superseded redirects; never fuzzy-merge. A correction or replacement is supersession, not deletion of identity history.
+
+Internal IDs use RFC 9562 UUIDv7 generated by the standard library where supported; retain them permanently. UUIDv7 is time-sortable, but its timestamp is ID-generation time, not source publication or event time. UUIDv4 from the same standard library is an acceptable fallback where UUIDv7 is unavailable. External IDs and aliases are separate fields. Names, URLs, filenames, paths, project names, and content hashes never define logical identity.
+
+Identity distinctions: dataset = logical collection; publisher release = publisher-asserted version; snapshot = internally observed state; distribution = representation/access route; acquisition = retrieval event; asset = logical artifact; location = physical replica; fingerprint = evidence about bytes. Reacquiring identical bytes does not create a release or asset automatically. Different logical assets may share a fingerprint. Relocation preserves asset identity only when verified against recorded integrity evidence. Shared identity grants no access or redistribution permission.
+
+The machine-readable identity envelope is [schemas/identity.schema.json](schemas/identity.schema.json). It is intentionally not a schema for the entities above.
 
 ## Lifecycle
 

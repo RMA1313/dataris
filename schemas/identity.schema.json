@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/identity.schema.json",
+  "title": "Dataris canonical identity envelope",
+  "description": "Reusable identity definitions. External identifier schemes are absolute URI namespaces qualified by the assigning authority.",
+  "$defs": {
+    "canonical_uuid": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "description": "Lowercase RFC 9562 UUIDv4 or UUIDv7.",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "entity_kind": {
+      "type": "string",
+      "enum": ["publisher", "source", "collector", "dataset", "release", "snapshot", "distribution", "acquisition", "asset", "asset_location", "processing_run", "project", "data_product", "delivery_destination", "delivery_attempt", "delivery_receipt"]
+    },
+    "external_identifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scheme", "value"],
+      "properties": {
+        "scheme": {"type": "string", "minLength": 1, "maxLength": 255, "format": "uri", "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]+(?:/[^?#]*)?(?:\\?[^#]*)?(?:#.*)?$"},
+        "value": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S"}
+      }
+    },
+    "external_identifiers": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/external_identifier"},
+      "uniqueItems": true
+    },
+    "alias": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "\\S"},
+    "aliases": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/alias"},
+      "uniqueItems": true
+    },
+    "identity_envelope": {
+      "type": "object",
+      "required": ["contract_version", "id", "kind"],
+      "properties": {
+        "contract_version": {"const": "1.0"},
+        "id": {"$ref": "#/$defs/canonical_uuid"},
+        "kind": {"$ref": "#/$defs/entity_kind"},
+        "external_ids": {"$ref": "#/$defs/external_identifiers"},
+        "aliases": {"$ref": "#/$defs/aliases"}
+      }
+    }
+  },
+  "$ref": "#/$defs/identity_envelope",
+  "unevaluatedProperties": false
+}
