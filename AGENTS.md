@@ -1,0 +1,32 @@
+# Engineering Rules
+
+These rules apply to contributors and coding agents. Agents may make routine implementation and administrative decisions autonomously; production execution must not depend on an agent.
+
+## Required approach
+
+- Reuse maintained libraries and official integrations before writing custom code. Do not build orchestration, storage engines, crawler frameworks, transfer engines, or dashboards.
+- Keep collectors reusable, incremental, idempotent, reproducible, and independent of Airflow and project-specific logic. Separate acquisition from processing and delivery.
+- Preserve original source content and record explicit, portable provenance. Never silently overwrite preserved inputs.
+- Make data the primary output; keep storage locations configurable and independent of lifecycle stage, source, and project.
+- Treat execution success, data quality, readiness, requirement coverage, licensing, and delivery authorization as separate outcomes.
+- Add dependencies, services, abstractions, and documentation only to support an active, justified requirement. Do not add empty modules or speculative implementations.
+- Keep each decision or contract authoritative in one location. Do not copy policy between documents.
+- Do not let routine administrative issues, missing task IDs, or minor documentation inconsistencies block authorized engineering work.
+- Do not silently change material architectural decisions or approved roadmap boundaries.
+- Do not require repeated approval for routine engineering decisions.
+
+## Security
+
+- Never commit credentials, tokens, private keys, or secret-bearing configuration. Use environment injection or an approved secret store; provide only safe examples.
+- Limit access to protected data and log metadata rather than sensitive payloads or secrets. Keep production data out of fixtures, examples, and test output.
+- Treat delivery destinations and credentials as project-controlled configuration. Verify destination ownership and delivery authorization before writing; do not infer authorization from technical access.
+
+## Development and acceptance
+
+- Use `uv` for Python environment and dependency management, pytest for tests, Ruff for linting/formatting, and GitLab CI/CD when implementation is introduced. Pin supported tool and runtime constraints in project configuration at that time.
+- Add focused tests for changed behavior, including incremental boundaries, idempotency, failure handling, and provenance where applicable. Tests must use synthetic or explicitly approved data.
+- Implementation tasks require bounded verification with real data when applicable, using approved data.
+- Justify new dependencies against actual requirements; check official documentation, ecosystem compatibility, maintenance, and licensing before adoption.
+- Document public interfaces, configuration, operational behavior, and known limitations where they are introduced. Keep documentation concise and update the authoritative document when a decision changes.
+- A change is acceptable when its intended behavior and evidence are reviewable, required checks pass, secrets and protected data are absent, and its scope does not prematurely implement future work.
+- For data products, record enough portable evidence to identify inputs, code/configuration version, execution, and outputs. Do not equate a successful run with quality acceptance or release authorization.

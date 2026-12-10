@@ -1,0 +1,48 @@
+# Roadmap
+
+## Task status
+
+Use one status per task: `not started`, `in progress`, `blocked`, or `done`. Update status here when work begins or its state changes. A blocked task records the specific external dependency or decision needed. Keep details in the task's eventual change or review; this file is the status authority.
+
+## Milestones
+
+Milestones represent logical scope and dependencies, not rigid sequential execution. Start CI, security, testing, and operational safeguards early. Prioritize the first end-to-end acquisition, Bronze, and S3 delivery path. Keep the planning horizon to four months, with minimum infrastructure development and continuous source onboarding and delivery from the earliest practical point.
+
+| Milestone | Outcome | Status |
+| --- | --- | --- |
+| M00 | Engineering Foundation | in progress |
+| M01 | Repository & Runtime | not started |
+| M02 | Source & Dataset Registry | not started |
+| M03 | Storage & Asset Management | not started |
+| M04 | Acquisition Toolkit | not started |
+| M05 | Bronze Pipeline | not started |
+| M06 | Continuous Delivery | not started |
+| M07 | Airflow Integration | not started |
+| M08 | Agent Development & CI/CD | not started |
+| M09 | Representative Source Pilots | not started |
+| M10 | Scale & Continuous Onboarding | not started |
+| M11 | Silver Engineering | not started |
+| M12 | Gold Engineering | not started |
+| M13 | Operational Hardening | not started |
+
+Milestone outcomes after M00 are planning-level scope boundaries, not approval to implement future systems early. Refine tasks when a milestone becomes active.
+
+## M00 — Engineering Foundation
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| M00-T01 | Establish project architecture and engineering rules | done |
+| M00-T02 | Define canonical identity and domain model | not started |
+| M00-T03 | Define source, collector, and project contracts | not started |
+| M00-T04 | Define dataset lifecycle and acceptance contract | not started |
+| M00-T05 | Define storage, asset, and integrity contract | not started |
+| M00-T06 | Define acquisition and incremental contract | not started |
+| M00-T07 | Define metadata and documentation contract | not started |
+| M00-T08 | Define structural and format contract | not started |
+| M00-T09 | Define temporal, spatial, and measurement contract | not started |
+| M00-T10 | Define semantic, language, and reference contract | not started |
+| M00-T11 | Define quality and evidence contract | not started |
+| M00-T12 | Define provenance and processing identity | not started |
+| M00-T13 | Define delivery and publication contract | not started |
+| M00-T14 | Define execution and operational contract | not started |
+| M00-T15 | Integrate contracts and verify the baseline | not started |
