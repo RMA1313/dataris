@@ -217,6 +217,112 @@ def test_external_identifier_conflict_and_invalid_reference_are_explicit(tmp_pat
         base_engine.dispose()
 
 
+def test_identity_resolution_exact_candidates_conflicts_and_read_only(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    first_id = UUID("550e8400-e29b-41d4-a716-446655440091")
+    second_id = UUID("550e8400-e29b-41d4-a716-446655440092")
+    shared_title = "FAOSTAT: Cereal production"
+    eurostat_id = {"scheme": "https://ec.europa.eu/eurostat/dataset", "value": "demo_a"}
+    fao_id = {"scheme": "https://www.fao.org/faostat/identifier", "value": "demo_b"}
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            registry.register(
+                connection,
+                "dataset",
+                _dataset(str(first_id)),
+                verified_external_ids=[eurostat_id, fao_id],
+                original_metadata={
+                    "publisher": "FAO",
+                    "source": "FAOSTAT",
+                    "endpoint": "https://example.test/a?lang=en",
+                },
+            )
+            registry.update_descriptive_metadata(connection, "dataset", first_id, name=shared_title)
+            registry.register(
+                connection,
+                "dataset",
+                _dataset(str(second_id)),
+                original_metadata={
+                    "publisher": "Eurostat",
+                    "source": "Eurostat",
+                    "endpoint": "https://example.test/a?lang=fr",
+                },
+            )
+            assert (
+                registry.resolve_identity(connection, "dataset", identity=first_id).outcome
+                == "exact"
+            )
+            by_ids = registry.resolve_identity(
+                connection, "dataset", external_ids=[eurostat_id, fao_id]
+            )
+            assert by_ids.outcome == "exact" and by_ids.entity.id == first_id
+            assert len(by_ids.matched_identifiers) == 2
+            candidate = registry.resolve_identity(connection, "dataset", name=shared_title)
+            assert candidate.outcome == "candidate" and candidate.entity is None
+            assert candidate.candidates[0].reasons == ("name",)
+            assert {item.entity.id for item in candidate.candidates} == {first_id}
+            endpoint_candidate = registry.resolve_identity(
+                connection, "dataset", endpoint="https://example.test/a?lang=en"
+            )
+            assert endpoint_candidate.outcome == "candidate"
+            assert {item.entity.id for item in endpoint_candidate.candidates} == {first_id}
+            assert registry.resolve_identity(connection, "dataset", name="absent").outcome == "none"
+            assert (
+                registry.resolve_identity(connection, "source", external_ids=[eurostat_id]).outcome
+                == "none"
+            )
+            unverified_id = {
+                "scheme": "https://unverified.example/records",
+                "value": "demo_c",
+            }
+            registry.register(
+                connection,
+                "dataset",
+                _dataset("550e8400-e29b-41d4-a716-446655440093", external_ids=[unverified_id]),
+            )
+            before = connection.execute(select(registry_identities.c.id)).all()
+            assert (
+                registry.resolve_identity(
+                    connection, "dataset", external_ids=[unverified_id]
+                ).outcome
+                == "none"
+            )
+            assert (
+                registry.resolve_identity(
+                    connection, "dataset", external_ids=[eurostat_id], identity=second_id
+                ).outcome
+                == "conflict"
+            )
+            assert connection.execute(select(registry_identities.c.id)).all() == before
+            with pytest.raises(IdentityConflictError):
+                registry.register(
+                    connection,
+                    "dataset",
+                    _dataset(str(second_id)),
+                    verified_external_ids=[eurostat_id],
+                )
+            with pytest.raises(IdentityConflictError):
+                registry.register(
+                    connection,
+                    "dataset",
+                    _dataset("550e8400-e29b-41d4-a716-446655440094"),
+                    verified_external_ids=[eurostat_id],
+                )
+            assert (
+                registry.get(connection, "dataset", UUID("550e8400-e29b-41d4-a716-446655440094"))
+                is None
+            )
+            with pytest.raises(ValueError, match="Candidate limit"):
+                registry.resolve_identity(connection, "dataset", name=shared_title, limit=51)
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
 def test_conflict_rolls_back_registration_and_secret_values_are_rejected(tmp_path: Path) -> None:
     engine, base_engine, schema = _postgres_engine(tmp_path)
     registry = Registry()

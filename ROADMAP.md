@@ -48,13 +48,15 @@ M01 closeout verified the Windows CPython 3.12 runtime with all 164 tests passin
 | --- | --- | --- |
 | T01 | Core Registry Persistence | done |
 | T02 | Dataset Versions & Distributions | done |
-| T03 | Identity Resolution & Deduplication | not started |
+| T03 | Identity Resolution & Deduplication | done |
 | T04 | Project Association & Configuration Reconciliation | not started |
 | T05 | Registry CLI, Real Source Registration & Integration | not started |
 
 Asset management, acquisition, profiling, delivery, and orchestration remain in their existing milestones.
 
 M02-T02 closeout completes the release, snapshot, and distribution registry with canonical UUID identity, verified external identifiers, cross-dataset foreign keys, release supersession, append-only historical observations, and mutable distribution endpoints. Revision 0002 now declares its historical core tables explicitly; unpublished dataset version structures are consolidated in revision 0003. PostgreSQL 17 migration, drift, concurrency, rollback, and TLS integration checks pass.
+
+M02-T03 completes read-only canonical/verified-identifier resolution with explicit exact, candidate, none, and conflict outcomes. Descriptive suggestions are bounded and never merge records; registration rejects verified identifiers assigned to another identity and does not replace canonical UUIDs. PostgreSQL 17 identity, concurrency, rollback, migration upgrade, and metadata drift checks pass; integration-enabled suite: 174 passed. Offline suite: 160 passed, 14 expected infrastructure skips.
 
 ## M00 — Engineering Foundation
 

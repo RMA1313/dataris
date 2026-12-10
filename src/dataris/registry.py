@@ -48,6 +48,7 @@ ENTITY_CONTRACTS: dict[EntityKind, str] = {
     "dataset": "https://dataris.invalid/schemas/identity.schema.json",
 }
 _MAX_PAGE_SIZE = 200
+_MAX_RESOLUTION_CANDIDATES = 50
 
 
 registry_metadata = MetaData()
@@ -320,6 +321,37 @@ class DatasetVersionRecord:
     metadata: Mapping[str, Any]
 
 
+@dataclass(frozen=True)
+class IdentityEvidence:
+    """A verified external identifier that supports an exact resolution."""
+
+    scheme: str
+    value: str
+    authority: str
+    entity_kind: EntityKind
+    scope: str
+
+
+@dataclass(frozen=True)
+class IdentityCandidate:
+    """A descriptive similarity suggestion that does not establish identity."""
+
+    entity: RegistryRecord
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class IdentityResolution:
+    """Read-only exact, candidate, none, or conflicting identity evidence."""
+
+    outcome: Literal["exact", "candidate", "none", "conflict"]
+    entity: RegistryRecord | None
+    matched_identifiers: tuple[IdentityEvidence, ...]
+    candidates: tuple[IdentityCandidate, ...]
+    conflicting_entities: tuple[RegistryRecord, ...]
+    limitations: tuple[str, ...]
+
+
 class Registry:
     """Persistence operations using caller-owned SQLAlchemy transactions."""
 
@@ -335,10 +367,47 @@ class Registry:
         verified_external_ids: Sequence[Mapping[str, str]] = (),
         original_metadata: Mapping[str, Any] | None = None,
     ) -> RegistryRecord:
+        """Register atomically within the caller's transaction."""
+        with connection.begin_nested():
+            return self._register(
+                connection,
+                kind,
+                document,
+                verified_external_ids=verified_external_ids,
+                original_metadata=original_metadata,
+            )
+
+    def _register(
+        self,
+        connection: Connection,
+        kind: EntityKind,
+        document: Mapping[str, Any],
+        *,
+        verified_external_ids: Sequence[Mapping[str, str]] = (),
+        original_metadata: Mapping[str, Any] | None = None,
+    ) -> RegistryRecord:
         """Register idempotently by canonical identity, preserving source configuration."""
         self._validate(kind, document)
         self._reject_secrets(document)
         identity = UUID(str(document["id"]))
+        verified_matches = (
+            self.resolve_identity(connection, kind, external_ids=verified_external_ids, limit=1)
+            if verified_external_ids
+            else None
+        )
+        if verified_matches is not None and verified_matches.outcome == "conflict":
+            raise IdentityConflictError(
+                "Verified external identifiers resolve to conflicting entities"
+            )
+        if (
+            verified_matches is not None
+            and verified_matches.entity is not None
+            and verified_matches.entity.id != identity
+        ):
+            raise IdentityConflictError(
+                "Verified external identity belongs to canonical entity "
+                f"{verified_matches.entity.id}"
+            )
         table = _entity_table(kind)
         payload = _entity_payload(kind, document, original_metadata or {})
         try:
@@ -397,6 +466,131 @@ class Registry:
             .one_or_none()
         )
         return None if row is None else _record(kind, row)
+
+    def resolve_identity(
+        self,
+        connection: Connection,
+        kind: EntityKind,
+        *,
+        identity: UUID | None = None,
+        external_ids: Sequence[Mapping[str, str]] = (),
+        name: str | None = None,
+        publisher: str | None = None,
+        source: str | None = None,
+        endpoint: str | None = None,
+        limit: int = 20,
+    ) -> IdentityResolution:
+        """Resolve by canonical UUID/verified IDs, or return bounded descriptive suggestions."""
+        if isinstance(limit, bool) or not 1 <= limit <= _MAX_RESOLUTION_CANDIDATES:
+            raise ValueError(f"Candidate limit must be 1..{_MAX_RESOLUTION_CANDIDATES}")
+        exact_by_id = self.get(connection, kind, identity) if identity is not None else None
+        matched: list[IdentityEvidence] = []
+        owners: dict[UUID, RegistryRecord] = {}
+        for identifier in external_ids:
+            row = (
+                connection.execute(
+                    select(external_identifiers).where(
+                        external_identifiers.c.scheme == identifier["scheme"],
+                        external_identifiers.c.value == identifier["value"],
+                        external_identifiers.c.verified.is_(True),
+                        external_identifiers.c.entity_kind == kind,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                continue
+            owner_kind = row["entity_kind"]
+            owner = self.get(connection, owner_kind, row["entity_id"])
+            if owner is None:
+                continue
+            owners[owner.id] = owner
+            scheme = row["scheme"]
+            matched.append(
+                IdentityEvidence(
+                    scheme,
+                    row["value"],
+                    urlsplit(scheme).netloc,
+                    owner_kind,
+                    urlsplit(scheme).path or "/",
+                )
+            )
+        if exact_by_id is not None:
+            owners[exact_by_id.id] = exact_by_id
+        if len(owners) > 1 or any(owner.kind != kind for owner in owners.values()):
+            entities = tuple(
+                sorted(owners.values(), key=lambda record: (record.kind, str(record.id)))
+            )
+            return IdentityResolution(
+                "conflict",
+                None,
+                tuple(matched),
+                (),
+                entities,
+                ("Verified identifiers or UUID point to distinct entities/kinds.",),
+            )
+        if owners:
+            entity = next(iter(owners.values()))
+            return IdentityResolution("exact", entity, tuple(matched), (), (), ())
+
+        candidates = self._descriptive_candidates(
+            connection,
+            kind,
+            name=name,
+            publisher=publisher,
+            source=source,
+            endpoint=endpoint,
+            limit=limit,
+        )
+        limitations = ("No canonical UUID or verified external identifier matched.",)
+        if candidates:
+            limitations += ("Descriptive matches are suggestions and do not establish identity.",)
+            return IdentityResolution("candidate", None, (), tuple(candidates), (), limitations)
+        return IdentityResolution("none", None, (), (), (), limitations)
+
+    def _descriptive_candidates(
+        self,
+        connection: Connection,
+        kind: EntityKind,
+        *,
+        name: str | None,
+        publisher: str | None,
+        source: str | None,
+        endpoint: str | None,
+        limit: int,
+    ) -> list[IdentityCandidate]:
+        table = _entity_table(kind)
+        requested: dict[str, str] = {}
+        if name:
+            requested["name"] = _normalize_text(name)
+        if publisher:
+            requested["publisher"] = _normalize_text(publisher)
+        if source:
+            requested["source"] = _normalize_text(source)
+        if endpoint:
+            requested["endpoint"] = endpoint.strip()
+        if not requested:
+            return []
+        rows = connection.execute(select(table).order_by(table.c.id)).mappings()
+        found: list[IdentityCandidate] = []
+        for row in rows:
+            record = _record(kind, row)
+            metadata = record.metadata
+            comparisons = {
+                "name": _normalize_text(record.name or ""),
+                "publisher": _normalize_text(str(metadata.get("publisher", ""))),
+                "source": _normalize_text(str(metadata.get("source", ""))),
+                "endpoint": str(metadata.get("endpoint", "")).strip(),
+            }
+            reasons = tuple(
+                key for key, value in requested.items() if value and value == comparisons[key]
+            )
+            if reasons:
+                found.append(IdentityCandidate(record, reasons))
+                if len(found) == limit:
+                    break
+        return found
 
     def by_verified_external_id(
         self, connection: Connection, kind: EntityKind, scheme: str, value: str
@@ -808,6 +1002,11 @@ def _entity_payload(
         "description": document.get("description"),
         "metadata": dict(metadata),
     }
+
+
+def _normalize_text(value: str) -> str:
+    """Normalize descriptive text for deterministic comparisons, preserving stored values."""
+    return " ".join(value.casefold().split())
 
 
 def _without_secrets(document: Mapping[str, Any]) -> dict[str, Any]:
