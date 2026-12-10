@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/processing.schema.json",
+  "title": "Dataris processing execution",
+  "description": "One processing attempt and its provenance evidence. Cross-record consistency, reproducibility, acceptance, and reuse eligibility require runtime evaluation.",
+  "type": "object",
+  "required": ["contract_version", "execution_id", "definition", "fingerprint", "started_at", "outcome", "inputs", "outputs", "agent_ref", "evidence_refs"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "execution_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "definition": {
+      "type": "object",
+      "required": ["id", "version", "operation"],
+      "properties": {
+        "id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+        "version": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "operation": {"enum": ["extraction", "transformation", "normalization", "aggregation", "integration", "documentation"]}
+      },
+      "additionalProperties": false
+    },
+    "fingerprint": {
+      "type": "object",
+      "required": ["specification", "algorithm", "value", "reuse_eligibility"],
+      "properties": {
+        "specification": {"const": "dataris-processing-v1"},
+        "algorithm": {"const": "sha-256"},
+        "value": {"$ref": "asset.schema.json#/$defs/sha256"},
+        "reuse_eligibility": {"enum": ["eligible_for_evaluation", "ineligible", "unknown"]},
+        "limitation": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "allOf": [
+        {"if": {"properties": {"reuse_eligibility": {"enum": ["ineligible", "unknown"]}}, "required": ["reuse_eligibility"]}, "then": {"required": ["limitation"]}}
+      ],
+      "additionalProperties": false
+    },
+    "started_at": {"type": "string", "format": "date-time"},
+    "completed_at": {"type": "string", "format": "date-time"},
+    "outcome": {"enum": ["succeeded", "failed", "cancelled"]},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}, "uniqueItems": true},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/output"}},
+    "agent_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Portable reference to the responsible human or software agent."},
+    "source_revision": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "configuration_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Reference to effective non-secret parameters/configuration; do not duplicate their authoritative record."},
+    "contract_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "reference_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "environment_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Reference to relevant dependency-lock and execution-environment identity; no secrets."},
+    "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "limitations": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["role", "position", "entity_ref"],
+      "properties": {
+        "role": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "position": {"type": "integer", "minimum": 0},
+        "entity_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Reference to existing dataset, release, snapshot, or asset identity."},
+        "content_sha256": {"$ref": "asset.schema.json#/$defs/sha256"}
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "required": ["logical_ref", "asset_ref", "disposition"],
+      "properties": {
+        "logical_ref": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Stable logical output identity, distinct from execution and content fingerprint."},
+        "asset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+        "disposition": {"enum": ["produced", "reused"]},
+        "content_sha256": {"$ref": "asset.schema.json#/$defs/sha256"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"outcome": {"const": "succeeded"}}, "required": ["outcome"]}, "then": {"required": ["completed_at"], "properties": {"outputs": {"minItems": 1}, "evidence_refs": {"minItems": 1}}}},
+    {"if": {"properties": {"outcome": {"enum": ["failed", "cancelled"]}}, "required": ["outcome"]}, "then": {"required": ["completed_at", "limitations"], "properties": {"limitations": {"minItems": 1}, "fingerprint": {"properties": {"reuse_eligibility": {"enum": ["ineligible", "unknown"]}}}}}}
+  ],
+  "unevaluatedProperties": false
+}

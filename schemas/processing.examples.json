@@ -1,0 +1,40 @@
+{
+  "valid": [
+    {
+      "contract_version": "1.0",
+      "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1",
+      "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"},
+      "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"},
+      "started_at": "2025-01-01T00:00:00Z",
+      "completed_at": "2025-01-01T00:01:00Z",
+      "outcome": "succeeded",
+      "inputs": [{"role": "source", "position": 0, "entity_ref": "urn:dataris:asset:01890f3e-7b2c-7abc-8def-0123456789a5", "content_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+      "outputs": [{"logical_ref": "urn:dataris:product:population-normalized", "asset_ref": "01890f3e-7b2c-7abc-8def-0123456789a6", "disposition": "produced", "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}],
+      "agent_ref": "urn:dataris:agent:software:normalizer",
+      "source_revision": "git:0123456789abcdef",
+      "configuration_ref": "urn:dataris:config:sha256:1234",
+      "contract_refs": ["urn:dataris:contract:table-schema:2.0"],
+      "reference_refs": ["urn:dataris:mapping:regions:2025-01"],
+      "environment_ref": "urn:dataris:environment:uv-lock:abc",
+      "evidence_refs": ["urn:dataris:evidence:processing:synthetic"]
+    },
+    {
+      "contract_version": "1.0",
+      "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b7",
+      "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "extraction"},
+      "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "reuse_eligibility": "unknown", "limitation": "Dependency identity is incomplete."},
+      "started_at": "2025-01-01T00:00:00Z",
+      "completed_at": "2025-01-01T00:01:00Z",
+      "outcome": "failed",
+      "inputs": [],
+      "outputs": [],
+      "agent_ref": "urn:dataris:agent:human:reviewer",
+      "evidence_refs": [],
+      "limitations": ["The archive member could not be decoded."]
+    }
+  ],
+  "invalid": [
+    {"name": "succeeded_without_outputs", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "succeeded", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": ["evidence:run"]}},
+    {"name": "failed_claims_reusable_output", "instance": {"contract_version": "1.0", "execution_id": "01890f3e-7b2c-7abc-8def-0123456789b1", "definition": {"id": "01890f3e-7b2c-7abc-8def-0123456789b2", "version": "1.2", "operation": "transformation"}, "fingerprint": {"specification": "dataris-processing-v1", "algorithm": "sha-256", "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "reuse_eligibility": "eligible_for_evaluation"}, "started_at": "2025-01-01T00:00:00Z", "completed_at": "2025-01-01T00:01:00Z", "outcome": "failed", "inputs": [], "outputs": [], "agent_ref": "agent:software:test", "evidence_refs": [], "limitations": ["Failed."]}}
+  ]
+}

@@ -159,6 +159,8 @@
     "snapshot_ref": "urn:dataris:snapshot:01890f3e-7b2c-7abc-8def-0123456789e1",
     "acquisition_evidence_ref": "urn:dataris:acquisition:01890f3e-7b2c-7abc-8def-0123456789e2",
     "quality_acceptance_ref": "urn:dataris:lifecycle-assessment:01890f3e-7b2c-7abc-8def-0123456789e3",
+    "processing_provenance_ref": "urn:dataris:processing:01890f3e-7b2c-7abc-8def-0123456789b1",
+    "processing_provenance_ref": "urn:dataris:processing:01890f3e-7b2c-7abc-8def-0123456789b1",
     "authority": "publisher-declared",
     "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic",
     "observed_at": "2026-01-01T00:00:00Z",
