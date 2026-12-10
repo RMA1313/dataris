@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/layer-acceptance.schema.json",
+  "title": "Dataris layer acceptance decision",
+  "description": "Structural layer decision record. Upstream acceptance and policy evaluation are runtime responsibilities.",
+  "type": "object",
+  "required": ["contract_version", "acceptance_id", "subject", "layer", "scope", "policy_ref", "policy_version", "assessment_refs", "decision", "decided_at"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "acceptance_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "subject": {
+      "type": "object",
+      "required": ["kind", "id", "version"],
+      "properties": {
+        "kind": {"enum": ["dataset", "release", "snapshot", "asset", "output"]},
+        "id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+        "version": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "additionalProperties": false
+    },
+    "layer": {"enum": ["Bronze", "Silver", "Gold"]},
+    "scope": {"enum": ["intrinsic", "project_fitness"]},
+    "project_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "policy_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "policy_version": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "assessment_refs": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "uniqueItems": true},
+    "decision": {"enum": ["not_assessed", "blocked", "rejected", "conditionally_accepted", "accepted"]},
+    "decided_at": {"type": "string", "format": "date-time"},
+    "reason": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "limitations": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "conditional_evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "policy_authorization_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}
+  },
+  "allOf": [
+    {"if": {"properties": {"scope": {"const": "project_fitness"}}, "required": ["scope"]}, "then": {"required": ["project_ref"]}, "else": {"not": {"required": ["project_ref"]}}},
+    {"if": {"properties": {"decision": {"enum": ["accepted", "conditionally_accepted"]}}, "required": ["decision"]}, "then": {"properties": {"assessment_refs": {"minItems": 1}}}},
+    {"if": {"properties": {"decision": {"const": "conditionally_accepted"}}, "required": ["decision"]}, "then": {"required": ["reason", "conditional_evidence_refs", "policy_authorization_ref"], "properties": {"conditional_evidence_refs": {"minItems": 1}}}},
+    {"if": {"properties": {"decision": {"enum": ["blocked", "rejected"]}}, "required": ["decision"]}, "then": {"required": ["reason"]}}
+  ],
+  "unevaluatedProperties": false
+}

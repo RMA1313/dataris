@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/lifecycle-assessment.schema.json",
+  "title": "Dataris lifecycle stage assessment",
+  "description": "Structural record for scoped, versioned stage assessment. Cross-record policy rules are runtime responsibilities.",
+  "type": "object",
+  "required": ["contract_version", "assessment_id", "subject", "stage_id", "scope", "applicability", "policy_ref", "policy_version", "evidence_refs", "assessed_at"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "assessment_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "subject": {
+      "type": "object",
+      "required": ["kind", "id", "version"],
+      "properties": {
+        "kind": {"enum": ["dataset", "release", "snapshot", "asset", "output"]},
+        "id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+        "version": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "additionalProperties": false
+    },
+    "stage_id": {"enum": ["T00", "T01", "T02", "T03", "T04", "T05", "T06", "T07", "T08", "T09", "T10"]},
+    "scope": {"enum": ["intrinsic", "project_fitness"]},
+    "project_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "applicability": {"enum": ["applicable", "not_applicable"]},
+    "policy_ref": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "policy_version": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "evidence_refs": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "result": {"enum": ["pass", "pass_with_limitations", "fail", "unknown"]},
+    "assessed_at": {"type": "string", "format": "date-time"},
+    "reason": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "limitations": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true}
+  },
+  "allOf": [
+    {"if": {"properties": {"scope": {"const": "project_fitness"}}, "required": ["scope"]}, "then": {"required": ["project_ref"]}, "else": {"not": {"required": ["project_ref"]}}},
+    {"if": {"properties": {"result": {"const": "pass"}}, "required": ["result"]}, "then": {"properties": {"evidence_refs": {"minItems": 1}}}},
+    {"if": {"properties": {"result": {"const": "pass_with_limitations"}}, "required": ["result"]}, "then": {"required": ["reason", "limitations"], "properties": {"evidence_refs": {"minItems": 1}, "limitations": {"minItems": 1}}}},
+    {"if": {"properties": {"result": {"enum": ["fail", "unknown"]}}, "required": ["result"]}, "then": {"required": ["reason"]}},
+    {"if": {"properties": {"applicability": {"const": "applicable"}}, "required": ["applicability"]}, "then": {"required": ["result"]}},
+    {"if": {"properties": {"applicability": {"const": "not_applicable"}}, "required": ["applicability"]}, "then": {"required": ["reason"], "not": {"required": ["result"]}}}
+  ],
+  "unevaluatedProperties": false
+}

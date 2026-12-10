@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["jsonschema==4.25.1"]
+# ///
 """Validate the repository's synthetic Draft 2020-12 contract fixtures."""
 
 import json
@@ -31,6 +35,8 @@ def validator(schema_name):
 
 identity = load_json(ROOT / "identity.examples.json")
 contracts = load_json(ROOT / "contracts.examples.json")
+lifecycle = load_json(ROOT / "lifecycle-assessment.examples.json")
+acceptance = load_json(ROOT / "layer-acceptance.examples.json")
 counts = {
     "schema_checks": len(schemas),
     "identity_valid": 0,
@@ -39,6 +45,11 @@ counts = {
     "contract_invalid": 0,
     "collector_config_valid": 0,
     "collector_config_invalid": 0,
+    "lifecycle_valid": 0,
+    "lifecycle_invalid": 0,
+    "acceptance_valid": 0,
+    "acceptance_invalid": 0,
+    "identity_composition_valid": 0,
 }
 
 identity_validator = Draft202012Validator(
@@ -51,6 +62,12 @@ for case in identity["invalid"]:
     if identity_validator.is_valid(case["instance"]):
         raise AssertionError(f"Identity negative fixture unexpectedly valid: {case['name']}")
     counts["identity_invalid"] += 1
+
+composition_validator = Draft202012Validator(
+    identity["synthetic_entity_schema"], registry=registry, format_checker=FORMAT_CHECKER
+)
+composition_validator.validate(identity["synthetic_entity_valid"])
+counts["identity_composition_valid"] += 1
 
 collection_keys = {
     "collector.schema.json": "collectors",
@@ -75,5 +92,23 @@ for invalid_config in (config["invalid"], config["source_invalid"]):
     if config_validator.is_valid(invalid_config):
         raise AssertionError("Invalid collector-specific configuration unexpectedly valid")
     counts["collector_config_invalid"] += 1
+
+lifecycle_validator = validator("lifecycle-assessment.schema.json")
+for item in lifecycle["valid"]:
+    lifecycle_validator.validate(item)
+    counts["lifecycle_valid"] += 1
+for case in lifecycle["invalid"]:
+    if lifecycle_validator.is_valid(case["instance"]):
+        raise AssertionError(f"Lifecycle negative fixture unexpectedly valid: {case['name']}")
+    counts["lifecycle_invalid"] += 1
+
+acceptance_validator = validator("layer-acceptance.schema.json")
+for item in acceptance["valid"]:
+    acceptance_validator.validate(item)
+    counts["acceptance_valid"] += 1
+for case in acceptance["invalid"]:
+    if acceptance_validator.is_valid(case["instance"]):
+        raise AssertionError(f"Layer acceptance negative fixture unexpectedly valid: {case['name']}")
+    counts["acceptance_invalid"] += 1
 
 print(json.dumps(counts, sort_keys=True))

@@ -74,23 +74,29 @@ Sources may be registered with incomplete publication metadata and may refer to 
 
 ## Lifecycle
 
-Stages are maturity and evidence boundaries. They may share an execution workflow when that keeps operations simpler.
+Stages are maturity and evidence boundaries, not mandatory task or DAG boundaries. One execution may support several stages. Preserve original source content and assessment history. Each assessment identifies a versioned subject, stage, applicability, scope, policy and evidence; reassess when relevant subject, configuration, evidence, contract, or policy changes. No dataset must progress to Gold. Support tabular, document, graph, geospatial, scientific, and other data families.
 
-| Layer | ID | Stage | Acceptance focus |
-| --- | --- | --- | --- |
-| Bronze | T00 | Identification & Registration | Source and acquisition intent are identified. |
-| Bronze | T01 | Acquisition & Preservation | Acquisition outcome, preserved content, and provenance are evidenced. |
-| Bronze | T02 | Discovery & Profiling | Contents and limitations are characterized. |
-| Bronze | T03 | Metadata & Documentation | Descriptive and operational metadata are recorded. |
-| Bronze | T04 | Quality Assessment & Acceptance | Bronze data is assessed against explicit criteria. |
-| Silver | T05 | Structural Standardization | Structure and representation are standardized. |
-| Silver | T06 | Semantic Harmonization | Meaning and units are aligned where justified. |
-| Silver | T07 | Entity & Reference Alignment | Entities and reference values are aligned with evidence. |
-| Gold | T08 | Integration & Domain Modeling | Integrated domain products are modeled. |
-| Gold | T09 | Integrated Quality & Validation | Integrated products are validated. |
-| Gold | T10 | Data Product Release | A product is released with evidence and authorization. |
+| Layer | Stage | Purpose |
+| --- | --- | --- |
+| Bronze | T00 — Identification & Registration | Record source, dataset, and applicable distribution identities. |
+| Bronze | T01 — Acquisition & Preservation | Acquire and preserve original content with acquisition evidence. |
+| Bronze | T02 — Discovery & Profiling | Characterize content, format, scope, and limitations. |
+| Bronze | T03 — Metadata & Documentation | Record required descriptive and operational metadata. |
+| Bronze | T04 — Quality Assessment & Acceptance | Assess the identified preserved version against Bronze requirements and policy. |
+| Silver | T05 — Structural Standardization | Standardize applicable structure and representation. |
+| Silver | T06 — Semantic Harmonization | Harmonize applicable meanings and units. |
+| Silver | T07 — Entity & Reference Alignment | Align applicable entities and references with evidence. |
+| Gold | T08 — Integration & Domain Modeling | Model a project/domain product from accepted inputs. |
+| Gold | T09 — Integrated Quality & Validation | Validate integrated output against project requirements. |
+| Gold | T10 — Data Product Release | Record a versioned logical Gold release with evidence. |
 
-Delivery is orthogonal to T00–T10. A delivery operation has its own destination, authorization, transfer result, and evidence; it does not advance or substitute for a lifecycle acceptance stage.
+Keep independent status dimensions: execution (`not_started`, `running`, `succeeded`, `failed`, `cancelled`); applicability (`applicable`, `not_applicable`); stage result (`pass`, `pass_with_limitations`, `fail`, `unknown`); layer decision (`not_assessed`, `blocked`, `rejected`, `conditionally_accepted`, `accepted`); requirement coverage (`not_assessed`, `complete`, `incomplete`, `unknown`); license/redistribution (`permitted`, `prohibited`, `restricted`, `unknown`); delivery authorization (`authorized`, `not_authorized`, `unknown`); and delivery execution (`not_started`, `running`, `succeeded`, `failed`, `cancelled`). Missing evidence is not pass; unknown is not pass; skipped or unevaluated requirements are not covered; non-applicability requires justification. Execution success does not imply assessment success.
+
+Shared acceptance rules: evaluate relevant versioned data against applicable requirements, evidence, and policy. Blocking violations prevent acceptance; limitations are non-blocking only when policy allows and mandatory criteria remain satisfied. Conditional acceptance must be scoped, justified, evidence-backed, and policy-authorized. Intrinsic readiness differs from project fitness. Assessment evidence cannot silently qualify another release or processing configuration. Preserve originals; a readable download alone does not establish Bronze acceptance, and blocked or unavailable acquisition cannot receive ordinary Bronze acceptance.
+
+Delivery is orthogonal to T00–T10. Any accepted, versioned Bronze, Silver, or Gold output may be considered for delivery. Unknown license information is not permission. Destination ownership and authorization must be verified before transfer. A delivery operation has its own destination, authorization, transfer result, and evidence; a failed delivery does not invalidate data acceptance, and delivery does not advance or substitute for a lifecycle stage.
+
+The lifecycle assessment and layer acceptance schemas validate record shape and vocabularies only. Runtime semantic enforcement must validate evidence existence and scope, upstream acceptance, applicability evaluation, mandatory requirement coverage, blocking/non-blocking policy, conditional acceptance authority, reassessment triggers, preservation restrictions, license rights, destination ownership/authorization, and independent execution/delivery outcomes. Detailed quality, delivery, execution, and processing fingerprint contracts are deferred to M00-T11, M00-T13, M00-T14, and M00-T12 respectively.
 
 ## Deferred capabilities
 
