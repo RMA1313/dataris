@@ -109,6 +109,8 @@ def create_postgres_engine(
     settings: DatabaseSettings,
     *,
     environ: Mapping[str, str] | None = None,
+    pool_size: int | None = None,
+    max_overflow: int | None = None,
 ) -> Engine:
     """Create a pooled PostgreSQL engine without connecting until first use."""
     password = resolve_secret(settings.password_secret, environ=environ)
@@ -127,8 +129,8 @@ def create_postgres_engine(
     return create_engine(
         url,
         connect_args={"connect_timeout": settings.connect_timeout},
-        pool_size=settings.pool_size,
-        max_overflow=settings.max_overflow,
+        pool_size=settings.pool_size if pool_size is None else pool_size,
+        max_overflow=settings.max_overflow if max_overflow is None else max_overflow,
         pool_timeout=settings.pool_timeout,
         pool_pre_ping=True,
     )

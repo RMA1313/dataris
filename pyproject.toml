@@ -9,6 +9,8 @@ dependencies = [
     "pyyaml==6.0.3",
     "psycopg[binary]==3.2.13",
     "sqlalchemy==2.0.48",
+    "alembic==1.16.5",
+    "alembic==1.16.5",
 ]
 
 [project.scripts]
