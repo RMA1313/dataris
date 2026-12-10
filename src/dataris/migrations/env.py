@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import logging.config
 import os
+from typing import TYPE_CHECKING
 
 from alembic import context
-from sqlalchemy import Engine, MetaData
 
 from dataris.configuration import ConfigurationError, load_yaml
 from dataris.database import (
@@ -14,9 +14,12 @@ from dataris.database import (
     create_postgres_engine,
     dispose_engine,
 )
+from dataris.registry import registry_metadata_for_schema
+
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
 
 config = context.config
-target_metadata = MetaData()
 if config.config_file_name:
     logging.config.fileConfig(config.config_file_name, disable_existing_loggers=False)
 
@@ -50,6 +53,7 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     engine = _database_engine()
     schema = os.environ.get("DATARIS_DATABASE_SCHEMA", "public")
+    target_metadata = registry_metadata_for_schema(schema)
     try:
         with engine.connect() as connection:
             context.configure(
@@ -61,11 +65,14 @@ def run_migrations_online() -> None:
                 compare_type=True,
                 compare_server_default=True,
                 include_object=_include_object,
+                include_name=lambda name, type_, parent_names: type_ != "schema" or name == schema,
             )
             with context.begin_transaction():
                 context.run_migrations()
-    except Exception:
-        logging.getLogger("dataris.migrations").error("Migration operation failed")
+    except Exception as error:
+        logging.getLogger("dataris.migrations").error(
+            "Migration operation failed (%s)", type(error).__name__
+        )
         raise RuntimeError("Migration failed; inspect target and revision status") from None
     finally:
         dispose_engine(engine)

@@ -1,1 +1,1 @@
-"""Revisions for the intentionally empty Dataris operational schema."""
+"""Reviewed, immutable revisions for the Dataris operational schema."""

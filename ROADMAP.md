@@ -12,7 +12,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | --- | --- | --- |
 | M00 | Engineering Foundation | done |
 | M01 | Repository & Runtime | done |
-| M02 | Source & Dataset Registry | not started |
+| M02 | Source & Dataset Registry | in progress |
 | M03 | Storage & Asset Management | not started |
 | M04 | Acquisition Toolkit | not started |
 | M05 | Bronze Pipeline | not started |
@@ -41,6 +41,18 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M01-T08 | Runtime Integration & Verification | done |
 
 M01 closeout verified the Windows CPython 3.12 runtime with all 164 tests passing, including PostgreSQL integration cases, and retained an offline suite of 158 passes with six expected infrastructure skips. The installed wheel ran outside the repository on Windows; the locked runtime image ran on Debian Linux. Compose checks covered an external TLS PostgreSQL endpoint, explicit migrations, one-shot execution, and named-volume persistence. A native Linux host was unavailable; Linux runtime verification used the container image.
+
+## M02 — Source & Dataset Registry
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| T01 | Core Registry Persistence | in progress |
+| T02 | Dataset Versions & Distributions | not started |
+| T03 | Identity Resolution & Deduplication | not started |
+| T04 | Project Association & Configuration Reconciliation | not started |
+| T05 | Registry CLI, Real Source Registration & Integration | not started |
+
+Asset management, acquisition, profiling, delivery, and orchestration remain in their existing milestones.
 
 ## M00 — Engineering Foundation
 

@@ -1,0 +1,590 @@
+"""Typed PostgreSQL operations for canonical source and dataset identities."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    ForeignKey,
+    Index,
+    MetaData,
+    String,
+    Table,
+    UniqueConstraint,
+    Uuid,
+    and_,
+    insert,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.sql import func
+
+from dataris.validation import SchemaRegistry
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.engine.row import RowMapping
+
+EntityKind = Literal["publisher", "source", "collector", "dataset"]
+ENTITY_CONTRACTS: dict[EntityKind, str] = {
+    "publisher": "https://dataris.invalid/schemas/identity.schema.json",
+    "source": "https://dataris.invalid/schemas/source.schema.json",
+    "collector": "https://dataris.invalid/schemas/collector.schema.json",
+    "dataset": "https://dataris.invalid/schemas/identity.schema.json",
+}
+_MAX_PAGE_SIZE = 200
+
+
+registry_metadata = MetaData()
+
+registry_identities = Table(
+    "registry_identities",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("kind", String(32), nullable=False),
+)
+
+publishers = Table(
+    "publishers",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+sources = Table(
+    "sources",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("publisher_id", Uuid(as_uuid=True), ForeignKey("publishers.id", ondelete="RESTRICT")),
+    Column("name", String(255), nullable=False),
+    Column("description", String),
+    Column("configuration", JSONB, nullable=False),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+collectors = Table(
+    "collectors",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("version", String(255), nullable=False),
+    Column("descriptor", JSONB, nullable=False),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("name", "version", name="uq_collectors_name_version"),
+)
+datasets = Table(
+    "datasets",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("name", String(255)),
+    Column("description", String),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+source_datasets = Table(
+    "source_datasets",
+    registry_metadata,
+    Column(
+        "source_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+)
+source_collectors = Table(
+    "source_collectors",
+    registry_metadata,
+    Column(
+        "source_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "collector_id",
+        Uuid(as_uuid=True),
+        ForeignKey("collectors.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+)
+external_identifiers = Table(
+    "external_identifiers",
+    registry_metadata,
+    Column("scheme", String(255), primary_key=True),
+    Column("value", String(2048), primary_key=True),
+    Column("entity_kind", String(32), nullable=False),
+    Column("entity_id", Uuid(as_uuid=True), nullable=False),
+    Column("verified", Boolean, nullable=False, server_default="false"),
+    UniqueConstraint(
+        "entity_kind", "entity_id", "scheme", "value", name="uq_external_identifiers_entity"
+    ),
+)
+Index(
+    "ix_external_identifiers_entity",
+    external_identifiers.c.entity_kind,
+    external_identifiers.c.entity_id,
+)
+
+
+def registry_metadata_for_schema(schema: str | None = None) -> MetaData:
+    """Copy registry definitions into metadata for Alembic's configured schema."""
+    selected = MetaData(schema=schema)
+    for table in registry_metadata.sorted_tables:
+        if schema is None:
+            table.to_metadata(selected)
+        else:
+            table.to_metadata(selected, schema=schema)
+    return selected
+
+
+class RegistryError(ValueError):
+    """Base class for safe registry domain errors."""
+
+
+class IdentityConflictError(RegistryError):
+    """A canonical or verified external identity is already assigned elsewhere."""
+
+
+class RegistryValidationError(RegistryError):
+    """A registry record did not meet its authoritative structural contract."""
+
+
+@dataclass(frozen=True)
+class RegistryRecord:
+    kind: EntityKind
+    id: UUID
+    name: str | None
+    description: str | None
+    metadata: Mapping[str, Any]
+    configuration: Mapping[str, Any] | None = None
+    descriptor: Mapping[str, Any] | None = None
+
+
+class Registry:
+    """Persistence operations using caller-owned SQLAlchemy transactions."""
+
+    def __init__(self, validator: SchemaRegistry | None = None) -> None:
+        self._validator = validator if validator is not None else SchemaRegistry()
+
+    def register(
+        self,
+        connection: Connection,
+        kind: EntityKind,
+        document: Mapping[str, Any],
+        *,
+        verified_external_ids: Sequence[Mapping[str, str]] = (),
+        original_metadata: Mapping[str, Any] | None = None,
+    ) -> RegistryRecord:
+        """Register idempotently by canonical identity, preserving source configuration."""
+        self._validate(kind, document)
+        self._reject_secrets(document)
+        identity = UUID(str(document["id"]))
+        table = _entity_table(kind)
+        payload = _entity_payload(kind, document, original_metadata or {})
+        try:
+            with connection.begin_nested():
+                connection.execute(
+                    pg_insert(registry_identities)
+                    .values(id=identity, kind=kind)
+                    .on_conflict_do_nothing(index_elements=[registry_identities.c.id])
+                )
+                owner = connection.execute(
+                    select(registry_identities.c.kind)
+                    .where(registry_identities.c.id == identity)
+                    .with_for_update()
+                ).scalar_one()
+                if owner != kind:
+                    raise IdentityConflictError(
+                        f"Canonical identity {identity} is already registered as {owner}"
+                    )
+                connection.execute(
+                    pg_insert(table)
+                    .values(id=identity, **payload)
+                    .on_conflict_do_nothing(index_elements=[table.c.id])
+                )
+                existing = (
+                    connection.execute(
+                        select(table).where(table.c.id == identity).with_for_update()
+                    )
+                    .mappings()
+                    .one()
+                )
+                if not _same_canonical_record(kind, existing, payload):
+                    raise IdentityConflictError(
+                        f"Canonical {kind} identity {identity} has conflicting registration"
+                    )
+        except IntegrityError as error:
+            raise IdentityConflictError(
+                f"Canonical {kind} identity {identity} conflicts with stored data"
+            ) from error
+        _register_relationships(connection, kind, document)
+        _register_external_ids(
+            connection, kind, identity, document.get("external_ids", ()), verified=False
+        )
+        for external_id in verified_external_ids:
+            _register_external_ids(connection, kind, identity, (external_id,), verified=True)
+        return _record(kind, existing)
+
+    def get(
+        self, connection: Connection, kind: EntityKind, identity: UUID
+    ) -> RegistryRecord | None:
+        """Retrieve a record by canonical UUID identity."""
+        row = (
+            connection.execute(
+                select(_entity_table(kind)).where(_entity_table(kind).c.id == identity)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else _record(kind, row)
+
+    def by_verified_external_id(
+        self, connection: Connection, kind: EntityKind, scheme: str, value: str
+    ) -> RegistryRecord | None:
+        """Resolve only verified scheme/value identities assigned to the requested kind."""
+        row = (
+            connection.execute(
+                select(_entity_table(kind))
+                .join(
+                    external_identifiers,
+                    and_(
+                        external_identifiers.c.entity_id == _entity_table(kind).c.id,
+                        external_identifiers.c.entity_kind == kind,
+                    ),
+                )
+                .where(
+                    and_(
+                        external_identifiers.c.scheme == scheme,
+                        external_identifiers.c.value == value,
+                        external_identifiers.c.verified.is_(True),
+                    )
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else _record(kind, row)
+
+    def list(
+        self, connection: Connection, kind: EntityKind, *, limit: int = 50, offset: int = 0
+    ) -> list[RegistryRecord]:
+        """List records in stable canonical order with bounded pagination."""
+        if (
+            isinstance(limit, bool)
+            or not 1 <= limit <= _MAX_PAGE_SIZE
+            or isinstance(offset, bool)
+            or offset < 0
+        ):
+            raise ValueError(
+                f"Pagination requires limit 1..{_MAX_PAGE_SIZE} and a non-negative offset"
+            )
+        rows = connection.execute(
+            select(_entity_table(kind))
+            .order_by(_entity_table(kind).c.id)
+            .limit(limit)
+            .offset(offset)
+        ).mappings()
+        return [_record(kind, row) for row in rows]
+
+    def update_descriptive_metadata(
+        self,
+        connection: Connection,
+        kind: EntityKind,
+        identity: UUID,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> RegistryRecord:
+        """Update descriptive fields while keeping canonical identity immutable."""
+        table = _entity_table(kind)
+        values: dict[str, Any] = {"updated_at": func.now()}
+        if name is not None and "name" in table.c:
+            values["name"] = name
+        if description is not None and "description" in table.c:
+            values["description"] = description
+        if metadata is not None:
+            self._reject_secrets(metadata)
+            values["metadata"] = dict(metadata)
+        if len(values) == 1:
+            raise ValueError("At least one descriptive field must be supplied")
+        updated = (
+            connection.execute(
+                update(table).where(table.c.id == identity).values(**values).returning(table)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if updated is None:
+            raise RegistryError(f"Unknown canonical {kind} identity {identity}")
+        return _record(kind, updated)
+
+    def _validate(self, kind: EntityKind, document: Mapping[str, Any]) -> None:
+        try:
+            self._validator.validate(ENTITY_CONTRACTS[kind], dict(document))
+        except (ValueError, KeyError) as error:
+            raise RegistryValidationError(str(error)) from error
+
+    @classmethod
+    def _reject_secrets(cls, value: Any, path: tuple[str, ...] = ()) -> None:
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                lowered = str(key).lower()
+                if any(term in lowered for term in ("password", "token", "authorization")):
+                    raise RegistryValidationError(
+                        f"Secret-bearing field is prohibited at {'.'.join((*path, str(key)))}"
+                    )
+                if (
+                    any(term in lowered for term in ("secret", "credential"))
+                    and child
+                    not in (
+                        None,
+                        "",
+                    )
+                    and (
+                        not isinstance(child, str)
+                        or not (child.startswith("${") and child.endswith("}"))
+                    )
+                ):
+                    raise RegistryValidationError(
+                        f"Secret value is prohibited at {'.'.join((*path, str(key)))}"
+                    )
+                cls._reject_secrets(child, (*path, str(key)))
+        elif isinstance(value, (list, tuple)):
+            for index, child in enumerate(value):
+                cls._reject_secrets(child, (*path, str(index)))
+
+
+def _entity_table(kind: EntityKind) -> Table:
+    return {
+        "publisher": publishers,
+        "source": sources,
+        "collector": collectors,
+        "dataset": datasets,
+    }[kind]
+
+
+def _entity_payload(
+    kind: EntityKind, document: Mapping[str, Any], metadata: Mapping[str, Any]
+) -> dict[str, Any]:
+    if kind == "publisher":
+        return {
+            "name": str(document.get("name", f"Publisher {document['id']}")),
+            "description": document.get("description"),
+            "metadata": dict(metadata),
+        }
+    if kind == "source":
+        publisher = document.get("publisher")
+        return {
+            "publisher_id": UUID(publisher["id"]) if publisher else None,
+            "name": document["name"],
+            "description": document.get("description"),
+            "configuration": _without_secrets(document),
+            "metadata": dict(metadata),
+        }
+    if kind == "collector":
+        return {
+            "name": document["name"],
+            "version": document["version"],
+            "descriptor": dict(document),
+            "metadata": dict(metadata),
+        }
+    return {
+        "name": document.get("name"),
+        "description": document.get("description"),
+        "metadata": dict(metadata),
+    }
+
+
+def _without_secrets(document: Mapping[str, Any]) -> dict[str, Any]:
+    def clean(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {str(key): clean(child) for key, child in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [clean(child) for child in value]
+        return value
+
+    return clean(document)
+
+
+def _same_canonical_record(kind: EntityKind, row: RowMapping, payload: Mapping[str, Any]) -> bool:
+    if kind == "source":
+        return row["configuration"] == payload["configuration"]
+    if kind == "collector":
+        return row["descriptor"] == payload["descriptor"]
+    if kind == "publisher":
+        return row["name"] == payload["name"]
+    # Dataset identity is stable; later descriptive assertions may enrich it.
+    return True
+
+
+def _register_relationships(
+    connection: Connection, kind: EntityKind, document: Mapping[str, Any]
+) -> None:
+    if kind == "source":
+        publisher = document.get("publisher")
+        if publisher:
+            publisher_id = UUID(publisher["id"])
+            if (
+                connection.execute(
+                    select(publishers.c.id).where(publishers.c.id == publisher_id)
+                ).scalar_one_or_none()
+                is None
+            ):
+                raise RegistryError(f"Unknown publisher reference {publisher_id}")
+        collector = document.get("collector", {}).get("id")
+        if collector:
+            collector_id = UUID(collector)
+            if (
+                connection.execute(
+                    select(collectors.c.id).where(collectors.c.id == collector_id)
+                ).scalar_one_or_none()
+                is None
+            ):
+                raise RegistryError(f"Unknown collector reference {collector_id}")
+            connection.execute(
+                pg_insert(source_collectors)
+                .values(source_id=UUID(document["id"]), collector_id=collector_id)
+                .on_conflict_do_nothing()
+            )
+        for reference in document.get("datasets", ()):
+            if reference.get("id"):
+                dataset_id = UUID(reference["id"])
+                if (
+                    connection.execute(
+                        select(datasets.c.id).where(datasets.c.id == dataset_id)
+                    ).scalar_one_or_none()
+                    is None
+                ):
+                    raise RegistryError(f"Unknown dataset reference {dataset_id}")
+                connection.execute(
+                    pg_insert(source_datasets)
+                    .values(source_id=UUID(document["id"]), dataset_id=dataset_id)
+                    .on_conflict_do_nothing()
+                )
+                _register_external_ids(
+                    connection,
+                    "dataset",
+                    dataset_id,
+                    reference.get("external_ids", ()),
+                    verified=False,
+                )
+
+
+def _register_external_ids(
+    connection: Connection,
+    kind: EntityKind,
+    identity: UUID,
+    identifiers: Sequence[Mapping[str, str]],
+    *,
+    verified: bool,
+) -> None:
+    for identifier in identifiers:
+        values = {
+            "scheme": identifier["scheme"],
+            "value": identifier["value"],
+            "entity_kind": kind,
+            "entity_id": identity,
+            "verified": verified,
+        }
+        try:
+            with connection.begin_nested():
+                connection.execute(
+                    pg_insert(external_identifiers)
+                    .values(**values)
+                    .on_conflict_do_nothing(
+                        index_elements=[external_identifiers.c.scheme, external_identifiers.c.value]
+                    )
+                )
+                existing = (
+                    connection.execute(
+                        select(external_identifiers)
+                        .where(
+                            and_(
+                                external_identifiers.c.scheme == values["scheme"],
+                                external_identifiers.c.value == values["value"],
+                            )
+                        )
+                        .with_for_update()
+                    )
+                    .mappings()
+                    .one()
+                )
+        except IntegrityError as error:
+            raise IdentityConflictError(
+                "External identifier could not be assigned consistently"
+            ) from error
+        if existing is not None:
+            if existing["entity_kind"] != kind or existing["entity_id"] != identity:
+                if verified or existing["verified"]:
+                    raise IdentityConflictError(
+                        "External identifier is already assigned to another canonical entity"
+                    )
+                return
+            if verified and not existing["verified"]:
+                connection.execute(
+                    update(external_identifiers)
+                    .where(
+                        and_(
+                            external_identifiers.c.scheme == values["scheme"],
+                            external_identifiers.c.value == values["value"],
+                        )
+                    )
+                    .values(verified=True)
+                )
+            continue
+        connection.execute(insert(external_identifiers).values(**values))
+
+
+def _record(kind: EntityKind, row: RowMapping) -> RegistryRecord:
+    return RegistryRecord(
+        kind=kind,
+        id=row["id"],
+        name=row.get("name"),
+        description=row.get("description"),
+        metadata=row.get("metadata", {}),
+        configuration=row.get("configuration"),
+        descriptor=row.get("descriptor"),
+    )

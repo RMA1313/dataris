@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from typing import TYPE_CHECKING
 
 import pytest
@@ -202,8 +203,9 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         pytest.fail("DATARIS_TEST_DSN must include credentials for the isolated test database")
     engine = create_engine(dsn)
     try:
+        schema = f"migration_test_{uuid.uuid4().hex}"
         with engine.begin() as connection:
-            connection.execute(text("DROP TABLE IF EXISTS dataris_alembic_version"))
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
         configuration = tmp_path / "database.yml"
         configuration.write_text(
             "database:\n"
@@ -218,7 +220,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         environment = os.environ.copy()
         environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
         environment["DATARIS_TEST_PASSWORD"] = password
-        environment["DATARIS_DATABASE_SCHEMA"] = "public"
+        environment["DATARIS_DATABASE_SCHEMA"] = schema
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         for arguments in (["upgrade", "head"], ["upgrade", "head"], ["current"], ["heads"]):
             result = subprocess.run(
@@ -228,21 +230,25 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         drift = subprocess.run(command + ["check"], env=environment, capture_output=True, text=True)
         assert drift.returncode == 0, drift.stdout + drift.stderr
         with engine.connect() as connection:
+            connection.execute(text(f'SET search_path TO "{schema}"'))
             inspector = inspect(connection)
             assert "dataris_alembic_version" in inspector.get_table_names()
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0001_empty_baseline"
+            assert revision == "0002_core_registry"
             rows = connection.execute(
                 text(
                     "SELECT count(*) FROM information_schema.tables "
-                    "WHERE table_schema = 'public' AND table_name <> 'dataris_alembic_version'"
-                )
+                    "WHERE table_schema = :schema AND table_name <> 'dataris_alembic_version'"
+                ),
+                {"schema": schema},
             ).scalar_one()
-            assert rows == 0
+            assert rows == 8
         assert engine.pool.checkedout() == 0
     finally:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         engine.dispose()
 
 
