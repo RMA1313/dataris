@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/asset-location.schema.json",
+  "title": "Dataris asset location",
+  "description": "Physical replica record. relative_path is a portable managed asset path, not an arbitrary source filename or remote object key. Schema shape does not guarantee filesystem security; runtime containment, symlink handling, platform restrictions, normalization, authorization, and verification remain mandatory.",
+  "type": "object",
+  "required": ["contract_version", "location_id", "asset_ref", "storage_ref", "relative_path", "availability", "integrity_status"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "location_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "asset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "storage_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "relative_path": {"type": "string", "minLength": 1, "pattern": "^(?!\\s*$)(?!/)(?![A-Za-z]:)(?!\\\\)(?!.*[\\\\\\u0000-\\u001f\\u007f])(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)(?!.*(?:^|/)\\s)(?!.*\\s/)(?!.*[. ]$)(?!.*\\/$).+"},
+    "availability": {"enum": ["available", "missing", "inaccessible", "deleted"]},
+    "integrity_status": {"enum": ["unverified", "verified", "corrupted"]},
+    "verification": {
+      "type": "object",
+      "required": ["verified_at", "evidence_ref", "observed_sha256", "observed_byte_size"],
+      "properties": {"verified_at": {"type": "string", "format": "date-time"}, "evidence_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}, "observed_sha256": {"$ref": "asset.schema.json#/$defs/sha256"}, "observed_byte_size": {"type": "integer", "minimum": 0}},
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"integrity_status": {"const": "verified"}}, "required": ["integrity_status"]}, "then": {"required": ["verification"], "properties": {"availability": {"const": "available"}}}},
+    {"if": {"properties": {"integrity_status": {"const": "corrupted"}}, "required": ["integrity_status"]}, "then": {"required": ["verification"]}},
+    {"if": {"properties": {"integrity_status": {"const": "unverified"}}, "required": ["integrity_status"]}, "then": {}}
+  ],
+  "unevaluatedProperties": false
+}

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/asset.schema.json",
+  "title": "Dataris logical asset",
+  "description": "Logical artifact identity and content evidence, independent of fingerprints and physical locations.",
+  "type": "object",
+  "required": ["contract_version", "asset_id", "role", "byte_size", "integrity", "provenance_refs", "relationships", "state"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "asset_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "dataset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "release_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "snapshot_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "acquisition_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "role": {"enum": ["original", "extracted", "derived", "supporting_evidence"]},
+    "original_filename": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "media_type": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "byte_size": {"type": "integer", "minimum": 0},
+    "integrity": {
+      "type": "object",
+      "required": ["status", "verification_scope"],
+      "properties": {
+        "status": {"enum": ["unverified", "verified"]},
+        "verification_scope": {"enum": ["full_content", "partial_content", "none"]},
+        "expected_sha256": {"$ref": "#/$defs/sha256"},
+        "observed_sha256": {"$ref": "#/$defs/sha256"},
+        "expected_byte_size": {"type": "integer", "minimum": 0},
+        "observed_byte_size": {"type": "integer", "minimum": 0},
+        "source_checksums": {"type": "array", "items": {"$ref": "#/$defs/source_checksum"}, "uniqueItems": true},
+        "verified_at": {"type": "string", "format": "date-time"},
+        "verification_evidence_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": "verified"}}, "required": ["status"]}, "then": {"required": ["verified_at", "verification_evidence_ref", "observed_byte_size"], "properties": {"verification_scope": {"const": "full_content"}, "observed_sha256": {"$ref": "#/$defs/sha256"}}}}
+      ],
+      "additionalProperties": false
+    },
+    "provenance_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "relationships": {"type": "array", "items": {"$ref": "#/$defs/relationship"}, "uniqueItems": true},
+    "state": {"enum": ["staging", "finalized", "incomplete"]}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
+    "source_checksum": {"type": "object", "required": ["algorithm", "value"], "properties": {"algorithm": {"type": "string", "minLength": 1, "pattern": "\\S"}, "value": {"type": "string", "minLength": 1, "pattern": "\\S"}}, "additionalProperties": false},
+    "relationship": {"type": "object", "required": ["type", "asset_ref"], "properties": {"type": {"enum": ["parent", "input"]}, "asset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}}, "additionalProperties": false}
+  },
+  "allOf": [
+    {"if": {"properties": {"state": {"const": "finalized"}}, "required": ["state"]}, "then": {"properties": {"integrity": {"required": ["observed_sha256"], "properties": {"status": {"const": "verified"}, "verification_scope": {"const": "full_content"}}}}}},
+    {"if": {"properties": {"role": {"const": "extracted"}}, "required": ["role"]}, "then": {"properties": {"relationships": {"contains": {"properties": {"type": {"const": "parent"}}, "required": ["type", "asset_ref"]}}}}}
+  ],
+  "unevaluatedProperties": false
+}

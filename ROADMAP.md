@@ -35,7 +35,7 @@ Milestone outcomes after M00 are planning-level scope boundaries, not approval t
 | M00-T02 | Define canonical identity and domain model | done |
 | M00-T03 | Define source, collector, and project contracts | done |
 | M00-T04 | Define dataset lifecycle and acceptance contract | done |
-| M00-T05 | Define storage, asset, and integrity contract | not started |
+| M00-T05 | Define storage, asset, and integrity contract | done |
 | M00-T06 | Define acquisition and incremental contract | not started |
 | M00-T07 | Define metadata and documentation contract | not started |
 | M00-T08 | Define structural and format contract | not started |

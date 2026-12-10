@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/storage.schema.json",
+  "title": "Dataris storage configuration",
+  "description": "Secret-free storage-root configuration. Filesystem roots resolve to absolute filesystem paths; object-storage roots identify an S3 bucket and optional prefix. Environment-variable precedence, fallback, runtime access, capacity, availability, and authorization checks are implementation responsibilities.",
+  "type": "object",
+  "required": ["contract_version", "storage_id", "type", "role", "root", "access", "capacity", "availability"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "storage_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "type": {"enum": ["local_filesystem", "network_filesystem", "object_storage"]},
+    "role": {"enum": ["preserved_data", "derived_outputs", "temporary_workspace", "archive"]},
+    "root": {
+      "type": "object",
+      "required": ["uri"],
+      "properties": {
+        "uri": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "fallback_uri": {"type": "string", "minLength": 1, "pattern": "\\S"}
+      },
+      "additionalProperties": false
+    },
+    "access": {"type": "object", "required": ["read", "write"], "properties": {"read": {"enum": ["allowed", "denied"]}, "write": {"enum": ["allowed", "denied"]}}, "additionalProperties": false},
+    "capacity": {"type": "object", "required": ["minimum_free_bytes"], "properties": {"maximum_bytes": {"type": "integer", "minimum": 0}, "minimum_free_bytes": {"type": "integer", "minimum": 0}}, "additionalProperties": false},
+    "availability": {"enum": ["required", "optional"]},
+    "access_boundary_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}
+  },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "object_storage"}}, "required": ["type"]}, "then": {"properties": {"root": {"properties": {"uri": {"pattern": "^s3://[^/]+(?:/[^?*#]*)?$"}}}}}}
+  ],
+  "unevaluatedProperties": false
+}
