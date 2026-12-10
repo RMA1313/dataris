@@ -1,0 +1,46 @@
+{
+  "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+  "name": "synthetic-statistics-snapshot",
+  "id": "urn:dataris:dataset:01890f3e-7b2c-7abc-8def-0123456789d1",
+  "title": "Synthetic population observations",
+  "description": "Synthetic example preserving the publisher title and language.",
+  "version": "1.0.0",
+  "created": "2026-01-01T00:00:00Z",
+  "keywords": ["population", "synthetic"],
+  "languages": ["fa"],
+  "sources": [
+    {"title": "Publisher methodology", "path": "methodology.md"}
+  ],
+  "resources": [
+    {
+      "name": "observations-csv",
+      "title": "جمعیت بر حسب استان",
+      "path": "observations.csv",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "type": "table",
+      "schema": {
+        "$schema": "https://datapackage.org/profiles/2.0/tableschema.json",
+        "fields": [
+          {"name": "province", "title": "استان", "type": "string", "description": "Publisher field label preserved."},
+          {"name": "population", "title": "جمعیت", "type": "integer", "description": "Synthetic count; unit not supplied by publisher."}
+        ]
+      }
+    },
+    {"name": "workbook", "title": "Workbook with multiple sheets", "path": "workbook.xlsx", "format": "xlsx", "mediatype": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "type": "file"},
+    {"name": "api-snapshot", "title": "Incremental API snapshot", "path": "api-snapshot.json", "format": "json", "mediatype": "application/json"},
+    {"name": "graph", "title": "RDF graph", "path": "graph.ttl", "format": "ttl", "mediatype": "text/turtle"},
+    {"name": "geospatial", "title": "GeoJSON resource", "path": "regions.geojson", "format": "geojson", "mediatype": "application/geo+json"},
+    {"name": "document", "title": "Source documentation", "path": "methodology.md", "format": "md", "mediatype": "text/markdown"},
+    {"name": "archive", "title": "Mixed-format archive", "path": "mixed.zip", "format": "zip", "mediatype": "application/zip"}
+  ],
+  "dataris:metadata": {
+    "dataset_ref": "urn:dataris:dataset:01890f3e-7b2c-7abc-8def-0123456789d1",
+    "snapshot_ref": "urn:dataris:snapshot:01890f3e-7b2c-7abc-8def-0123456789e1",
+    "acquisition_evidence_ref": "urn:dataris:acquisition:01890f3e-7b2c-7abc-8def-0123456789e2",
+    "quality_acceptance_ref": "urn:dataris:lifecycle-assessment:01890f3e-7b2c-7abc-8def-0123456789e3",
+    "authority": "publisher-declared",
+    "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic",
+    "observed_at": "2026-01-01T00:00:00Z"
+  }
+}

@@ -4,6 +4,7 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 
 ## Required approach
 
+- Investigate existing standards and maintained tools before designing custom contracts. Prefer adoption, adaptation, and minimal extension; reuse official schemas, vocabularies, validators, and native format capabilities where suitable. Keep one authoritative definition per contract and avoid manually maintaining equivalent JSON Schemas, Python models, and validators. Separate structural validation from semantic and operational enforcement. Before adopting dependencies, verify official specifications, versions, licensing, maintenance, compatibility, and practical limitations. Introduce custom contracts only for demonstrated gaps.
 - Reuse maintained libraries and official integrations before writing custom code. Do not build orchestration, storage engines, crawler frameworks, transfer engines, or dashboards.
 - Keep collectors reusable, incremental, idempotent, reproducible, and independent of Airflow and project-specific logic. Separate acquisition from processing and delivery.
 - Preserve original source content and record explicit, portable provenance. Never silently overwrite preserved inputs.

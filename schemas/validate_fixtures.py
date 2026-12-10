@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["jsonschema==4.25.1"]
+# dependencies = ["jsonschema==4.25.1", "frictionless==5.21.0"]
 # ///
 """Validate the repository's synthetic Draft 2020-12 contract fixtures."""
 
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, FormatChecker
+from frictionless import Package
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parent
@@ -40,6 +41,7 @@ acceptance = load_json(ROOT / "layer-acceptance.examples.json")
 storage_assets = load_json(ROOT / "storage-assets.examples.json")
 acquisition = load_json(ROOT / "acquisition.examples.json")
 acquisition_state = load_json(ROOT / "acquisition-state.examples.json")
+metadata = load_json(ROOT / "metadata.examples.json")
 counts = {
     "schema_checks": len(schemas),
     "identity_valid": 0,
@@ -60,6 +62,8 @@ counts = {
     "acquisition_state_valid": 0,
     "acquisition_state_invalid": 0,
     "semantic_scenarios": 0,
+    "data_package_valid": 0,
+    "data_package_invalid": 0,
 }
 
 identity_validator = Draft202012Validator(
@@ -147,5 +151,35 @@ for examples, schema_name, valid_key, invalid_key, label in (
         counts[invalid_key] += 1
 
 counts["semantic_scenarios"] = len(acquisition.get("semantic_scenarios", [])) + len(acquisition_state.get("semantic_scenarios", []))
+
+# Validate the standard descriptor and its resources with Frictionless; keep
+# Dataris identity/evidence links outside the upstream structural contract.
+package_path = ROOT / "metadata-fixtures" / "datapackage.json"
+report = Package.validate_descriptor(str(package_path))
+if not report.valid:
+    raise AssertionError(f"Frictionless rejected Data Package fixture: {report}")
+resource_report = Package(str(package_path)).validate()
+if not resource_report.valid:
+    raise AssertionError(f"Frictionless rejected package resources/Table Schema: {resource_report}")
+counts["data_package_valid"] += 1
+invalid_package = dict(metadata["data_package"])
+del invalid_package["resources"]
+invalid_report = Package.validate_descriptor(invalid_package)
+if invalid_report.valid:
+    raise AssertionError("Data Package without resources unexpectedly validated")
+counts["data_package_invalid"] += 1
+
+# Scenario assertions demonstrate authority, portability, and honest unknowns;
+# these are semantic requirements, not properties invented for the DP schema.
+scenarios = metadata["scenarios"]
+assert scenarios["missing_publisher_metadata"]["publisher"] is None
+assert scenarios["observed_vs_declared"]["publisher_declared"]["value"] != scenarios["observed_vs_declared"]["directly_observed"]["value"]
+assert scenarios["language_and_translation"]["original_language"] == "fa"
+assert scenarios["language_and_translation"]["original_title"] != scenarios["language_and_translation"]["translation"]
+assert scenarios["unknown_redistribution"]["rights"] == "unknown"
+assert scenarios["unknown_redistribution"]["delivery_authorized"] is False
+assert scenarios["relocation"]["evidence_ref"] == scenarios["relocation"]["evidence_ref_after_relocation"]
+assert len(scenarios["multiple_distributions"]["resource_refs"]) == 2
+counts["semantic_scenarios"] += len(scenarios)
 
 print(json.dumps(counts, sort_keys=True))

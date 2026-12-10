@@ -1,0 +1,19 @@
+{
+  "data_package": {
+    "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+    "name": "invalid-empty-package",
+    "resources": []
+  },
+  "scenarios": {
+    "missing_publisher_metadata": {"publisher": null, "license": "unknown", "description": null},
+    "observed_vs_declared": {"publisher_declared": {"authority": "publisher-declared", "value": "Annual"}, "directly_observed": {"authority": "directly-observed", "value": "monthly API responses"}},
+    "language_and_translation": {"original_language": "fa", "original_title": "عنوان اصلی", "translation": "Translated title (agent-inferred)"},
+    "unknown_redistribution": {"rights": "unknown", "delivery_authorized": false},
+    "multiple_distributions": {"resource_refs": ["urn:dataris:distribution:csv", "urn:dataris:distribution:api"]},
+    "relocation": {"evidence_ref": "urn:dataris:asset:01890f3e-7b2c-7abc-8def-0123456789f1", "evidence_ref_after_relocation": "urn:dataris:asset:01890f3e-7b2c-7abc-8def-0123456789f1"},
+    "api_incremental_snapshots": {"dataset_ref": "urn:dataris:dataset:api-series", "snapshot_refs": ["urn:dataris:snapshot:1", "urn:dataris:snapshot:2"]},
+    "conflicting_metadata": {"assertions": [{"authority": "publisher-declared", "value": "annual"}, {"authority": "directly-observed", "value": "monthly"}]},
+    "unknown_methodology": {"value": null, "authority": "unknown"},
+    "non_tabular_dictionary": {"graph": "native RDF vocabulary", "document": "no fabricated fields"}
+  }
+}

@@ -1,0 +1,2 @@
+@prefix ex: <https://example.test/> .
+ex:item ex:value "synthetic" .
