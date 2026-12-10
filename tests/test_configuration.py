@@ -5,6 +5,21 @@ from pathlib import Path
 import pytest
 
 from dataris.configuration import ConfigurationError, compose_settings, load_yaml, resolve_secret
+from dataris.registry import Registry, RegistryValidationError
+
+
+def test_project_reconciliation_validates_before_resolution() -> None:
+    registry = Registry()
+    document = {
+        "contract_version": "1.0",
+        "id": "550e8400-e29b-41d4-a716-4466554400a2",
+        "kind": "project",
+        "name": "Synthetic supply review",
+        "processing_target": "Invalid",
+        "enabled": True,
+    }
+    with pytest.raises(RegistryValidationError):
+        registry.preview_project_reconciliation(None, document)  # type: ignore[arg-type]
 
 
 def test_loads_utf8_mapping_and_yaml_implicit_types(tmp_path: Path) -> None:

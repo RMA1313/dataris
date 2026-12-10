@@ -39,13 +39,19 @@ if TYPE_CHECKING:
     from sqlalchemy.engine.row import RowMapping
 
 EntityKind = Literal[
-    "publisher", "source", "collector", "dataset", "release", "snapshot", "distribution"
+    "publisher", "source", "collector", "dataset", "release", "snapshot", "distribution", "project"
 ]
+ProjectEntityKind = Literal["source", "dataset"]
+_PROJECT_REFERENCE_FIELDS: tuple[tuple[ProjectEntityKind, str], ...] = (
+    ("source", "sources"),
+    ("dataset", "datasets"),
+)
 ENTITY_CONTRACTS: dict[EntityKind, str] = {
     "publisher": "https://dataris.invalid/schemas/identity.schema.json",
     "source": "https://dataris.invalid/schemas/source.schema.json",
     "collector": "https://dataris.invalid/schemas/collector.schema.json",
     "dataset": "https://dataris.invalid/schemas/identity.schema.json",
+    "project": "https://dataris.invalid/schemas/project.schema.json",
 }
 _MAX_PAGE_SIZE = 200
 _MAX_RESOLUTION_CANDIDATES = 50
@@ -261,6 +267,68 @@ external_identifiers = Table(
         "entity_kind", "entity_id", "scheme", "value", name="uq_external_identifiers_entity"
     ),
 )
+projects = Table(
+    "projects",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+project_sources = Table(
+    "project_sources",
+    registry_metadata,
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "source_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("scope", String(32), nullable=False, server_default="project"),
+    Column("enabled", Boolean, nullable=False, server_default="true"),
+    Column("configuration", JSONB, nullable=False, server_default="{}"),
+    CheckConstraint("scope IN ('project', 'source')", name="ck_project_sources_scope"),
+)
+project_datasets = Table(
+    "project_datasets",
+    registry_metadata,
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("scope", String(32), nullable=False, server_default="project"),
+    Column("enabled", Boolean, nullable=False, server_default="true"),
+    Column("configuration", JSONB, nullable=False, server_default="{}"),
+    CheckConstraint("scope IN ('project', 'dataset')", name="ck_project_datasets_scope"),
+)
+Index(
+    "ix_project_sources_source_project", project_sources.c.source_id, project_sources.c.project_id
+)
+Index(
+    "ix_project_datasets_dataset_project",
+    project_datasets.c.dataset_id,
+    project_datasets.c.project_id,
+)
 Index(
     "ix_external_identifiers_entity",
     external_identifiers.c.entity_kind,
@@ -300,6 +368,30 @@ class RegistryRecord:
     metadata: Mapping[str, Any]
     configuration: Mapping[str, Any] | None = None
     descriptor: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ProjectAssociation:
+    project_id: UUID
+    entity_kind: ProjectEntityKind
+    entity_id: UUID
+    scope: str
+    enabled: bool
+    configuration: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ReconciliationResult:
+    outcome: Literal["created", "unchanged", "updated", "conflicting", "unresolved"]
+    entity_kind: str
+    identity: UUID | None
+    detail: str
+
+
+@dataclass(frozen=True)
+class ReconciliationPlan:
+    project: Mapping[str, Any]
+    results: tuple[ReconciliationResult, ...]
 
 
 @dataclass(frozen=True)
@@ -357,6 +449,297 @@ class Registry:
 
     def __init__(self, validator: SchemaRegistry | None = None) -> None:
         self._validator = validator if validator is not None else SchemaRegistry()
+
+    def register_project(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> RegistryRecord:
+        """Register project configuration and its explicit canonical associations."""
+        self._validate("project", document)
+        self._reject_secrets(document)
+        identity = UUID(str(document["id"]))
+        with connection.begin_nested():
+            connection.execute(
+                pg_insert(registry_identities)
+                .values(id=identity, kind="project")
+                .on_conflict_do_nothing(index_elements=[registry_identities.c.id])
+            )
+            owner = connection.execute(
+                select(registry_identities.c.kind)
+                .where(registry_identities.c.id == identity)
+                .with_for_update()
+            ).scalar_one()
+            if owner != "project":
+                raise IdentityConflictError(
+                    f"Canonical identity {identity} is already registered as {owner}"
+                )
+            values = {"name": document["name"], "configuration": dict(document)}
+            connection.execute(
+                pg_insert(projects)
+                .values(id=identity, **values)
+                .on_conflict_do_nothing(index_elements=[projects.c.id])
+            )
+            row = (
+                connection.execute(
+                    select(projects).where(projects.c.id == identity).with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if (
+                row["name"] != values["name"]
+                or UUID(str(row["configuration"].get("id"))) != identity
+            ):
+                raise IdentityConflictError(
+                    f"Project identity {identity} has conflicting identity data"
+                )
+            if row["configuration"] != values["configuration"]:
+                raise IdentityConflictError(
+                    f"Project identity {identity} has existing configuration; use reconciliation"
+                )
+            for kind, table, field in (
+                ("source", project_sources, "sources"),
+                ("dataset", project_datasets, "datasets"),
+            ):
+                project_kind: ProjectEntityKind = "source" if kind == "source" else "dataset"
+                for reference in document.get(field, ()):
+                    entity_id = _resolve_project_reference(
+                        self, connection, project_kind, reference
+                    )
+                    if entity_id is None:
+                        raise RegistryError(f"Unresolved {kind} reference in project {identity}")
+                    connection.execute(
+                        pg_insert(table)
+                        .values(project_id=identity, **{f"{kind}_id": entity_id})
+                        .on_conflict_do_nothing(
+                            index_elements=[table.c.project_id, table.c[f"{kind}_id"]]
+                        )
+                    )
+        return RegistryRecord(
+            "project", identity, row["name"], None, {}, configuration=row["configuration"]
+        )
+
+    def get_project(self, connection: Connection, identity: UUID) -> RegistryRecord | None:
+        row = (
+            connection.execute(select(projects).where(projects.c.id == identity))
+            .mappings()
+            .one_or_none()
+        )
+        return (
+            None
+            if row is None
+            else RegistryRecord(
+                "project", row["id"], row["name"], None, {}, configuration=row["configuration"]
+            )
+        )
+
+    def list_project_associations(
+        self,
+        connection: Connection,
+        project_id: UUID,
+        kind: ProjectEntityKind,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ProjectAssociation]:
+        if (
+            isinstance(limit, bool)
+            or not 1 <= limit <= _MAX_PAGE_SIZE
+            or isinstance(offset, bool)
+            or offset < 0
+        ):
+            raise ValueError(
+                f"Pagination requires limit 1..{_MAX_PAGE_SIZE} and a non-negative offset"
+            )
+        table = project_sources if kind == "source" else project_datasets
+        key = table.c.source_id if kind == "source" else table.c.dataset_id
+        rows = connection.execute(
+            select(table)
+            .where(table.c.project_id == project_id)
+            .order_by(key)
+            .limit(limit)
+            .offset(offset)
+        ).mappings()
+        return [
+            ProjectAssociation(
+                row["project_id"],
+                kind,
+                row[key.name],
+                row["scope"],
+                row["enabled"],
+                row["configuration"],
+            )
+            for row in rows
+        ]
+
+    def update_project_association(
+        self,
+        connection: Connection,
+        project_id: UUID,
+        kind: ProjectEntityKind,
+        entity_id: UUID,
+        *,
+        scope: str | None = None,
+        enabled: bool | None = None,
+        configuration: Mapping[str, Any] | None = None,
+    ) -> ProjectAssociation:
+        table = project_sources if kind == "source" else project_datasets
+        key = table.c.source_id if kind == "source" else table.c.dataset_id
+        values: dict[str, Any] = {}
+        if scope is not None:
+            if scope not in ({"project", "source"} if kind == "source" else {"project", "dataset"}):
+                raise RegistryValidationError("Association scope is invalid")
+            values["scope"] = scope
+        if enabled is not None:
+            if not isinstance(enabled, bool):
+                raise RegistryValidationError("Association enabled must be boolean")
+            values["enabled"] = enabled
+        if configuration is not None:
+            self._reject_secrets(configuration)
+            values["configuration"] = dict(configuration)
+        if not values:
+            raise ValueError("At least one association field must be supplied")
+        row = (
+            connection.execute(
+                update(table)
+                .where(table.c.project_id == project_id, key == entity_id)
+                .values(**values)
+                .returning(table)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise RegistryError("Unknown project association")
+        return ProjectAssociation(
+            project_id, kind, entity_id, row["scope"], row["enabled"], row["configuration"]
+        )
+
+    def remove_project_association(
+        self,
+        connection: Connection,
+        project_id: UUID,
+        kind: ProjectEntityKind,
+        entity_id: UUID,
+    ) -> None:
+        table = project_sources if kind == "source" else project_datasets
+        key = table.c.source_id if kind == "source" else table.c.dataset_id
+        connection.execute(table.delete().where(table.c.project_id == project_id, key == entity_id))
+
+    def preview_project_reconciliation(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> ReconciliationPlan:
+        self._validate("project", document)
+        self._reject_secrets(document)
+        identity = UUID(str(document["id"]))
+        existing = self.get_project(connection, identity)
+        if existing is None:
+            state = "created"
+        elif dict(existing.configuration or {}) == dict(document):
+            state = "unchanged"
+        else:
+            state = "updated"
+        results = [ReconciliationResult(state, "project", identity, "Project configuration")]
+        for kind, field in _PROJECT_REFERENCE_FIELDS:
+            for reference in document.get(field, ()):
+                entity_id = _resolve_project_reference(self, connection, kind, reference)
+                results.append(
+                    ReconciliationResult(
+                        "unresolved" if entity_id is None else "unchanged",
+                        kind,
+                        entity_id,
+                        "Reference missing" if entity_id is None else "Reference resolved",
+                    )
+                )
+        return ReconciliationPlan(dict(document), tuple(results))
+
+    def apply_project_reconciliation(
+        self, connection: Connection, plan: ReconciliationPlan
+    ) -> tuple[ReconciliationResult, ...]:
+        # A preview is advisory. Re-resolve every configured reference and inspect
+        # the current project identity before making any writes.
+        plan = self.preview_project_reconciliation(connection, plan.project)
+        if any(item.outcome == "unresolved" for item in plan.results):
+            return plan.results
+        try:
+            with connection.begin_nested():
+                identity = UUID(str(plan.project["id"]))
+                existing = self.get_project(connection, identity)
+                if existing is None:
+                    self.register_project(connection, plan.project)
+                    return self._project_reconciliation_results(plan, "created")
+                old = dict(existing.configuration or {})
+                new = dict(plan.project)
+                if old.get("id") != new.get("id"):
+                    raise IdentityConflictError("Project canonical identity cannot be changed")
+                # Project-owned settings and associations are isolated to this project.
+                connection.execute(
+                    update(projects)
+                    .where(projects.c.id == identity)
+                    .values(name=new["name"], configuration=new, updated_at=func.now())
+                )
+                for kind, table, field in (
+                    ("source", project_sources, "sources"),
+                    ("dataset", project_datasets, "datasets"),
+                ):
+                    project_kind: ProjectEntityKind = "source" if kind == "source" else "dataset"
+                    for reference in new.get(field, ()):
+                        entity_id = _resolve_project_reference(
+                            self, connection, project_kind, reference
+                        )
+                        if entity_id is None:
+                            raise RegistryError(
+                                f"Unresolved {kind} reference in project {identity}"
+                            )
+                        connection.execute(
+                            pg_insert(table)
+                            .values(project_id=identity, **{f"{kind}_id": entity_id})
+                            .on_conflict_do_nothing(
+                                index_elements=[table.c.project_id, table.c[f"{kind}_id"]]
+                            )
+                        )
+                    key = table.c.source_id if kind == "source" else table.c.dataset_id
+                    current_ids = {
+                        _resolve_project_reference(self, connection, project_kind, reference)
+                        for reference in new.get(field, ())
+                    }
+                    current_ids.discard(None)
+                    connection.execute(
+                        update(table)
+                        .where(table.c.project_id == identity)
+                        .where(key.not_in(current_ids) if current_ids else key.is_not(None))
+                        .values(enabled=False)
+                    )
+        except IdentityConflictError:
+            return tuple(
+                ReconciliationResult(
+                    "conflicting",
+                    item.entity_kind,
+                    item.identity,
+                    "Canonical project configuration conflicts",
+                )
+                if item.entity_kind == "project"
+                else item
+                for item in plan.results
+            )
+        outcome = (
+            "unchanged" if all(item.outcome == "unchanged" for item in plan.results) else "updated"
+        )
+        return self._project_reconciliation_results(plan, outcome)
+
+    @staticmethod
+    def _project_reconciliation_results(
+        plan: ReconciliationPlan,
+        project_outcome: Literal["created", "unchanged", "updated"],
+    ) -> tuple[ReconciliationResult, ...]:
+        return tuple(
+            ReconciliationResult(
+                project_outcome if item.entity_kind == "project" else item.outcome,
+                item.entity_kind,
+                item.identity,
+                item.detail,
+            )
+            for item in plan.results
+        )
 
     def register(
         self,
@@ -778,6 +1161,7 @@ def _entity_table(kind: EntityKind) -> Table:
         "source": sources,
         "collector": collectors,
         "dataset": datasets,
+        "project": projects,
     }
     if kind in tables:
         return tables[kind]
@@ -1159,3 +1543,19 @@ def _record(kind: EntityKind, row: RowMapping) -> RegistryRecord:
         configuration=row.get("configuration"),
         descriptor=row.get("descriptor"),
     )
+
+
+def _resolve_project_reference(
+    registry: Registry,
+    connection: Connection,
+    kind: ProjectEntityKind,
+    reference: Mapping[str, Any],
+) -> UUID | None:
+    if "id" in reference:
+        identity = UUID(str(reference["id"]))
+        return identity if registry.get(connection, kind, identity) is not None else None
+    external_ids = reference.get("external_ids", ())
+    if not external_ids:
+        return None
+    resolution = registry.resolve_identity(connection, kind, external_ids=external_ids)
+    return resolution.entity.id if resolution.outcome == "exact" and resolution.entity else None

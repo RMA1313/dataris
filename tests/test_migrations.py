@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def isolated_postgres() -> Iterator[tuple[str, str, str, str]]:
     docker = shutil.which("docker")
     if docker is None:
         pytest.skip("Docker is required for isolated PostgreSQL verification")
-    password = "synthetic-isolated-postgres-password"
+    password = secrets.token_urlsafe(32)
     certificate_volume: str | None = None
     container, port = _start_postgres(docker, password)
     dsn = f"postgresql+psycopg://dataris_test:{password}@127.0.0.1:{port}/dataris_test"
@@ -222,6 +223,48 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         environment["DATARIS_TEST_PASSWORD"] = password
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
+        empty_schema = f"migration_empty_{uuid.uuid4().hex}"
+        with engine.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{empty_schema}"'))
+        environment["DATARIS_DATABASE_SCHEMA"] = empty_schema
+        for arguments in (["upgrade", "head"], ["upgrade", "head"]):
+            result = subprocess.run(
+                command + list(arguments), env=environment, capture_output=True, text=True
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+        heads = subprocess.run(command + ["heads"], env=environment, capture_output=True, text=True)
+        assert heads.returncode == 0, heads.stdout + heads.stderr
+        assert heads.stdout.count("head") == 1
+        drift = subprocess.run(command + ["check"], env=environment, capture_output=True, text=True)
+        assert drift.returncode == 0, drift.stdout + drift.stderr
+        with engine.connect() as connection:
+            connection.execute(text(f'SET search_path TO "{empty_schema}"'))
+            assert (
+                connection.execute(
+                    text("SELECT version_num FROM dataris_alembic_version")
+                ).scalar_one()
+                == "0004_projects"
+            )
+            assert set(inspect(connection).get_table_names()) == {
+                "dataris_alembic_version",
+                "registry_identities",
+                "publishers",
+                "sources",
+                "collectors",
+                "datasets",
+                "source_collectors",
+                "source_datasets",
+                "external_identifiers",
+                "dataset_releases",
+                "dataset_snapshots",
+                "distributions",
+                "projects",
+                "project_sources",
+                "project_datasets",
+            }
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{empty_schema}" CASCADE'))
+        environment["DATARIS_DATABASE_SCHEMA"] = schema
         for arguments in (
             ["upgrade", "0002_core_registry"],
             ["upgrade", "0002_core_registry"],
@@ -258,6 +301,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"identity": "550e8400-e29b-41d4-a716-446655440099"},
             )  # noqa: S608 - generated isolated schema identifier
+        result = subprocess.run(
+            command + ["upgrade", "0003_dataset_versions"],
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
         for arguments in (
             ["upgrade", "head"],
             ["upgrade", "head"],
@@ -277,7 +327,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0003_dataset_versions"
+            assert revision == "0004_projects"
             assert (  # noqa: S608 - generated test schema identifier
                 connection.execute(
                     text(f'SELECT count(*) FROM "{schema}".datasets')  # noqa: S608
@@ -303,6 +353,26 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 item["name"] == "uq_source_datasets_pair"
                 for item in inspector.get_unique_constraints("source_datasets", schema=schema)
             )
+            project_foreign_keys = {
+                table: {
+                    (item["referred_table"], tuple(item["constrained_columns"]))
+                    for item in inspector.get_foreign_keys(table, schema=schema)
+                }
+                for table in ("projects", "project_sources", "project_datasets")
+            }
+            assert ("registry_identities", ("id",)) in project_foreign_keys["projects"]
+            assert ("projects", ("project_id",)) in project_foreign_keys["project_sources"]
+            assert ("sources", ("source_id",)) in project_foreign_keys["project_sources"]
+            assert ("projects", ("project_id",)) in project_foreign_keys["project_datasets"]
+            assert ("datasets", ("dataset_id",)) in project_foreign_keys["project_datasets"]
+            assert any(
+                item["name"] == "ck_project_sources_scope"
+                for item in inspector.get_check_constraints("project_sources", schema=schema)
+            )
+            assert any(
+                item["name"] == "ck_project_datasets_scope"
+                for item in inspector.get_check_constraints("project_datasets", schema=schema)
+            )
             rows = connection.execute(
                 text(
                     "SELECT count(*) FROM information_schema.tables "
@@ -310,7 +380,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 11
+            assert rows == 14
         assert engine.pool.checkedout() == 0
     finally:
         with engine.begin() as connection:

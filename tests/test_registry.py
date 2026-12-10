@@ -21,6 +21,7 @@ from dataris.registry import (
     dataset_snapshots,
     distributions,
     external_identifiers,
+    project_datasets,
     registry_identities,
     registry_metadata_for_schema,
     source_datasets,
@@ -75,6 +76,202 @@ def _dataset(
     if external_ids:
         result["external_ids"] = external_ids
     return result
+
+
+def _project(
+    identity: str, dataset_ids: list[str], *, name: str = "Synthetic supply review"
+) -> dict[str, Any]:
+    return {
+        "contract_version": "1.0",
+        "id": identity,
+        "kind": "project",
+        "name": name,
+        "datasets": [{"id": item} for item in dataset_ids],
+        "processing_target": "Bronze",
+        "enabled": True,
+        "requirement_refs": ["urn:synthetic:requirement:coverage"],
+        "access_policy_refs": ["urn:synthetic:access-policy"],
+        "usage_policy_refs": ["urn:synthetic:redistribution-policy"],
+    }
+
+
+def test_project_reconciliation_isolated_and_read_only_before_apply(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    dataset_id = UUID("550e8400-e29b-41d4-a716-4466554400a1")
+    project_ids = [
+        UUID("550e8400-e29b-41d4-a716-4466554400a2"),
+        UUID("550e8400-e29b-41d4-a716-4466554400a3"),
+    ]
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            first = _project(str(project_ids[0]), [str(dataset_id)])
+            preview = registry.preview_project_reconciliation(connection, first)
+            assert preview.results[0].outcome == "created"
+            assert registry.get_project(connection, project_ids[0]) is None
+            assert (
+                registry.apply_project_reconciliation(connection, preview)[0].outcome == "created"
+            )
+            second = _project(str(project_ids[1]), [str(dataset_id)], name="Independent review")
+            registry.apply_project_reconciliation(
+                connection, registry.preview_project_reconciliation(connection, second)
+            )
+            assert (
+                len(registry.list_project_associations(connection, project_ids[0], "dataset")) == 1
+            )
+            assert (
+                len(registry.list_project_associations(connection, project_ids[1], "dataset")) == 1
+            )
+            first_association = registry.update_project_association(
+                connection,
+                project_ids[0],
+                "dataset",
+                dataset_id,
+                configuration={"refresh": "manual"},
+            )
+            second_association = registry.update_project_association(
+                connection,
+                project_ids[1],
+                "dataset",
+                dataset_id,
+                configuration={"refresh": "quarterly"},
+            )
+            assert first_association.configuration != second_association.configuration
+            unchanged = registry.preview_project_reconciliation(connection, first)
+            assert (
+                registry.apply_project_reconciliation(connection, unchanged)[0].outcome
+                == "unchanged"
+            )
+            changed = _project(str(project_ids[0]), [], name="Updated descriptive name")
+            result = registry.apply_project_reconciliation(
+                connection, registry.preview_project_reconciliation(connection, changed)
+            )
+            assert result[0].outcome == "updated"
+            assert (
+                connection.execute(
+                    select(project_datasets.c.enabled).where(
+                        project_datasets.c.project_id == project_ids[0]
+                    )
+                ).scalar_one()
+                is False
+            )
+            assert (
+                connection.execute(
+                    select(project_datasets.c.enabled).where(
+                        project_datasets.c.project_id == project_ids[1]
+                    )
+                ).scalar_one()
+                is True
+            )
+            assert registry.get(connection, "dataset", dataset_id) is not None
+            stored_configuration = registry.get_project(connection, project_ids[0]).configuration
+            assert stored_configuration["access_policy_refs"] == ["urn:synthetic:access-policy"]
+            assert stored_configuration["usage_policy_refs"] == [
+                "urn:synthetic:redistribution-policy"
+            ]
+            assert registry.list_project_associations(connection, project_ids[0], "dataset")[
+                0
+            ].configuration == {"refresh": "manual"}
+
+            late_dataset_id = UUID("550e8400-e29b-41d4-a716-4466554400a4")
+            late_project_id = UUID("550e8400-e29b-41d4-a716-4466554400a5")
+            late_configuration = _project(str(late_project_id), [str(late_dataset_id)])
+            stale_preview = registry.preview_project_reconciliation(connection, late_configuration)
+            assert stale_preview.results[1].outcome == "unresolved"
+            assert registry.apply_project_reconciliation(connection, stale_preview)[1].outcome == (
+                "unresolved"
+            )
+            assert registry.get_project(connection, late_project_id) is None
+            registry.register(connection, "dataset", _dataset(str(late_dataset_id)))
+            assert registry.apply_project_reconciliation(connection, stale_preview)[0].outcome == (
+                "created"
+            )
+    finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_project_reconciliation_conflict_rolls_back_and_rejects_secrets(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    conflicted_id = UUID("550e8400-e29b-41d4-a716-4466554400b1")
+    dataset_id = UUID("550e8400-e29b-41d4-a716-4466554400b2")
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            registry.register(connection, "dataset", _dataset(str(conflicted_id)))
+            registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            configuration = _project(str(conflicted_id), [str(dataset_id)])
+            preview = registry.preview_project_reconciliation(connection, configuration)
+            result = registry.apply_project_reconciliation(connection, preview)
+            assert result[0].outcome == "conflicting"
+            assert registry.get_project(connection, conflicted_id) is None
+            assert registry.list_project_associations(connection, conflicted_id, "dataset") == []
+            partially_invalid = _project(
+                "550e8400-e29b-41d4-a716-4466554400b4",
+                [str(dataset_id), "550e8400-e29b-41d4-a716-4466554400b5"],
+            )
+            with pytest.raises(RegistryError, match="Unresolved dataset reference"):
+                registry.register_project(connection, partially_invalid)
+            assert (
+                registry.get_project(connection, UUID("550e8400-e29b-41d4-a716-4466554400b4"))
+                is None
+            )
+            assert (
+                registry.get(connection, "project", UUID("550e8400-e29b-41d4-a716-4466554400b4"))
+                is None
+            )
+            with pytest.raises(RegistryValidationError) as error:
+                registry.preview_project_reconciliation(
+                    connection,
+                    {
+                        **_project("550e8400-e29b-41d4-a716-4466554400b3", [str(dataset_id)]),
+                        "password": "synthetic-secret-value",
+                    },
+                )
+            assert "synthetic-secret-value" not in str(error.value)
+    finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_concurrent_project_association_registration_is_idempotent(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = Registry()
+    dataset_id = UUID("550e8400-e29b-41d4-a716-4466554400c1")
+    project_id = UUID("550e8400-e29b-41d4-a716-4466554400c2")
+    configuration = _project(str(project_id), [str(dataset_id)])
+    barrier = threading.Barrier(2)
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            registry.register(connection, "dataset", _dataset(str(dataset_id)))
+
+        def register_project() -> UUID:
+            barrier.wait(timeout=10)
+            with engine.begin() as connection:
+                return registry.register_project(connection, configuration).id
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assert list(executor.map(lambda _: register_project(), range(2))) == [
+                project_id,
+                project_id,
+            ]
+        with engine.connect() as connection:
+            associations = registry.list_project_associations(connection, project_id, "dataset")
+            assert len(associations) == 1
+            assert associations[0].entity_id == dataset_id
+    finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+        base_engine.dispose()
 
 
 def _collector(identity: str) -> dict[str, Any]:
