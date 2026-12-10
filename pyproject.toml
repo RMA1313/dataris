@@ -32,7 +32,7 @@ addopts = "-ra"
 [tool.coverage.run]
 branch = true
 source = ["schemas"]
-omit = ["schemas/test_*.py", "schemas/experiments/*.py"]
+omit = ["schemas/conftest.py", "schemas/test_*.py", "schemas/experiments/*.py"]
 
 [tool.coverage.report]
 show_missing = true
