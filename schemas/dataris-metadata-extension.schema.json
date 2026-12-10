@@ -4,43 +4,54 @@
   "title": "Dataris metadata attribution extension",
   "description": "Portable assertion envelope for authority, scope, language, and evidence absent from Data Package metadata.",
   "type": "object",
+  "minProperties": 1,
   "properties": {
-    "assertions": {"type": "array", "items": {"$ref": "#/$defs/assertion"}},
-    "claims": {"type": "array", "items": {"$ref": "#/$defs/assertion"}},
-    "dataset_ref": {"type": "string", "minLength": 1},
-    "snapshot_ref": {"type": "string", "minLength": 1},
-    "acquisition_evidence_ref": {"type": "string", "minLength": 1},
-    "quality_acceptance_ref": {"type": "string", "minLength": 1},
+    "assertions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/assertion"}},
+    "dataset_ref": {"$ref": "#/$defs/non_blank"},
+    "snapshot_ref": {"$ref": "#/$defs/non_blank"},
+    "acquisition_evidence_ref": {"$ref": "#/$defs/non_blank"},
+    "quality_acceptance_ref": {"$ref": "#/$defs/non_blank"},
     "authority": {"$ref": "#/$defs/authority"},
-    "evidence_ref": {"type": "string", "minLength": 1},
+    "evidence_ref": {"$ref": "#/$defs/non_blank"},
     "observed_at": {"type": "string", "format": "date-time"}
   },
   "additionalProperties": false,
   "$defs": {
+    "non_blank": {"type": "string", "minLength": 1, "pattern": "\\S"},
     "authority": {"enum": ["publisher-declared", "directly-observed", "inferred", "normalized", "translated", "transliterated", "unknown"]},
+    "scope": {
+      "type": "object", "required": ["kind"],
+      "properties": {
+        "kind": {"enum": ["dataset", "release", "resource", "field", "dimension", "series", "observation"]},
+        "field": {"$ref": "#/$defs/non_blank"},
+        "resource": {"$ref": "#/$defs/non_blank"},
+        "reference": {"$ref": "#/$defs/non_blank"}
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "field"}}, "required": ["kind"]}, "then": {"required": ["field"]}},
+        {"if": {"properties": {"kind": {"const": "resource"}}, "required": ["kind"]}, "then": {"required": ["resource"]}},
+        {"if": {"properties": {"kind": {"enum": ["series", "dimension", "observation"]}}, "required": ["kind"]}, "then": {"required": ["reference"]}}
+      ]
+    },
     "assertion": {
       "type": "object",
-      "required": ["property", "authority", "value", "evidence_ref"],
+      "required": ["property", "authority", "value"],
       "properties": {
-        "property": {"type": "string", "minLength": 1},
-        "scope": {
-          "type": "object", "required": ["kind"],
-          "properties": {
-            "kind": {"enum": ["dataset", "release", "resource", "field", "dimension", "series", "observation"]},
-            "field": {"type": "string", "minLength": 1},
-            "resource": {"type": "string", "minLength": 1},
-            "reference": {"type": "string", "minLength": 1}
-          },
-          "additionalProperties": false
-        },
+        "property": {"$ref": "#/$defs/non_blank"},
+        "scope": {"$ref": "#/$defs/scope"},
         "authority": {"$ref": "#/$defs/authority"},
         "value": {},
-        "language": {"type": "string", "minLength": 1},
-        "method": {"type": "string", "minLength": 1},
-        "evidence_ref": {"type": "string", "minLength": 1},
+        "language": {"$ref": "#/$defs/non_blank"},
+        "method": {"$ref": "#/$defs/non_blank"},
+        "evidence_ref": {"$ref": "#/$defs/non_blank"},
         "observed_at": {"type": "string", "format": "date-time"}
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"authority": {"enum": ["translated", "transliterated"]}}, "required": ["authority"]}, "then": {"required": ["language", "method"]}},
+        {"if": {"properties": {"authority": {"not": {"const": "unknown"}}}, "required": ["authority"]}, "then": {"required": ["evidence_ref"]}}
+      ]
     }
   }
 }

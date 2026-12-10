@@ -4,32 +4,31 @@
 # ///
 """Reproducible optional experiments; these libraries are not production requirements."""
 
+import tempfile
 from decimal import Decimal
 from pathlib import Path
-import tempfile
 
+import pint
 import pyarrow as pa
 import pyarrow.parquet as pq
-import pint
 from pyproj import Transformer
 
-checks = 0
 units = pint.UnitRegistry()
 assert (1 * units.kilometer).to(units.meter).magnitude == 1000
-checks += 1
 try:
     (1 * units.meter).to(units.second)
 except pint.DimensionalityError:
-    checks += 1
+    pass
 else:
     raise AssertionError("Incompatible dimensions were converted")
+
+# Absolute temperatures convert by offset; temperature differences do not.
 assert units.Quantity(0, "degC").to("kelvin").magnitude == 273.15
-assert units.Quantity(0, "degC").to("kelvin").magnitude == 273.15
-checks += 2
+assert units.Quantity(10, "delta_degC").to("kelvin").magnitude == 10
+
 # Context-dependent volume-to-mass needs explicit density and conditions.
 water_density = units.Quantity(1000, "kilogram / meter**3")
 assert abs((units.Quantity(1, "liter") * water_density).to("kilogram").magnitude - 1) < 1e-12
-checks += 1
 
 xy = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=True)
 x, y = xy.transform(2, 49)
@@ -37,7 +36,6 @@ assert abs(x - 222638.98) < 1 and abs(y - 6274861.39) < 1
 authority_order = Transformer.from_crs("EPSG:4326", "EPSG:3857", always_xy=False)
 ax, ay = authority_order.transform(49, 2)
 assert abs(ax - x) < 1 and abs(ay - y) < 1
-checks += 2
 
 with tempfile.TemporaryDirectory() as scratch:
     path = Path(scratch) / "decimal.parquet"
@@ -47,6 +45,5 @@ with tempfile.TemporaryDirectory() as scratch:
     observed = pq.read_table(path)
     assert observed.schema.field("amount").type == decimal_type
     assert observed.column("amount")[0].as_py() == value
-    checks += 2
 
-print({"actual_library_behavior_checks": checks, "pyarrow": pa.__version__, "pint": pint.__version__})
+print({"pyarrow": pa.__version__, "pint": pint.__version__})

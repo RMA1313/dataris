@@ -162,7 +162,7 @@
     "authority": "publisher-declared",
     "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic",
     "observed_at": "2026-01-01T00:00:00Z",
-    "claims": [
+    "assertions": [
       {"property": "description", "authority": "publisher-declared", "value": "Synthetic example preserving the publisher title and language.", "language": "en", "evidence_ref": "urn:dataris:evidence:publisher-page:synthetic"},
       {"property": "title", "authority": "translated", "value": "مشاهدات جمعیت ساختگی", "language": "fa", "method": "human translation", "evidence_ref": "urn:dataris:evidence:translation-review:synthetic"}
     ]

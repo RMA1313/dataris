@@ -4,6 +4,10 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 
 ## Required approach
 
+- Names describe domain concepts, responsibilities, and behavior. Never name files, directories, modules, classes, functions, variables, fixtures, or configuration keys after development phases, milestones, task numbers, or implementation sequence. Keep task identifiers only in project-management records and relevant historical references; established lifecycle identifiers remain valid domain values.
+- Apply meaningful naming, SRP, DRY, KISS, YAGNI, separation of concerns, explicit dependencies, and appropriate type annotations. Prefer small, cohesive, testable functions and modules. Avoid unnecessary abstractions, generic utility dumping grounds, duplicate logic, hidden mutable state, import-time side effects, and unexplained magic values. Comments explain intent and non-obvious decisions.
+- Prefer standard tooling over custom lint, format, or test frameworks. Keep documentation concise and authoritative. Never report duplicate, trivial, or unexecuted checks as meaningful verification.
+
 - Investigate existing standards and maintained tools before designing custom contracts. Prefer adoption, adaptation, and minimal extension; reuse official schemas, vocabularies, validators, and native format capabilities where suitable. Keep one authoritative definition per contract and avoid manually maintaining equivalent JSON Schemas, Python models, and validators. Separate structural validation from semantic and operational enforcement. Before adopting dependencies, verify official specifications, versions, licensing, maintenance, compatibility, and practical limitations. Introduce custom contracts only for demonstrated gaps.
 - Reuse maintained libraries and official integrations before writing custom code. Do not build orchestration, storage engines, crawler frameworks, transfer engines, or dashboards.
 - Keep collectors reusable, incremental, idempotent, reproducible, and independent of Airflow and project-specific logic. Separate acquisition from processing and delivery.
