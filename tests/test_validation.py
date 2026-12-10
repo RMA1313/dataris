@@ -68,6 +68,67 @@ def test_duplicate_schema_and_unresolved_reference_are_rejected() -> None:
         registry.validate("urn:broken", "x")
 
 
+def test_invalid_schema_errors_do_not_include_schema_values() -> None:
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "urn:invalid",
+        "type": "not-a-json-type",
+        "description": "synthetic-secret",
+    }
+    with pytest.raises(RegistryError) as error:
+        SchemaRegistry({"invalid.schema.json": schema})
+    assert "synthetic-secret" not in str(error.value)
+
+
+def test_format_assertion_rejects_invalid_uuid_datetime_and_uri() -> None:
+    registry = SchemaRegistry()
+    identity = {
+        "contract_version": "1.0",
+        "id": "01890f3e-7b2c-7abc-8def-0123456789ab",
+        "kind": "dataset",
+    }
+    with pytest.raises(InstanceValidationError):
+        registry.validate(IDENTITY, {**identity, "id": "not-a-uuid"})
+    with pytest.raises(InstanceValidationError):
+        registry.validate(
+            IDENTITY,
+            {
+                **identity,
+                "external_ids": [{"scheme": "relative/path", "value": "synthetic"}],
+            },
+        )
+    source_schema = "https://dataris.invalid/schemas/source.schema.json"
+    source = {
+        "contract_version": "1.0",
+        "id": "01890f3e-7b2c-7abc-8def-0123456789ab",
+        "name": "synthetic",
+        "access_locations": ["https://example.invalid/data"],
+    }
+    # Exercise the actual format assertions used by packaged contracts.
+    with pytest.raises(InstanceValidationError):
+        registry.validate(source_schema, {**source, "access_locations": ["http://[bad"]})
+
+    acquisition_schema = "https://dataris.invalid/schemas/acquisition.schema.json"
+    acquisition = {
+        "contract_version": "1.0",
+        "acquisition_id": identity["id"],
+        "source_ref": identity["id"],
+        "collector": {"id": identity["id"], "version": "1"},
+        "configuration_ref": "synthetic",
+        "access_boundary_ref": "synthetic",
+        "strategy": "full",
+        "requested_scope": {"synthetic": True},
+        "started_at": "2024-01-01T00:00:00Z",
+        "outcome": "failed",
+        "completed_at": "not-a-date-time",
+        "failure_category": "other",
+        "failure_reason": "synthetic",
+        "evidence_refs": [],
+    }
+    with pytest.raises(InstanceValidationError):
+        registry.validate(acquisition_schema, acquisition)
+
+
 def test_yaml_contract_validation_preserves_json_scalars(tmp_path: Path) -> None:
     path = tmp_path / "config.yaml"
     path.write_text('code: "0012"\nyes_value: "yes"\ncount: 12\nempty: null\n', encoding="utf-8")

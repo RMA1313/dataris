@@ -25,7 +25,7 @@ uv run dataris --help
 uv run dataris --version
 ```
 
-The `dataris` command currently provides standard help and project-version reporting. Install the package into an environment with `uv pip install .` to use its console command independently of the repository.
+The `dataris` command provides standard help, project-version reporting, and `validate`. `--log-level` selects a standard Python logging level, and `--log-json` writes structured diagnostics to stderr. Validation results remain on stdout; expected input/contract failures return exit code 1 and command-line usage errors return 2. Install the package into an environment with `uv pip install .` to use its console command independently of the repository.
 
 ## Configuration and secrets
 
@@ -43,6 +43,8 @@ uv run --locked --group test ruff check .
 uv run --locked --group test ruff format --check .
 uv run --locked --group test pyright
 ```
+
+Reusable callables may use `ExecutionContext` and `operation_boundary` from `dataris.execution` to log operation start, successful completion, or sanitized failure with elapsed monotonic time. The context is explicit correlation metadata, not a persisted execution or provenance record. Callers must place only safe scalar values in its optional metadata; resolved secrets, authorization data, signed URLs, and input payloads must not be logged. The boundary preserves exception propagation. CLI expected failures map to process exit 1; domain outcomes and lifecycle acceptance remain separate.
 
 For cached offline contract verification, run `uv run --offline --locked --group test pytest -q` after installation. `uv --offline` prevents uv from accessing the network; it does not create operating-system network isolation. Tests use local schemas and synthetic data and do not retrieve schemas or call external services. Measure executable first-party helper coverage with `uv run --locked --group test coverage run -m pytest -q` followed by `uv run --locked --group test coverage report`; schemas, tests, and experiments are excluded. The current statement-and-branch result is 97%, with no coverage threshold. Run `uv run --script schemas/experiments/measurement_interoperability.py` for the optional PyArrow and Pint interoperability experiment. Run `uv audit --locked --only-group test` periodically to check the locked test dependencies for published vulnerabilities; `uv audit` is experimental in the installed uv version.
 

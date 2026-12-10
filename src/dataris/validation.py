@@ -93,9 +93,11 @@ class SchemaRegistry:
                 resource = Resource.from_contents(dict(schema))
                 registry = registry.with_resource(identifier, resource)
                 sources[identifier] = source
+            except RegistryError:
+                raise
             except Exception as error:
                 raise RegistryError(
-                    f"Invalid schema or registry configuration in {source}"
+                    f"Invalid schema or registry configuration in {source}: {type(error).__name__}"
                 ) from error
         if not sources:
             raise RegistryError("Schema registry contains no authoritative contracts")
