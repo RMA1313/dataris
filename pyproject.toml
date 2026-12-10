@@ -21,7 +21,6 @@ test = [
     "rdflib==7.1.4",
     "ruff==0.16.1",
     "sssom==0.4.14",
-    "mypy==1.19.1",
     "pyright==1.1.408",
     "pytest-cov==7.0.0",
 ]
@@ -51,13 +50,7 @@ select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "ISC", "N", "PGH", "PIE", "PT",
 "schemas/test_*.py" = ["S101", "PT006", "PT018", "DTZ001"]
 "schemas/experiments/*.py" = ["S101", "PT018"]
 
-[tool.mypy]
-python_version = "3.14"
-files = ["schemas/processing_identity.py", "schemas/conftest.py"]
-follow_imports = "silent"
-ignore_missing_imports = true
-
 [tool.pyright]
-pythonVersion = "3.14"
+pythonVersion = "3.11"
 include = ["schemas/processing_identity.py", "schemas/conftest.py"]
 typeCheckingMode = "standard"

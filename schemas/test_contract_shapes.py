@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from conftest import build_schema_registry
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
@@ -19,6 +20,18 @@ from referencing import Registry, Resource
 )
 def test_schema_is_valid_draft_2020_12(schemas, schema_name):
     Draft202012Validator.check_schema(schemas[schema_name])
+
+
+def test_schema_registry_rejects_duplicate_identifiers():
+    schema = {"$schema": "https://json-schema.org/draft/2020-12/schema", "$id": "urn:test"}
+    with pytest.raises(ValueError, match="Duplicate schema identifier"):
+        build_schema_registry({"first": schema, "second": schema.copy()})
+
+
+def test_schema_registry_rejects_unsupported_dialect():
+    schema = {"$schema": "https://json-schema.org/draft/2019-09/schema", "$id": "urn:test"}
+    with pytest.raises(ValueError, match="Unsupported schema dialect"):
+        build_schema_registry({"legacy": schema})
 
 
 @pytest.mark.parametrize(

@@ -116,6 +116,18 @@ def test_ambiguous_or_unsupported_values_are_rejected(value):
         processing_fingerprint({"value": value})
 
 
+@pytest.mark.parametrize("value", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_non_finite_decimal_values_are_rejected(value):
+    with pytest.raises(ValueError, match="finite"):
+        processing_fingerprint({"value": value})
+
+
+@pytest.mark.parametrize("value", [object(), frozenset({"value"}), bytearray(b"bytes")])
+def test_unsupported_values_are_rejected(value):
+    with pytest.raises(TypeError, match="Unsupported fingerprint value"):
+        processing_fingerprint({"value": value})
+
+
 def test_naive_datetimes_are_rejected():
     with pytest.raises(ValueError, match="timezone"):
         processing_fingerprint({"timestamp": datetime(2025, 1, 1)})

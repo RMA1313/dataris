@@ -1,6 +1,7 @@
 """Shared validators and synthetic contract fixtures."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,11 @@ def schemas() -> dict[str, dict[str, Any]]:
 
 @pytest.fixture(scope="session")
 def schema_registry(schemas: dict[str, dict[str, Any]]) -> Registry:
+    return build_schema_registry(schemas)
+
+
+def build_schema_registry(schemas: dict[str, dict[str, Any]]) -> Registry:
+    """Build a local registry while rejecting repeated IDs and other dialects."""
     registry = Registry()
     identifiers: set[str] = set()
     for name, schema in schemas.items():
@@ -40,7 +46,9 @@ def schema_registry(schemas: dict[str, dict[str, Any]]) -> Registry:
 
 
 @pytest.fixture(scope="session")
-def validator_factory(schemas: dict[str, dict[str, Any]], schema_registry: Registry):
+def validator_factory(
+    schemas: dict[str, dict[str, Any]], schema_registry: Registry
+) -> Callable[[str], Draft202012Validator]:
     def create_validator(schema_name: str) -> Draft202012Validator:
         return Draft202012Validator(
             schemas[schema_name], registry=schema_registry, format_checker=FORMAT_CHECKER
