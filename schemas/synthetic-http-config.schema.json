@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/synthetic-http-config.schema.json",
+  "title": "Synthetic HTTP collector configuration fixture",
+  "type": "object",
+  "properties": {
+    "expected_media_types": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "minItems": 1, "uniqueItems": true}
+  },
+  "required": ["expected_media_types"],
+  "additionalProperties": false
+}

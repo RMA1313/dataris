@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/collector.schema.json",
+  "title": "Dataris collector descriptor",
+  "description": "Reusable, independently callable acquisition implementation descriptor.",
+  "allOf": [{"$ref": "identity.schema.json#/$defs/identity_envelope"}],
+  "type": "object",
+  "properties": {
+    "kind": {"const": "collector"},
+    "name": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "version": {"type": "string", "minLength": 1, "pattern": "\\S", "description": "Immutable identifiable version, such as a pinned package or source revision."},
+    "acquisition_methods": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+    "capabilities": {"type": "array", "items": {"enum": ["full", "snapshot", "incremental", "dataset_discovery"]}, "uniqueItems": true},
+    "entry_point": {"type": "string", "pattern": "^[A-Za-z_]\\w*(\\.[A-Za-z_]\\w*)*(:[A-Za-z_]\\w*(\\.[A-Za-z_]\\w*)*)?$", "description": "Python module or module:callable, without an Airflow dependency."},
+    "config_schema": {"type": "string", "minLength": 1, "description": "Local or package-provided schema reference for collector_config."},
+    "required_credentials": {"type": "array", "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
+    "input_boundary": {"type": "string", "minLength": 1},
+    "output_boundary": {"type": "string", "minLength": 1},
+    "preservation": {"type": "object", "properties": {"source_artifacts": {"const": true}, "acquisition_evidence": {"const": true}}, "required": ["source_artifacts", "acquisition_evidence"], "additionalProperties": false}
+  },
+  "required": ["contract_version", "id", "kind", "name", "version", "acquisition_methods", "entry_point", "config_schema", "input_boundary", "output_boundary", "preservation"],
+  "unevaluatedProperties": false
+}

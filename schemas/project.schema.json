@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/project.schema.json",
+  "title": "Dataris consuming project configuration",
+  "description": "Project-scoped processing and delivery intent referencing shared source and dataset identities.",
+  "allOf": [{"$ref": "identity.schema.json#/$defs/identity_envelope"}],
+  "type": "object",
+  "properties": {
+    "kind": {"const": "project"},
+    "name": {"type": "string", "minLength": 1, "pattern": "\\S"},
+    "sources": {"type": "array", "items": {"$ref": "#/$defs/entity_reference"}, "uniqueItems": true},
+    "datasets": {"type": "array", "items": {"$ref": "#/$defs/entity_reference"}, "uniqueItems": true},
+    "processing_target": {"enum": ["Bronze", "Silver", "Gold"]},
+    "processing_profile_refs": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "requirement_refs": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "access_policy_refs": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "usage_policy_refs": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "delivery_destinations": {"type": "array", "items": {"$ref": "#/$defs/destination_reference"}, "uniqueItems": true},
+    "enabled": {"type": "boolean"}
+  },
+  "required": ["contract_version", "id", "kind", "name", "processing_target", "enabled"],
+  "$defs": {
+    "entity_reference": {
+      "type": "object",
+      "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "external_ids": {"$ref": "identity.schema.json#/$defs/external_identifiers"}, "name": {"type": "string", "minLength": 1, "pattern": "\\S"}},
+      "anyOf": [{"required": ["id"]}, {"required": ["external_ids"], "properties": {"external_ids": {"minItems": 1}}}],
+      "additionalProperties": false
+    },
+    "destination_reference": {
+      "type": "object",
+      "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "name": {"type": "string", "minLength": 1, "pattern": "\\S"}, "type": {"enum": ["local_archive", "s3"]}, "uri": {"type": "string", "minLength": 1, "pattern": "\\S", "format": "uri-reference"}, "authorization_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}},
+      "required": ["type"],
+      "anyOf": [{"required": ["id"]}, {"required": ["name"]}],
+      "allOf": [{"if": {"properties": {"type": {"const": "s3"}, "uri": {"type": "string"}}, "required": ["type", "uri"]}, "then": {"properties": {"uri": {"pattern": "^s3://"}}}}, {"if": {"properties": {"type": {"const": "local_archive"}, "uri": {"type": "string"}}, "required": ["type", "uri"]}, "then": {"properties": {"uri": {"pattern": "^(file:|/|\\\\\\\\|\\.\\.?[/\\\\])"}}}}],
+      "additionalProperties": false,
+      "description": "Reference project-owned local archive or client-owned S3 destination; authorization is checked at runtime."
+    }
+  },
+  "unevaluatedProperties": false
+}

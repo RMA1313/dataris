@@ -1,0 +1,79 @@
+"""Validate the repository's synthetic Draft 2020-12 contract fixtures."""
+
+import json
+from pathlib import Path
+
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+
+ROOT = Path(__file__).resolve().parent
+FORMAT_CHECKER = FormatChecker()
+
+
+def load_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+schemas = {path.name: load_json(path) for path in ROOT.glob("*.schema.json")}
+resources = []
+for schema in schemas.values():
+    Draft202012Validator.check_schema(schema)
+    if schema.get("$id"):
+        resources.append((schema["$id"], Resource.from_contents(schema)))
+registry = Registry().with_resources(resources)
+
+
+def validator(schema_name):
+    return Draft202012Validator(
+        schemas[schema_name], registry=registry, format_checker=FORMAT_CHECKER
+    )
+
+
+identity = load_json(ROOT / "identity.examples.json")
+contracts = load_json(ROOT / "contracts.examples.json")
+counts = {
+    "schema_checks": len(schemas),
+    "identity_valid": 0,
+    "identity_invalid": 0,
+    "contract_valid": 0,
+    "contract_invalid": 0,
+    "collector_config_valid": 0,
+    "collector_config_invalid": 0,
+}
+
+identity_validator = Draft202012Validator(
+    schemas["identity.schema.json"], registry=registry, format_checker=FORMAT_CHECKER
+)
+for item in identity["valid"]:
+    identity_validator.validate(item)
+    counts["identity_valid"] += 1
+for case in identity["invalid"]:
+    if identity_validator.is_valid(case["instance"]):
+        raise AssertionError(f"Identity negative fixture unexpectedly valid: {case['name']}")
+    counts["identity_invalid"] += 1
+
+collection_keys = {
+    "collector.schema.json": "collectors",
+    "source.schema.json": "sources",
+    "project.schema.json": "projects",
+}
+for schema_name, key in collection_keys.items():
+    v = validator(schema_name)
+    for item in contracts["valid"][key]:
+        v.validate(item)
+        counts["contract_valid"] += 1
+for case in contracts["invalid"] + contracts["required_rejections"]:
+    if validator(case["schema"] + ".schema.json").is_valid(case["instance"]):
+        raise AssertionError(f"Contract negative fixture unexpectedly valid: {case['name']}")
+    counts["contract_invalid"] += 1
+
+config_validator = validator("synthetic-http-config.schema.json")
+config = contracts["collector_config"]
+config_validator.validate(config["valid"])
+counts["collector_config_valid"] += 1
+for invalid_config in (config["invalid"], config["source_invalid"]):
+    if config_validator.is_valid(invalid_config):
+        raise AssertionError("Invalid collector-specific configuration unexpectedly valid")
+    counts["collector_config_invalid"] += 1
+
+print(json.dumps(counts, sort_keys=True))

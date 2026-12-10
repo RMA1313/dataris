@@ -66,6 +66,12 @@ Identity distinctions: dataset = logical collection; publisher release = publish
 
 The machine-readable identity envelope is [schemas/identity.schema.json](schemas/identity.schema.json). It is intentionally not a schema for the entities above.
 
+## Source, collector, and project configuration
+
+Version-controlled source, collector, and project configuration is defined by the Draft 2020-12 schemas in `schemas/`. Each entity carries `contract_version: "1.0"` and reuses the canonical identity definitions. Configuration records describe intent; cursors, acquisition history, runtime health, and execution state belong in operational state. Structural validation does not establish cross-record reference existence, schedule validity, runtime capability, or authorization.
+
+Sources may be registered with incomplete publication metadata and may refer to datasets/distributions later discovered at acquisition time. Collector versions identify immutable implementations; project references select shared sources/datasets without changing their identity or acquisition policy. Source-specific acquisition configuration and state remain separate when credentials, scope, or settings differ. Secrets are represented only by references, with environment-specific resolution outside committed configuration. These schemas reject unknown core properties; collector extension values remain constrained by the collector's declared schema, and unsupported contract versions require an explicit schema update.
+
 ## Lifecycle
 
 Stages are maturity and evidence boundaries. They may share an execution workflow when that keeps operations simpler.
