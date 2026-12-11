@@ -11,6 +11,7 @@ dependencies = [
     "sqlalchemy==2.0.48",
     "alembic==1.16.5",
     "httpx==0.29.0",
+    "scrapy==2.14.1",
 ]
 
 [project.scripts]

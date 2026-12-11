@@ -183,24 +183,49 @@ class AssetRegistry:
         response_metadata: Mapping[str, Any] | None = None,
     ) -> AcquisitionRecord:
         with connection_factory() as connection, connection.begin():
-            row = (
-                connection.execute(
-                    update(acquisitions)
-                    .where(acquisitions.c.id == identity)
-                    .values(
-                        status=status,
-                        completed_at=completed_at,
-                        asset_id=asset_id,
-                        byte_size=byte_size,
-                        sha256=sha256,
-                        failure_category=failure_category,
-                        response_metadata=dict(response_metadata or {}),
-                    )
-                    .returning(acquisitions)
-                )
-                .mappings()
-                .one()
+            return self.finish_acquisition_in_transaction(
+                connection,
+                identity,
+                status=status,
+                completed_at=completed_at,
+                asset_id=asset_id,
+                byte_size=byte_size,
+                sha256=sha256,
+                failure_category=failure_category,
+                response_metadata=response_metadata,
             )
+
+    def finish_acquisition_in_transaction(
+        self,
+        connection: Connection,
+        identity: UUID,
+        *,
+        status: str,
+        completed_at: Any,
+        asset_id: UUID | None = None,
+        byte_size: int | None = None,
+        sha256: str | None = None,
+        failure_category: str | None = None,
+        response_metadata: Mapping[str, Any] | None = None,
+    ) -> AcquisitionRecord:
+        row = (
+            connection.execute(
+                update(acquisitions)
+                .where(acquisitions.c.id == identity)
+                .values(
+                    status=status,
+                    completed_at=completed_at,
+                    asset_id=asset_id,
+                    byte_size=byte_size,
+                    sha256=sha256,
+                    failure_category=failure_category,
+                    response_metadata=dict(response_metadata or {}),
+                )
+                .returning(acquisitions)
+            )
+            .mappings()
+            .one()
+        )
         return _acquisition_record(row)
 
     def get_acquisition(self, connection: Connection, identity: UUID) -> AcquisitionRecord | None:
@@ -234,21 +259,36 @@ class AssetRegistry:
     ) -> None:
         from sqlalchemy.dialects.postgresql import insert
 
-        statement = (
-            insert(api_checkpoints)
-            .values(source_id=source_id, dataset_id=dataset_id, scope_key=scope_key, cursor=cursor)
-            .on_conflict_do_update(
-                index_elements=[
-                    api_checkpoints.c.source_id,
-                    api_checkpoints.c.dataset_id,
-                    api_checkpoints.c.scope_key,
-                ],
-                set_={"cursor": cursor, "updated_at": func.now()},
-                where=api_checkpoints.c.cursor == expected_cursor,
+        if expected_cursor is None:
+            statement = (
+                insert(api_checkpoints)
+                .values(
+                    source_id=source_id,
+                    dataset_id=dataset_id,
+                    scope_key=scope_key,
+                    cursor=cursor,
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[
+                        api_checkpoints.c.source_id,
+                        api_checkpoints.c.dataset_id,
+                        api_checkpoints.c.scope_key,
+                    ]
+                )
             )
-        )
-        result = connection.execute(statement)
-        if result.rowcount != 1:
+        else:
+            statement = (
+                update(api_checkpoints)
+                .where(
+                    api_checkpoints.c.source_id == source_id,
+                    api_checkpoints.c.dataset_id == dataset_id,
+                    api_checkpoints.c.scope_key == scope_key,
+                    api_checkpoints.c.cursor == expected_cursor,
+                )
+                .values(cursor=cursor, updated_at=func.now())
+            )
+        result = connection.execute(statement.returning(api_checkpoints.c.scope_key))
+        if result.scalar_one_or_none() is None:
             raise RegistryError("API checkpoint changed during acquisition; retry safely")
 
     def get_storage_root(self, connection: Connection, identity: UUID) -> StorageRootRecord | None:

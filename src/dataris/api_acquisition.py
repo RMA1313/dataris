@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -25,7 +24,9 @@ from dataris.registry import RegistryError, sources
 
 
 def _sanitized_params(params: dict[str, Any], secret_references: dict[str, str]) -> dict[str, Any]:
-    secret_values = {reference[6:] for reference in secret_references.values() if reference.startswith("env://")}
+    secret_values = {
+        reference[6:] for reference in secret_references.values() if reference.startswith("env://")
+    }
     return {
         key: "[REDACTED]"
         if key.lower() in {name.lower() for name in secret_references}
@@ -57,6 +58,8 @@ def acquire_api(
         or parsed.username
         or parsed.password
     ):
+        raise ValueError("API endpoint must be credential-free HTTP or HTTPS")
+    if not isinstance(endpoint, str):
         raise ValueError("API endpoint must be credential-free HTTP or HTTPS")
     params = query.get("params", {})
     if not isinstance(params, dict) or any(not isinstance(k, str) for k in params):
@@ -102,9 +105,11 @@ def acquire_api(
     if not isinstance(secret_references, dict):
         raise ValueError("Secret headers must be an object of environment references")
     for header, reference in secret_references.items():
-        if not isinstance(header, str) or not header or header.lower() in {
-            "host", "content-length", "transfer-encoding", "connection"
-        }:
+        if (
+            not isinstance(header, str)
+            or not header
+            or header.lower() in {"host", "content-length", "transfer-encoding", "connection"}
+        ):
             raise ValueError("Secret header name is invalid")
         if not isinstance(reference, str) or not reference.startswith("env://"):
             raise ValueError("Secret header values must reference env:// variables")
@@ -132,8 +137,9 @@ def acquire_api(
     pages: list[dict[str, Any]] = []
     next_cursor = checkpoint
     page_offset = 0
-    current_url = endpoint
+    current_url: str | httpx.URL = endpoint
     current_params = dict(params)
+    has_next_link = False
     seen_requests: set[str] = set()
     try:
         with client_factory(
@@ -176,8 +182,12 @@ def acquire_api(
                                 delay = min(float(retry), 2.0)
                             except ValueError:
                                 try:
-                                    retry_at = datetime.strptime(retry, "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=UTC)
-                                    delay = min(max((retry_at - datetime.now(UTC)).total_seconds(), 0), 2.0)
+                                    retry_at = datetime.strptime(
+                                        retry, "%a, %d %b %Y %H:%M:%S GMT"
+                                    ).replace(tzinfo=UTC)
+                                    delay = min(
+                                        max((retry_at - datetime.now(UTC)).total_seconds(), 0), 2.0
+                                    )
                                 except ValueError:
                                     delay = min(0.25 * (2**attempt), 2.0)
                             time.sleep(max(delay, 0))
@@ -255,7 +265,7 @@ def acquire_api(
                         observed = document
                         for key in cursor_rule.get("path", []):
                             observed = observed[key]
-                        if observed is not None:
+                        if observed is not None and str(observed) != str(next_cursor):
                             next_cursor = str(observed)
                     except (ValueError, KeyError, TypeError):
                         raise ValueError(
@@ -267,6 +277,7 @@ def acquire_api(
                         break
                 elif pagination["type"] == "next_link":
                     link = response.links.get("next", {}).get("url")
+                    has_next_link = bool(link)
                     if not link:
                         break
                     current_url, current_params = httpx.URL(current_url).join(link), {}
@@ -277,10 +288,10 @@ def acquire_api(
                     raise ValueError("API pagination exceeded configured maximum pages")
         if not pages:
             raise ValueError("API returned no response pages")
-        if pagination["type"] == "next_link" and len(pages) == max_pages and response.links.get("next", {}).get("url"):
+        if pagination["type"] == "next_link" and has_next_link:
             raise ValueError("API pagination exceeded configured maximum pages")
-        if strategy == "incremental" and next_cursor != checkpoint:
-            with connection_factory() as connection, connection.begin():
+        with connection_factory() as connection, connection.begin():
+            if strategy == "incremental" and next_cursor != checkpoint:
                 registry.set_api_checkpoint(
                     connection,
                     source_id=source_id,
@@ -289,23 +300,23 @@ def acquire_api(
                     cursor=next_cursor,
                     expected_cursor=checkpoint,
                 )
-        summary = {
-            "strategy": strategy,
-            "scope_key": scope_key,
-            "pages": _json_safe(pages),
-            "cursor_before": checkpoint,
-            "cursor_after": next_cursor if strategy == "incremental" else None,
-        }
-        registry.finish_acquisition(
-            connection_factory,
-            acquisition_id,
-            status="succeeded",
-            completed_at=datetime.now(UTC),
-            asset_id=pages[0]["asset_id"],
-            byte_size=sum(p["byte_size"] for p in pages),
-            sha256=hashlib.sha256("".join(p["sha256"] for p in pages).encode()).hexdigest(),
-            response_metadata=summary,
-        )
+            summary = {
+                "strategy": strategy,
+                "scope_key": scope_key,
+                "pages": _json_safe(pages),
+                "cursor_before": checkpoint,
+                "cursor_after": next_cursor if strategy == "incremental" else None,
+            }
+            registry.finish_acquisition_in_transaction(
+                connection,
+                acquisition_id,
+                status="succeeded",
+                completed_at=datetime.now(UTC),
+                asset_id=pages[0]["asset_id"],
+                byte_size=sum(p["byte_size"] for p in pages),
+                sha256=hashlib.sha256("".join(p["sha256"] for p in pages).encode()).hexdigest(),
+                response_metadata=summary,
+            )
         return {
             "acquisition_id": acquisition_id,
             "source_id": source_id,

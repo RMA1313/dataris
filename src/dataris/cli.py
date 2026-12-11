@@ -34,6 +34,7 @@ from dataris.reconciliation import (
 )
 from dataris.registry import EntityKind, Registry, RegistryError
 from dataris.validation import ContractError, SchemaRegistry
+from dataris.web_acquisition import WebCrawlLimits, close_web_crawl, discover_web_resources
 
 
 def _package_version() -> str:
@@ -148,6 +149,19 @@ def create_parser() -> argparse.ArgumentParser:
     api.add_argument("--query", required=True, type=Path)
     api.add_argument("--max-pages", type=int, default=100)
     add_json_option(api)
+    web = commands.add_parser("web", help="discover public web resources")
+    web_commands = web.add_subparsers(dest="web_command", required=True)
+    discover = web_commands.add_parser("discover", help="crawl an explicit allowed web scope")
+    discover.add_argument("--seed", action="append", required=True)
+    discover.add_argument("--allowed-domain", action="append", required=True)
+    discover.add_argument("--max-depth", type=int, default=2)
+    discover.add_argument("--max-requests", type=int, default=20)
+    discover.add_argument("--concurrency", type=int, default=2)
+    discover.add_argument("--delay", type=float, default=1.0)
+    discover.add_argument("--timeout", type=float, default=20.0)
+    discover.add_argument("--retries", type=int, default=2)
+    discover.add_argument("--max-response-bytes", type=int, default=20_000_000)
+    discover.add_argument("--obey-robots", action=argparse.BooleanOptionalAction, default=True)
     return parser
 
 
@@ -174,6 +188,8 @@ def _json_default(value):
 
 def main() -> int:
     arguments = create_parser().parse_args()
+    if arguments.command == "web":
+        return _web_command(arguments)
     configure_logging(level=arguments.log_level, json_output=arguments.log_json)
     if arguments.command == "validate":
         try:
@@ -413,6 +429,37 @@ def _storage_command(arguments) -> int:
     finally:
         if engine is not None:
             dispose_engine(engine)
+
+
+def _web_command(arguments) -> int:
+    try:
+        limits = WebCrawlLimits(
+            allowed_domains=tuple(arguments.allowed_domain),
+            max_depth=arguments.max_depth,
+            max_requests=arguments.max_requests,
+            concurrency=arguments.concurrency,
+            download_delay=arguments.delay,
+            timeout_seconds=arguments.timeout,
+            retries=arguments.retries,
+            obey_robots_txt=arguments.obey_robots,
+            max_response_bytes=arguments.max_response_bytes,
+        )
+        payload = discover_web_resources(arguments.seed, limits=limits)
+        output = {
+            "outcome": payload["outcome"],
+            "request_count": payload["request_count"],
+            "resources": [
+                {key: value for key, value in item.items() if key != "response_body"}
+                for item in payload["resources"]
+            ],
+        }
+        print(json.dumps(output, default=_json_default, indent=2))
+        close_web_crawl(payload)
+        return 0 if payload["outcome"] == "succeeded" else 1
+    except (RuntimeError, TimeoutError, ValueError):
+        logging.getLogger("dataris.cli").error("Web discovery failed; diagnostics sanitized")
+        print("Web discovery failed; review crawl scope and source availability.", file=sys.stderr)
+        return 1
 
 
 def _load_document(path: Path):
