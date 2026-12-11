@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
@@ -199,6 +199,163 @@ class AssetRegistry:
             raise RegistryError(f"Unknown asset identity {identity}")
         return _asset_record(row)
 
+    def transition_asset(
+        self,
+        connection_factory: Any,
+        identity: UUID,
+        *,
+        expected_state: str,
+        state: str,
+        byte_size: int | None = None,
+        integrity: Mapping[str, Any] | None = None,
+    ) -> AssetRecord:
+        """Apply a guarded lifecycle transition in a short transaction."""
+        allowed = {"staging": {"incomplete", "finalized"}, "incomplete": {"staging"}}
+        if state not in allowed.get(expected_state, set()):
+            raise RegistryValidationError(
+                f"Invalid asset lifecycle transition: {expected_state} -> {state}"
+            )
+        values: dict[str, Any] = {"state": state, "updated_at": func.now()}
+        if byte_size is not None:
+            values["byte_size"] = byte_size
+        if integrity is not None:
+            values["integrity"] = dict(integrity)
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    update(assets)
+                    .where(assets.c.id == identity, assets.c.state == expected_state)
+                    .values(**values)
+                    .returning(assets)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                current = connection.execute(
+                    select(assets.c.state).where(assets.c.id == identity)
+                ).scalar_one_or_none()
+                if current is None:
+                    raise RegistryError(f"Unknown asset identity {identity}")
+                raise RegistryValidationError(
+                    f"Asset {identity} is {current}; expected {expected_state}"
+                )
+        return _asset_record(row)
+
+    def mark_location_integrity(
+        self,
+        connection_factory: Any,
+        *,
+        location_id: UUID,
+        asset_id: UUID,
+        storage_id: UUID,
+        relative_path: str,
+        verification: Mapping[str, Any],
+        integrity_status: str,
+    ) -> AssetLocationRecord:
+        """Persist failed integrity evidence without changing asset lifecycle state."""
+        document = {
+            "contract_version": "1.0",
+            "location_id": str(location_id),
+            "asset_ref": str(asset_id),
+            "storage_ref": str(storage_id),
+            "relative_path": relative_path,
+            "availability": "available",
+            "integrity_status": integrity_status,
+            "verification": dict(verification),
+        }
+        self._validate(_LOCATION_CONTRACT, document)
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    select(
+                        asset_locations.c.asset_id.label("location_asset_id"),
+                        asset_locations.c.storage_id.label("location_storage_id"),
+                        asset_locations.c.relative_path.label("location_relative_path"),
+                    )
+                    .where(asset_locations.c.id == location_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or any(
+                row[key] != value
+                for key, value in (
+                    ("location_asset_id", asset_id),
+                    ("location_storage_id", storage_id),
+                    ("location_relative_path", relative_path),
+                )
+            ):
+                raise RegistryError("Asset location changed during integrity assessment")
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.id == location_id)
+                .values(
+                    integrity_status=integrity_status,
+                    verification=dict(verification),
+                    updated_at=func.now(),
+                )
+            )
+            updated = (
+                connection.execute(
+                    select(asset_locations).where(asset_locations.c.id == location_id)
+                )
+                .mappings()
+                .one()
+            )
+        return _location_record(updated)
+
+    def record_location_publication(
+        self,
+        connection_factory: Any,
+        *,
+        location_id: UUID,
+        asset_id: UUID,
+        storage_id: UUID,
+        relative_path: str,
+        verification: Mapping[str, Any],
+        integrity_status: str,
+    ) -> AssetLocationRecord:
+        """Record publication evidence only for the unchanged reserved location."""
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    select(asset_locations)
+                    .where(asset_locations.c.id == location_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or any(
+                row[key] != value
+                for key, value in (
+                    ("asset_id", asset_id),
+                    ("storage_id", storage_id),
+                    ("relative_path", relative_path),
+                )
+            ):
+                raise RegistryError("Asset location changed during finalization")
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.id == location_id)
+                .values(
+                    availability="available",
+                    integrity_status=integrity_status,
+                    verification=dict(verification),
+                    updated_at=func.now(),
+                )
+            )
+            updated = (
+                connection.execute(
+                    select(asset_locations).where(asset_locations.c.id == location_id)
+                )
+                .mappings()
+                .one()
+            )
+        return _location_record(updated)
+
     def register_location(
         self, connection: Connection, document: Mapping[str, Any]
     ) -> AssetLocationRecord:
@@ -273,6 +430,65 @@ class AssetRegistry:
         ).mappings()
         return [_location_record(row) for row in rows]
 
+    def find_reusable_assets(
+        self,
+        connection: Connection,
+        *,
+        dataset_id: UUID | None = None,
+        observed_sha256: str | None = None,
+        canonical_identity: UUID | None = None,
+        limit: int = 100,
+    ) -> list[AssetRecord]:
+        """Find logical matches without conflating identity and content equivalence."""
+        _validate_page(limit, 0)
+        if observed_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", observed_sha256):
+            raise ValueError("Observed SHA-256 must be 64 lowercase hexadecimal characters")
+        if canonical_identity is None and observed_sha256 is None:
+            raise ValueError("Supply canonical identity or observed SHA-256")
+        criteria = []
+        if canonical_identity is not None:
+            criteria.append(assets.c.id == canonical_identity)
+        if observed_sha256 is not None:
+            criteria.append(assets.c.integrity["observed_sha256"].astext == observed_sha256)
+        query = select(assets).where(assets.c.state == "finalized")
+        query = query.where(or_(*criteria)) if len(criteria) == 2 else query.where(criteria[0])
+        if dataset_id is not None:
+            query = query.where(assets.c.dataset_id == dataset_id)
+        rows = connection.execute(query.order_by(assets.c.id).limit(limit)).mappings()
+        return [_asset_record(row) for row in rows]
+
+    def list_storage_roots(self, connection: Connection) -> list[StorageRootRecord]:
+        rows = connection.execute(select(storage_roots).order_by(storage_roots.c.id)).mappings()
+        return [_storage_record(row) for row in rows]
+
+    def list_locations_for_dataset(
+        self, connection: Connection, dataset_id: UUID, *, limit: int = 200
+    ) -> list[tuple[AssetRecord, AssetLocationRecord]]:
+        _validate_page(limit, 0)
+        rows = connection.execute(
+            select(assets, asset_locations)
+            .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
+            .where(assets.c.dataset_id == dataset_id)
+            .order_by(assets.c.id, asset_locations.c.storage_id, asset_locations.c.relative_path)
+            .limit(limit)
+        ).mappings()
+        return [(_asset_record(row), _location_record(row)) for row in rows]
+
+    def list_locations_with_storage(
+        self, connection: Connection
+    ) -> list[tuple[AssetRecord, AssetLocationRecord, StorageRootRecord]]:
+        locations = connection.execute(
+            select(asset_locations).order_by(asset_locations.c.id)
+        ).mappings()
+        result = []
+        for location_row in locations:
+            asset = self.get_asset(connection, location_row["asset_id"])
+            root = self.get_storage_root(connection, location_row["storage_id"])
+            if asset is None or root is None:
+                raise RegistryError("Asset location references missing registry records")
+            result.append((asset, _location_record(location_row), root))
+        return result
+
     def load_inspection_context(
         self, connection_factory: Any, location_id: UUID
     ) -> tuple[AssetLocationRecord, StorageRootRecord, AssetRecord]:
@@ -319,7 +535,11 @@ class AssetRegistry:
         with connection_factory() as connection, connection.begin():
             row = (
                 connection.execute(
-                    select(asset_locations)
+                    select(
+                        asset_locations.c.asset_id,
+                        asset_locations.c.storage_id,
+                        asset_locations.c.relative_path,
+                    )
                     .where(asset_locations.c.id == location_id)
                     .with_for_update()
                 )
@@ -342,6 +562,76 @@ class AssetRegistry:
                     availability="available",
                     integrity_status=integrity_status,
                     verification=dict(verification),
+                    updated_at=func.now(),
+                )
+            )
+            updated = (
+                connection.execute(
+                    select(asset_locations).where(asset_locations.c.id == location_id)
+                )
+                .mappings()
+                .one()
+            )
+        return _location_record(updated)
+
+    def record_location_assessment(
+        self,
+        connection_factory: Any,
+        *,
+        location_id: UUID,
+        asset_id: UUID,
+        storage_id: UUID,
+        relative_path: str,
+        availability: str,
+        integrity_status: str,
+        verification: Mapping[str, Any] | None,
+    ) -> AssetLocationRecord:
+        """Apply an explicit reconciliation result after rechecking location identity."""
+        if availability not in {"available", "missing", "inaccessible"}:
+            raise RegistryValidationError("Unsupported location availability assessment")
+        if integrity_status not in {"unverified", "verified", "corrupted"}:
+            raise RegistryValidationError("Unsupported location integrity assessment")
+        document: dict[str, Any] = {
+            "contract_version": "1.0",
+            "location_id": str(location_id),
+            "asset_ref": str(asset_id),
+            "storage_ref": str(storage_id),
+            "relative_path": relative_path,
+            "availability": availability,
+            "integrity_status": integrity_status,
+        }
+        if verification is not None:
+            document["verification"] = dict(verification)
+        self._validate(_LOCATION_CONTRACT, document)
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    select(
+                        asset_locations.c.asset_id.label("location_asset_id"),
+                        asset_locations.c.storage_id.label("location_storage_id"),
+                        asset_locations.c.relative_path.label("location_relative_path"),
+                    )
+                    .where(asset_locations.c.id == location_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                raise RegistryError("Asset location changed during reconciliation")
+            if row["location_asset_id"] != asset_id:
+                raise RegistryError("Asset location changed during reconciliation")
+            if row["location_storage_id"] != storage_id:
+                raise RegistryError("Asset location changed during reconciliation")
+            if row["location_relative_path"] != relative_path:
+                raise RegistryError("Asset location changed during reconciliation")
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.id == location_id)
+                .values(
+                    availability=availability,
+                    integrity_status=integrity_status,
+                    verification=None if verification is None else dict(verification),
                     updated_at=func.now(),
                 )
             )

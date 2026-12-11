@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -17,7 +19,15 @@ from sqlalchemy.exc import IntegrityError
 
 from dataris.asset_registry import AssetRegistry, validate_relative_path
 from dataris.configuration import load_yaml
-from dataris.local_storage import inspect_location
+from dataris.local_storage import (
+    StorageAccessError,
+    create_staging_file,
+    finalize_staged_asset,
+    inspect_location,
+    reconcile_locations,
+    register_existing_file,
+    stage_stream,
+)
 from dataris.registry import (
     IdentityConflictError,
     Registry,
@@ -403,6 +413,486 @@ def test_inspection_persists_location_scoped_integrity_evidence(tmp_path: Path) 
             locations = asset_registry.list_locations(connection, asset_id)
             assert len(locations) == 1 and locations[0].id == location_id
             assert locations[0].integrity_status == "corrupted"
+    finally:
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_asset_reuse_registration_and_explicit_location_reconciliation(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = AssetRegistry()
+    dataset_id, storage_id = uuid4(), uuid4()
+    asset_id, second_asset_id = uuid4(), uuid4()
+    root = tmp_path / "managed"
+    root.mkdir()
+    source = root / "observations.csv"
+    content = b"id,value\n1,2\n"
+    source.write_bytes(content)
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(root)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            Registry().register(connection, "dataset", _dataset(str(dataset_id)))
+            registry.register_storage_root(connection, root_document)
+        original_bytes = source.read_bytes()
+        asset, location, observed, candidates = register_existing_file(
+            registry,
+            engine.connect,
+            asset_id=asset_id,
+            dataset_id=dataset_id,
+            storage_id=storage_id,
+            source_path=source,
+            relative_path="observations.csv",
+            provenance_ref="source-record://synthetic-pilot",
+        )
+        assert source.read_bytes() == original_bytes
+        assert observed.observed_sha256 == hashlib.sha256(content).hexdigest()
+        assert asset.state == "finalized" and location.integrity_status == "verified"
+        repeated, repeated_location, _, _ = register_existing_file(
+            registry,
+            engine.connect,
+            asset_id=asset_id,
+            dataset_id=dataset_id,
+            storage_id=storage_id,
+            source_path=source,
+            relative_path="observations.csv",
+            provenance_ref="source-record://synthetic-pilot",
+        )
+        assert repeated.id == asset.id and repeated_location.id == location.id
+        assert not candidates
+        with engine.connect() as connection:
+            reusable = registry.find_reusable_assets(
+                connection, observed_sha256=observed.observed_sha256
+            )
+        assert [item.id for item in reusable] == [asset_id]
+        second_file = root / "copy.csv"
+        second_file.write_bytes(content)
+        second, _, _, candidates = register_existing_file(
+            registry,
+            engine.connect,
+            asset_id=second_asset_id,
+            dataset_id=dataset_id,
+            storage_id=storage_id,
+            source_path=second_file,
+            relative_path="copy.csv",
+            provenance_ref="source-record://synthetic-pilot",
+        )
+        assert second.id == second_asset_id and candidates[0].id == asset_id
+        preview = reconcile_locations(registry, engine.connect)
+        assert all(item.status == "verified" for item in preview)
+        with engine.connect() as connection:
+            assert registry.list_locations(connection, asset_id)[0].verification is not None
+        second_file.write_bytes(b"changed")
+        changed = reconcile_locations(registry, engine.connect)
+        changed_item = next(item for item in changed if item.asset_id == second_asset_id)
+        assert changed_item.status == "changed"
+        assert changed_item.observed_sha256 == hashlib.sha256(b"changed").hexdigest()
+        changed_preview_evidence = changed_item.observed_sha256
+        with engine.connect() as connection:
+            stored_location = registry.list_locations(connection, second_asset_id)[0]
+            stored_verification = stored_location.verification
+            assert stored_verification is not None
+            assert stored_verification["observed_sha256"] == hashlib.sha256(content).hexdigest()
+        changed_applied = reconcile_locations(registry, engine.connect, apply=True)
+        assert (
+            next(
+                item for item in changed_applied if item.asset_id == second_asset_id
+            ).observed_sha256
+            == changed_preview_evidence
+        )
+        with engine.connect() as connection:
+            stored_location = registry.list_locations(connection, second_asset_id)[0]
+            assert stored_location.verification is not None
+            assert stored_location.verification["observed_sha256"] == changed_preview_evidence
+        stable = reconcile_locations(registry, engine.connect)
+        stable_item = next(item for item in stable if item.asset_id == second_asset_id)
+        assert stable_item.status == "verified"
+        second_file.unlink()
+        missing = reconcile_locations(registry, engine.connect)
+        missing_item = next(item for item in missing if item.asset_id == second_asset_id)
+        assert missing_item.status == "missing"
+        applied = reconcile_locations(registry, engine.connect, apply=True)
+        assert (
+            next(item for item in applied if item.asset_id == second_asset_id).status == "missing"
+        )
+        with engine.connect() as connection:
+            stored = registry.list_locations(connection, second_asset_id)[0]
+            assert stored.availability == "missing"
+    finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_asset_finalization_is_idempotent_and_preserves_conflicts(tmp_path: Path) -> None:
+    engine, base_engine, _schema = _postgres_engine(tmp_path)
+    source_registry = Registry()
+    asset_registry = AssetRegistry()
+    dataset_id, asset_id, storage_id, location_id = (uuid4() for _ in range(4))
+    root_path = tmp_path / "managed-final"
+    root_path.mkdir()
+    content = b"preserved original bytes"
+    asset_document = {
+        "contract_version": "1.0",
+        "asset_id": str(asset_id),
+        "dataset_ref": str(dataset_id),
+        "role": "original",
+        "byte_size": 0,
+        "integrity": {
+            "status": "unverified",
+            "verification_scope": "none",
+            "expected_sha256": hashlib.sha256(content).hexdigest(),
+            "expected_byte_size": len(content),
+        },
+        "provenance_refs": ["source-record://synthetic-finalization"],
+        "relationships": [],
+        "state": "staging",
+    }
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(root_path)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    location_document = {
+        "contract_version": "1.0",
+        "location_id": str(location_id),
+        "asset_ref": str(asset_id),
+        "storage_ref": str(storage_id),
+        "relative_path": "nested/payload.bin",
+        "availability": "missing",
+        "integrity_status": "unverified",
+    }
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            source_registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            asset_registry.register_storage_root(connection, root_document)
+            asset_registry.register_asset(connection, asset_document)
+            asset_registry.register_location(connection, location_document)
+        staged = create_staging_file(
+            asset_registry.load_inspection_context(engine.connect, location_id)[1]
+        )
+        stage_stream(staged, io.BytesIO(content))
+        result = finalize_staged_asset(
+            asset_registry,
+            engine.connect,
+            asset_id=asset_id,
+            location_id=location_id,
+            staged=staged,
+        )
+        assert result.state == "finalized"
+        assert (root_path / "nested" / "payload.bin").read_bytes() == content
+        assert (
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=asset_id,
+                location_id=location_id,
+                staged=staged,
+            )
+            == result
+        )
+        concurrent_asset_id, concurrent_location_id = uuid4(), uuid4()
+        with engine.begin() as connection:
+            asset_registry.register_asset(
+                connection,
+                {
+                    **asset_document,
+                    "asset_id": str(concurrent_asset_id),
+                    "state": "staging",
+                },
+            )
+            asset_registry.register_location(
+                connection,
+                {
+                    **location_document,
+                    "location_id": str(concurrent_location_id),
+                    "asset_ref": str(concurrent_asset_id),
+                    "relative_path": "nested/concurrent.bin",
+                },
+            )
+        concurrent_staged = create_staging_file(
+            asset_registry.load_inspection_context(engine.connect, concurrent_location_id)[1]
+        )
+        stage_stream(concurrent_staged, io.BytesIO(content))
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(
+                executor.map(
+                    lambda _: finalize_staged_asset(
+                        asset_registry,
+                        engine.connect,
+                        asset_id=concurrent_asset_id,
+                        location_id=concurrent_location_id,
+                        staged=concurrent_staged,
+                    ),
+                    range(2),
+                )
+            )
+        assert all(outcome.state == "finalized" for outcome in outcomes)
+        assert (root_path / "nested" / "concurrent.bin").read_bytes() == content
+        with engine.begin() as connection:
+            record = asset_registry.get_asset(connection, asset_id)
+            assert record is not None and record.state == "finalized"
+            assert record.integrity["observed_sha256"] == hashlib.sha256(content).hexdigest()
+    finally:
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_asset_finalization_rejects_mismatch_and_existing_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, base_engine, _schema = _postgres_engine(tmp_path)
+    source_registry = Registry()
+    asset_registry = AssetRegistry()
+    dataset_id, asset_id, storage_id, location_id = (uuid4() for _ in range(4))
+    root_path = tmp_path / "managed-conflict"
+    root_path.mkdir()
+    content = b"expected"
+    asset_document = {
+        "contract_version": "1.0",
+        "asset_id": str(asset_id),
+        "dataset_ref": str(dataset_id),
+        "role": "original",
+        "byte_size": 0,
+        "integrity": {
+            "status": "unverified",
+            "verification_scope": "none",
+            "expected_sha256": hashlib.sha256(content).hexdigest(),
+        },
+        "provenance_refs": ["source-record://synthetic-conflict"],
+        "relationships": [],
+        "state": "staging",
+    }
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(root_path)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    location_document = {
+        "contract_version": "1.0",
+        "location_id": str(location_id),
+        "asset_ref": str(asset_id),
+        "storage_ref": str(storage_id),
+        "relative_path": "payload.bin",
+        "availability": "missing",
+        "integrity_status": "unverified",
+    }
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            source_registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            asset_registry.register_storage_root(connection, root_document)
+            asset_registry.register_asset(connection, asset_document)
+            asset_registry.register_location(connection, location_document)
+        root = asset_registry.load_inspection_context(engine.connect, location_id)[1]
+        staged = create_staging_file(root)
+        stage_stream(staged, io.BytesIO(b"wrong"))
+        with pytest.raises(StorageAccessError, match="expected integrity"):
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=asset_id,
+                location_id=location_id,
+                staged=staged,
+            )
+        assert not (root_path / "payload.bin").exists()
+        with engine.begin() as connection:
+            current = asset_registry.get_asset(connection, asset_id)
+            assert current is not None and current.state == "incomplete"
+        asset_registry.transition_asset(
+            engine.connect, asset_id, expected_state="incomplete", state="staging"
+        )
+        staged = create_staging_file(root)
+        stage_stream(staged, io.BytesIO(content))
+        (root_path / "payload.bin").write_bytes(b"user content")
+        with pytest.raises(StorageAccessError, match="different content"):
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=asset_id,
+                location_id=location_id,
+                staged=staged,
+            )
+        assert (root_path / "payload.bin").read_bytes() == b"user content"
+        unsupported_asset, unsupported_location = uuid4(), uuid4()
+        with engine.begin() as connection:
+            asset_registry.register_asset(
+                connection,
+                {**asset_document, "asset_id": str(unsupported_asset)},
+            )
+            asset_registry.register_location(
+                connection,
+                {
+                    **location_document,
+                    "location_id": str(unsupported_location),
+                    "asset_ref": str(unsupported_asset),
+                    "relative_path": "unsupported.bin",
+                },
+            )
+        unsupported_staged = create_staging_file(root)
+        stage_stream(unsupported_staged, io.BytesIO(content))
+
+        def reject_cross_device_link(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError(errno.EXDEV, "cross-device link is unavailable")
+
+        monkeypatch.setattr("dataris.local_storage.os.link", reject_cross_device_link)
+        with pytest.raises(StorageAccessError, match="different filesystems"):
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=unsupported_asset,
+                location_id=unsupported_location,
+                staged=unsupported_staged,
+            )
+        assert not (root_path / "unsupported.bin").exists()
+        with engine.begin() as connection:
+            current = asset_registry.get_asset(connection, unsupported_asset)
+            assert current is not None and current.state == "staging"
+    finally:
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_finalization_publication_survives_registry_failure_and_symlink_escape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, base_engine, _schema = _postgres_engine(tmp_path)
+    source_registry = Registry()
+    asset_registry = AssetRegistry()
+    dataset_id, asset_id, storage_id, location_id = (uuid4() for _ in range(4))
+    root_path = tmp_path / "managed-recovery"
+    root_path.mkdir()
+    outside = tmp_path / "outside-recovery"
+    outside.mkdir()
+    content = b"recover after database update failure"
+    asset_document = {
+        "contract_version": "1.0",
+        "asset_id": str(asset_id),
+        "dataset_ref": str(dataset_id),
+        "role": "original",
+        "byte_size": 0,
+        "integrity": {"status": "unverified", "verification_scope": "none"},
+        "provenance_refs": ["source-record://synthetic-recovery"],
+        "relationships": [],
+        "state": "staging",
+    }
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(root_path)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    location_document = {
+        "contract_version": "1.0",
+        "location_id": str(location_id),
+        "asset_ref": str(asset_id),
+        "storage_ref": str(storage_id),
+        "relative_path": "published.bin",
+        "availability": "missing",
+        "integrity_status": "unverified",
+    }
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            source_registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            asset_registry.register_storage_root(connection, root_document)
+            asset_registry.register_asset(connection, asset_document)
+            asset_registry.register_location(connection, location_document)
+        staged = create_staging_file(
+            asset_registry.load_inspection_context(engine.connect, location_id)[1]
+        )
+        stage_stream(staged, io.BytesIO(content))
+        original = asset_registry.record_location_publication
+
+        def fail_once(*args: Any, **kwargs: Any):
+            raise RuntimeError("simulated registry failure")
+
+        monkeypatch.setattr(asset_registry, "record_location_publication", fail_once)
+        with pytest.raises(RuntimeError, match="simulated registry failure"):
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=asset_id,
+                location_id=location_id,
+                staged=staged,
+            )
+        assert (root_path / "published.bin").read_bytes() == content
+        with engine.begin() as connection:
+            pending = asset_registry.get_asset(connection, asset_id)
+            assert pending is not None and pending.state == "finalized"
+        monkeypatch.setattr(asset_registry, "record_location_publication", original)
+        recovered = finalize_staged_asset(
+            asset_registry,
+            engine.connect,
+            asset_id=asset_id,
+            location_id=location_id,
+            staged=staged,
+        )
+        assert recovered.state == "finalized"
+        assert not staged.path.exists()
+
+        try:
+            (root_path / "escape").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("Windows symlinks are unavailable; Linux verification is required")
+        escape_asset, escape_location = uuid4(), uuid4()
+        with engine.begin() as connection:
+            asset_registry.register_asset(
+                connection,
+                {
+                    **asset_document,
+                    "asset_id": str(escape_asset),
+                    "state": "staging",
+                    "integrity": {"status": "unverified", "verification_scope": "none"},
+                },
+            )
+            asset_registry.register_location(
+                connection,
+                {
+                    **location_document,
+                    "location_id": str(escape_location),
+                    "asset_ref": str(escape_asset),
+                    "relative_path": "escape/payload.bin",
+                },
+            )
+        escape_staged = create_staging_file(
+            asset_registry.load_inspection_context(engine.connect, escape_location)[1]
+        )
+        stage_stream(escape_staged, io.BytesIO(content))
+        with pytest.raises(StorageAccessError, match="escapes"):
+            finalize_staged_asset(
+                asset_registry,
+                engine.connect,
+                asset_id=escape_asset,
+                location_id=escape_location,
+                staged=escape_staged,
+            )
+        assert not (outside / "payload.bin").exists()
     finally:
         engine.dispose()
         base_engine.dispose()
@@ -1490,6 +1980,142 @@ def test_supply_source_bundle_cli_persists_verified_portal_records(tmp_path: Pat
             records = registry.list(connection, "source")
             assert all(record.configuration["enabled"] is False for record in records)
             assert all("collector" not in record.configuration for record in records)
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_storage_cli_workflow_on_bounded_fixture_asset(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    database_url = base_engine.url
+    assert database_url.password is not None
+    configuration = tmp_path / "database.yml"
+    configuration.write_text(
+        "database:\n"
+        f"  host: {database_url.host}\n"
+        f"  port: {database_url.port or 5432}\n"
+        f"  database: {database_url.database}\n"
+        f"  username: {database_url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["DATARIS_TEST_PASSWORD"] = database_url.password
+    environment["PGOPTIONS"] = f"-c search_path={schema}"
+    dataset_id, storage_id, asset_id = uuid4(), uuid4(), uuid4()
+    managed_root = tmp_path / "managed-fixture"
+    managed_root.mkdir()
+    fixture_path = Path("schemas/metadata-fixtures/observations.csv")
+    content = fixture_path.read_bytes()
+    selected_file = managed_root / "observations.csv"
+    selected_file.write_bytes(content)
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(managed_root)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    root_file = tmp_path / "storage-root.json"
+    root_file.write_text(json.dumps(root_document), encoding="utf-8")
+
+    def cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "dataris.cli",
+                "storage",
+                "--database-config",
+                str(configuration),
+                *arguments,
+            ],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            Registry().register(connection, "dataset", _dataset(str(dataset_id)))
+        registered_root = cli("register-root", "--file", str(root_file), "--json")
+        assert registered_root.returncode == 0, registered_root.stderr
+        assert json.loads(registered_root.stdout)["id"] == str(storage_id)
+
+        registration_arguments = (
+            "register-file",
+            "--asset-id",
+            str(asset_id),
+            "--dataset-id",
+            str(dataset_id),
+            "--storage-id",
+            str(storage_id),
+            "--file",
+            str(selected_file),
+            "--relative-path",
+            "observations.csv",
+            "--provenance-ref",
+            "source-record://synthetic-fixture-pilot",
+            "--json",
+        )
+        registered = cli(*registration_arguments)
+        assert registered.returncode == 0, registered.stderr
+        result = json.loads(registered.stdout)
+        assert result["observed_byte_size"] == len(content)
+        assert result["reusable_candidates"] == []
+        location_id = result["location"]["id"]
+        repeated = cli(*registration_arguments)
+        assert repeated.returncode == 0, repeated.stderr
+        assert json.loads(repeated.stdout)["location"]["id"] == location_id
+        digest = hashlib.sha256(content).hexdigest()
+
+        checked_file = cli(
+            "file-check",
+            "--storage-id",
+            str(storage_id),
+            "--relative-path",
+            "observations.csv",
+            "--json",
+        )
+        assert checked_file.returncode == 0, checked_file.stderr
+        assert json.loads(checked_file.stdout)["observed_sha256"] == digest
+        shown = cli("show", str(asset_id), "--json")
+        assert shown.returncode == 0, shown.stderr
+        assert json.loads(shown.stdout)["asset"]["id"] == str(asset_id)
+        found = cli("find", "--sha256", digest, "--json")
+        assert found.returncode == 0, found.stderr
+        assert [record["id"] for record in json.loads(found.stdout)] == [str(asset_id)]
+        verified = cli("verify", location_id, "--json")
+        assert verified.returncode == 0, verified.stderr
+        assert json.loads(verified.stdout)["integrity_status"] == "verified"
+        roots = cli("roots", "--json")
+        assert roots.returncode == 0, roots.stderr
+        assert [record["id"] for record in json.loads(roots.stdout)] == [str(storage_id)]
+        listed = cli("dataset", str(dataset_id), "--json")
+        assert listed.returncode == 0, listed.stderr
+        assert len(json.loads(listed.stdout)) == 1
+        healthy = cli("check", "--json")
+        assert healthy.returncode == 0, healthy.stderr
+        assert json.loads(healthy.stdout)["locations"][0]["status"] == "verified"
+
+        selected_file.unlink()
+        missing = cli("check", "--json")
+        assert missing.returncode == 1
+        assert json.loads(missing.stdout)["locations"][0]["status"] == "missing"
+        applied = cli("check", "--apply", "--json")
+        assert applied.returncode == 1
+        assert json.loads(applied.stdout)["applied"] is True
+        with engine.connect() as connection:
+            stored = AssetRegistry().list_locations(connection, asset_id)[0]
+            assert stored.availability == "missing"
+        assert fixture_path.read_bytes() == content
     finally:
         engine.dispose()
         with base_engine.begin() as connection:

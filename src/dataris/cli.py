@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import UUID
 
+from dataris.asset_registry import AssetRegistry
 from dataris.configuration import ConfigurationError, load_yaml
 from dataris.database import (
     DatabaseSettings,
@@ -17,6 +18,12 @@ from dataris.database import (
     transaction,
 )
 from dataris.execution import ExecutionContext, operation_boundary
+from dataris.local_storage import (
+    inspect_location,
+    inspect_registered_file,
+    reconcile_locations,
+    register_existing_file,
+)
 from dataris.logging import configure_logging
 from dataris.reconciliation import (
     apply_configuration,
@@ -81,6 +88,52 @@ def create_parser() -> argparse.ArgumentParser:
     resolve.add_argument("--external-id", action="append", default=[], metavar="SCHEME=VALUE")
     resolve.add_argument("--name")
     resolve.add_argument("--json", action="store_true")
+    storage = commands.add_parser("storage", help="register and inspect local assets")
+    storage.add_argument("--database-config", required=True, type=Path)
+    storage_commands = storage.add_subparsers(dest="storage_command", required=True)
+    root = storage_commands.add_parser("register-root", help="register a local storage root")
+    root.add_argument("--file", required=True, type=Path)
+    add_json_option(root)
+    register = storage_commands.add_parser("register-file", help="register an existing file")
+    register.add_argument("--asset-id", required=True, type=UUID)
+    register.add_argument("--dataset-id", required=True, type=UUID)
+    register.add_argument("--storage-id", required=True, type=UUID)
+    register.add_argument("--file", required=True, type=Path)
+    register.add_argument("--relative-path", required=True)
+    register.add_argument("--provenance-ref", required=True)
+    add_json_option(register)
+    file_check = storage_commands.add_parser(
+        "file-check", help="hash a file under a registered root"
+    )
+    file_check.add_argument("--storage-id", required=True, type=UUID)
+    file_check.add_argument("--relative-path", required=True)
+    add_json_option(file_check)
+    asset = storage_commands.add_parser("show", help="inspect a registered asset")
+    asset.add_argument("asset_id", type=UUID)
+    add_json_option(asset)
+    inspect = storage_commands.add_parser("verify", help="hash and verify a registered location")
+    inspect.add_argument("location_id", type=UUID)
+    add_json_option(inspect)
+    find = storage_commands.add_parser("find", help="find assets by canonical ID or SHA-256")
+    find.add_argument("--asset-id", type=UUID)
+    find.add_argument("--sha256")
+    find.add_argument("--dataset-id", type=UUID)
+    add_json_option(find)
+    roots = storage_commands.add_parser("roots", help="list registered storage roots")
+    add_json_option(roots)
+    locations = storage_commands.add_parser("check", help="check registered file locations")
+    locations.add_argument("--apply", action="store_true", help="persist assessed metadata")
+    add_json_option(locations)
+    dataset_assets = storage_commands.add_parser(
+        "dataset", help="list dataset assets and locations"
+    )
+    dataset_assets.add_argument("dataset_id", type=UUID)
+    add_json_option(dataset_assets)
+    return parser
+
+
+def add_json_option(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser.add_argument("--json", action="store_true", help="write machine-readable JSON")
     return parser
 
 
@@ -146,6 +199,8 @@ def main() -> int:
             "PostgreSQL connectivity check succeeded. This does not indicate migration readiness."
         )
         return 0
+    if arguments.command == "storage":
+        return _storage_command(arguments)
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
@@ -213,6 +268,102 @@ def main() -> int:
         logging.getLogger("dataris.cli").error("Registry operation failed; diagnostics sanitized")
         print(
             "Registry operation failed; review configuration and database availability.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _storage_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        registry = AssetRegistry()
+        action = arguments.storage_command
+        check_assessments = ()
+        if action == "register-root":
+            document = _load_document(arguments.file)
+            with transaction(engine) as connection:
+                result = registry.register_storage_root(connection, document)
+            payload = result
+        elif action == "register-file":
+            asset, location, inspection, candidates = register_existing_file(
+                registry,
+                engine.connect,
+                asset_id=arguments.asset_id,
+                dataset_id=arguments.dataset_id,
+                storage_id=arguments.storage_id,
+                source_path=arguments.file,
+                relative_path=arguments.relative_path,
+                provenance_ref=arguments.provenance_ref,
+            )
+            payload = {
+                "asset": asset,
+                "location": location,
+                "observed_sha256": inspection.observed_sha256,
+                "observed_byte_size": inspection.observed_byte_size,
+                "reusable_candidates": [
+                    candidate.id for candidate in candidates if candidate.id != asset.id
+                ],
+            }
+        elif action == "show":
+            with engine.connect() as connection:
+                payload = registry.get_asset(connection, arguments.asset_id)
+                if payload is None:
+                    raise RegistryError("Unknown asset identity")
+                payload = {
+                    "asset": payload,
+                    "locations": registry.list_locations(connection, payload.id),
+                }
+        elif action == "verify":
+            payload = inspect_location(registry, engine.connect, arguments.location_id)
+        elif action == "file-check":
+            payload = inspect_registered_file(
+                registry,
+                engine.connect,
+                storage_id=arguments.storage_id,
+                relative_path=arguments.relative_path,
+            )
+        elif action == "find":
+            if arguments.asset_id is None and arguments.sha256 is None:
+                raise ValueError("Supply --asset-id or --sha256")
+            with engine.connect() as connection:
+                payload = registry.find_reusable_assets(
+                    connection,
+                    canonical_identity=arguments.asset_id,
+                    observed_sha256=arguments.sha256,
+                    dataset_id=arguments.dataset_id,
+                )
+        elif action == "roots":
+            with engine.connect() as connection:
+                payload = registry.list_storage_roots(connection)
+        elif action == "check":
+            assessments = reconcile_locations(registry, engine.connect, apply=arguments.apply)
+            check_assessments = assessments
+            payload = {"applied": arguments.apply, "locations": assessments}
+        else:
+            with engine.connect() as connection:
+                payload = [
+                    {"asset": asset, "location": location}
+                    for asset, location in registry.list_locations_for_dataset(
+                        connection, arguments.dataset_id
+                    )
+                ]
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        if action == "find" and not payload:
+            return 1
+        if action == "check" and any(
+            item.status in {"missing", "inaccessible", "corrupted", "changed", "conflict"}
+            for item in check_assessments
+        ):
+            return 1
+        return 0
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Storage operation failed; diagnostics sanitized")
+        print(
+            "Storage operation failed; review identifiers, paths, and database availability.",
             file=sys.stderr,
         )
         return 1

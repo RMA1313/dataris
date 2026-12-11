@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pytest
 
 from dataris.asset_registry import StorageRootRecord, validate_relative_path
-from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
+from dataris.cli import create_parser
+from dataris.local_storage import (
+    StorageAccessError,
+    create_staging_file,
+    inspect_file,
+    resolve_local_path,
+    stage_stream,
+)
 from dataris.registry import RegistryValidationError
 
 if TYPE_CHECKING:
@@ -59,7 +67,61 @@ def test_non_regular_path_and_missing_path_fail(tmp_path: Path) -> None:
         inspect_file(tmp_path)
 
 
+def test_staging_uses_unique_exclusive_files_and_bounded_copy(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    record = _root(root)
+    staged = create_staging_file(record)
+    content = b"streamed content" * 100
+    assert stage_stream(staged, io.BytesIO(content), chunk_size=31) == len(content)
+    assert inspect_file(staged.path).observed_sha256 == hashlib.sha256(content).hexdigest()
+    with pytest.raises(StorageAccessError, match="already exists"):
+        create_staging_file(record, operation_id=staged.operation_id)
+
+
 @pytest.mark.parametrize("path", ["", "../x", "a//b", "C:/x", "a\\b"])
 def test_portable_location_paths(path: str) -> None:
     with pytest.raises(RegistryValidationError):
         validate_relative_path(path)
+
+
+def test_storage_cli_parses_minimum_commands() -> None:
+    parser = create_parser()
+    arguments = parser.parse_args(
+        [
+            "storage",
+            "--database-config",
+            "database.yml",
+            "register-file",
+            "--asset-id",
+            str(uuid4()),
+            "--dataset-id",
+            str(uuid4()),
+            "--storage-id",
+            str(uuid4()),
+            "--file",
+            "observations.csv",
+            "--relative-path",
+            "observations.csv",
+            "--provenance-ref",
+            "source-record://approved",
+        ]
+    )
+    assert arguments.command == "storage"
+    assert arguments.storage_command == "register-file"
+    assert arguments.relative_path == "observations.csv"
+
+
+def test_cli_storage_arguments_parse() -> None:
+    arguments = create_parser().parse_args(
+        [
+            "storage",
+            "--database-config",
+            "database.yml",
+            "find",
+            "--sha256",
+            "a" * 64,
+        ]
+    )
+    assert arguments.command == "storage"
+    assert arguments.storage_command == "find"

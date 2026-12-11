@@ -13,7 +13,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M00 | Engineering Foundation | done |
 | M01 | Repository & Runtime | done |
 | M02 | Source & Dataset Registry | done |
-| M03 | Storage & Asset Management | in progress |
+| M03 | Storage & Asset Management | done |
 | M04 | Acquisition Toolkit | not started |
 | M05 | Bronze Pipeline | not started |
 | M06 | Continuous Delivery | not started |
@@ -68,13 +68,17 @@ M02-T05 completes validated multi-entity registry bundles, read-only plans, tran
 | --- | --- | --- |
 | T01 | Asset Registry & Storage Roots | done |
 | T02 | Local Storage & Integrity | done |
-| T03 | Asset Lifecycle & Finalization | not started |
-| T04 | Asset Reuse & Reconciliation | not started |
-| T05 | Storage CLI & Real Asset Pilot | not started |
+| T03 | Asset Lifecycle & Finalization | done |
+| T04 | Asset Reuse & Reconciliation | done |
+| T05 | Storage CLI & Real Asset Pilot | done |
 
 T01 adds canonical asset, storage-root, and location persistence with portable relative paths, integrity metadata, dataset/version constraints, and explicit distribution association. PostgreSQL 17 integration verifies idempotency, concurrent registration, rollback, migration preservation, and metadata drift. Filesystem access, content hashing, and physical changes remain outside this task.
 
 T02 adds contained local path resolution, bounded streaming SHA-256 inspection, observable mutation checks, and location-scoped integrity evidence persisted after reference revalidation. Expected metadata remains preserved. Filesystem race limitations are documented. Full verification covers offline and PostgreSQL integration suites; no dependencies or migrations were added.
+
+M03-T03 completes exclusive same-filesystem asset publication, verified recovery after database failure, idempotent operation-owned staging cleanup, and concurrent finalization. Focused Windows PostgreSQL verification passed (34 tests) with the explicitly identified symlink capability limitation; the previous Linux PostgreSQL symlink containment and concurrent finalization checks passed. Linux symlink results do not establish Windows junction safety. No dependencies were added.
+
+M03-T04 completes finalized asset lookup by canonical identity and observed SHA-256, preserving distinct logical identities for identical content; read-only location reconciliation with explicit metadata application; and additional verified locations. Missing-file assessments preserve `ENOENT` so reconciliation reports missing paths correctly. M03-T05 completes JSON storage CLI operations and a bounded pilot using a temporary copy of the synthetic observations fixture; the source fixture remains unchanged. FULL verification passed: 179 offline tests and 36 PostgreSQL tests passed, with one Windows symlink-capability skip in each suite. Lock, Ruff, format, and Pyright checks passed. Coverage measured 35% offline, 73% with PostgreSQL integration, and 78% combined. No dependencies or migrations were added; M03 is complete.
 
 ## M00 — Engineering Foundation
 

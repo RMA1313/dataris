@@ -9,6 +9,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -157,10 +158,11 @@ def pytest_run(
     env: dict[str, str] | None = None,
     coverage: str | None = None,
     require_no_skips: bool = False,
+    allowed_skip_pattern: str | None = None,
 ) -> int:
     selected = (env or os.environ).copy()
     if coverage:
-        selected["COVERAGE_FILE"] = str(ROOT / coverage)
+        selected["COVERAGE_FILE"] = coverage
         command = [sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q", "-m", marker]
     else:
         command = [sys.executable, "-m", "pytest", "-q", "-m", marker]
@@ -181,9 +183,19 @@ def pytest_run(
         print(result.stdout, end="")
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
-    if require_no_skips and re.search(r"\b\d+ skipped\b", result.stdout):
-        print("Mandatory PostgreSQL verification skipped a marked test.", file=sys.stderr)
-        return 1
+    if require_no_skips:
+        skipped = re.search(r"\b(\d+) skipped\b", result.stdout)
+        if skipped:
+            skip_summaries = re.findall(r"(?m)^SKIPPED \[\d+\] [^\n]+$", result.stdout)
+            if len(skip_summaries) == 1 and skipped.group(1) == "1" and allowed_skip_pattern:
+                allowed = re.search(allowed_skip_pattern, skip_summaries[0])
+            else:
+                allowed = None
+            if allowed:
+                print(f"Supported platform limitation: {skip_summaries[0]}")
+            else:
+                print("Mandatory verification skipped a test.", file=sys.stderr)
+                return 1
     if coverage and result.returncode == 0:
         report = run(
             [sys.executable, "-m", "coverage", "report", "--data-file", selected["COVERAGE_FILE"]],
@@ -207,7 +219,16 @@ def integration() -> int:
         environment["DATARIS_VERIFY_RUN_ID"] = execution_id
         coverage_path = os.environ.get("DATARIS_VERIFY_COVERAGE")
         return pytest_run(
-            "postgres", env=environment, coverage=coverage_path, require_no_skips=True
+            "postgres",
+            env=environment,
+            coverage=coverage_path,
+            require_no_skips=True,
+            allowed_skip_pattern=(
+                r"test_registry\.py:\d+: Windows symlinks are unavailable; "
+                r"Linux verification is required$"
+                if os.name == "nt"
+                else None
+            ),
         )
     except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
         print(f"PostgreSQL verification setup failed: {error}", file=sys.stderr)
@@ -220,41 +241,123 @@ def integration() -> int:
             remove_owned_container(docker, container, execution_id)
 
 
-def engineering() -> int:
+def engineering(*, collect_coverage: bool = False) -> int:
     execution_id = uuid.uuid4().hex
     os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
-    for command in (
-        ["uv", "lock", "--check"],
-        ["uv", "run", "--locked", "--group", "test", "ruff", "check", "."],
-        ["uv", "run", "--locked", "--group", "test", "ruff", "format", "--check", "."],
-        ["uv", "run", "--locked", "--group", "test", "pyright"],
-    ):
-        if run(command):
+    temporary_directory = (
+        tempfile.TemporaryDirectory(prefix="dataris-verify-") if collect_coverage else None
+    )
+    try:
+        for command in (
+            ["uv", "lock", "--check"],
+            ["uv", "run", "--locked", "--group", "test", "ruff", "check", "."],
+            ["uv", "run", "--locked", "--group", "test", "ruff", "format", "--check", "."],
+            ["uv", "run", "--locked", "--group", "test", "pyright"],
+        ):
+            if run(command):
+                return 1
+        if not collect_coverage:
+            if pytest_run(
+                "not postgres",
+                require_no_skips=True,
+                allowed_skip_pattern=(
+                    r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                    if os.name == "nt"
+                    else None
+                ),
+            ):
+                return 1
+            return integration()
+
+        if temporary_directory is None:
+            raise RuntimeError("Coverage collection requires a temporary data directory")
+        data_directory = Path(temporary_directory.name)
+        offline_coverage = data_directory / ".coverage.offline"
+        integration_coverage = data_directory / ".coverage.integration"
+        if pytest_run(
+            "not postgres",
+            coverage=str(offline_coverage),
+            require_no_skips=True,
+            allowed_skip_pattern=(
+                r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                if os.name == "nt"
+                else None
+            ),
+        ):
             return 1
-    offline_coverage = f".coverage.offline.{execution_id}"
-    integration_coverage = f".coverage.integration.{execution_id}"
-    if pytest_run("not postgres", coverage=offline_coverage):
-        return 1
-    os.environ["DATARIS_VERIFY_COVERAGE"] = integration_coverage
-    os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
-    if integration():
-        return 1
-    for artifact in (offline_coverage, integration_coverage):
-        if run([sys.executable, "-m", "coverage", "report", "--data-file", artifact]):
+        os.environ["DATARIS_VERIFY_COVERAGE"] = str(integration_coverage)
+        os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
+        if integration():
             return 1
-    return 0
+        combined_coverage = data_directory / ".coverage"
+        if run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "combine",
+                "--data-file",
+                str(combined_coverage),
+                str(data_directory),
+            ]
+        ):
+            return 1
+        if run(
+            [
+                sys.executable,
+                "-m",
+                "coverage",
+                "report",
+                "--data-file",
+                str(combined_coverage),
+            ]
+        ):
+            return 1
+        return 0
+    finally:
+        if temporary_directory is not None:
+            temporary_directory.cleanup()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("offline", "integration", "full"))
-    mode = parser.parse_args().mode
+    parser.add_argument(
+        "--coverage", action="store_true", help="collect coverage for offline or integration runs"
+    )
+    arguments = parser.parse_args()
+    mode = arguments.mode
     os.environ["DATARIS_VERIFY_RUN_ID"] = uuid.uuid4().hex
     if mode == "offline":
-        return pytest_run("not postgres")
+        if not arguments.coverage:
+            return pytest_run(
+                "not postgres",
+                require_no_skips=True,
+                allowed_skip_pattern=(
+                    r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                    if os.name == "nt"
+                    else None
+                ),
+            )
+        with tempfile.TemporaryDirectory(prefix="dataris-verify-") as directory:
+            coverage_path = Path(directory) / ".coverage.offline"
+            return pytest_run(
+                "not postgres",
+                coverage=str(coverage_path),
+                require_no_skips=True,
+                allowed_skip_pattern=(
+                    r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                    if os.name == "nt"
+                    else None
+                ),
+            )
     if mode == "integration":
-        return integration()
-    return engineering()
+        if not arguments.coverage:
+            return integration()
+        with tempfile.TemporaryDirectory(prefix="dataris-verify-") as directory:
+            os.environ["DATARIS_VERIFY_COVERAGE"] = str(Path(directory) / ".coverage.integration")
+            return integration()
+    return engineering(collect_coverage=True)
 
 
 if __name__ == "__main__":
