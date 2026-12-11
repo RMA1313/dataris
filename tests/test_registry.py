@@ -46,6 +46,7 @@ from dataris.registry import (
     source_collectors,
     source_datasets,
 )
+from dataris.web_acquisition import acquire_selected_candidate
 
 pytestmark = pytest.mark.postgres
 
@@ -456,6 +457,55 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         assert reused["asset_id"] == success["asset_id"]
         assert reused["location_id"] == success["location_id"]
         assert reused["reused"] is True
+        candidate_response = root / "candidate.response"
+        candidate_response.write_bytes(content)
+        selected = acquire_selected_candidate(
+            registry,
+            engine.connect,
+            candidate={
+                "url": f"{base_url}/success",
+                "resource_type": "download",
+                "status": 200,
+                "content_type": "application/octet-stream",
+                "response_path": str(candidate_response),
+            },
+            source_id=source_id,
+            dataset_id=dataset_id,
+            storage_id=storage_id,
+            distribution_id=distribution_ids["success"],
+        )
+        assert selected["byte_size"] == len(content)
+        assert selected["sha256"] == hashlib.sha256(content).hexdigest()
+        assert selected["integrity_status"] == "verified"
+        assert selected["request_count"] == 0
+        with engine.connect() as connection:
+            selected_attempt = registry.get_acquisition(connection, selected["acquisition_id"])
+            selected_asset = registry.get_asset(connection, selected["asset_id"])
+        assert selected_attempt is not None and selected_attempt.status == "succeeded"
+        assert selected_attempt.response_metadata["method"] == "scrapy_response"
+        assert selected_asset is not None
+        assert selected_asset.provenance_refs == (f"acquisition://{selected['acquisition_id']}",)
+        candidate_response.unlink(missing_ok=True)
+        oversized_response = root / "oversized.response"
+        oversized_response.write_bytes(content)
+        with pytest.raises(ValueError, match="size limit"):
+            acquire_selected_candidate(
+                registry,
+                engine.connect,
+                candidate={
+                    "url": f"{base_url}/success",
+                    "resource_type": "download",
+                    "status": 200,
+                    "content_type": "application/octet-stream",
+                    "response_path": str(oversized_response),
+                },
+                source_id=source_id,
+                dataset_id=dataset_id,
+                storage_id=storage_id,
+                max_bytes=10,
+            )
+        assert not list((root / ".dataris-staging").iterdir())
+        oversized_response.unlink(missing_ok=True)
         for name in ("transient", "interrupted"):
             result = acquire_distribution(
                 registry,
@@ -485,9 +535,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 9
-            assert sum(row["status"] == "succeeded" for row in attempts) == 4
-            assert sum(row["status"] == "failed" for row in attempts) == 5
+            assert len(attempts) == 11
+            assert sum(row["status"] == "succeeded" for row in attempts) == 5
+            assert sum(row["status"] == "failed" for row in attempts) == 6
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
             assert failed_asset_ids == {None}

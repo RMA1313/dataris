@@ -34,7 +34,13 @@ from dataris.reconciliation import (
 )
 from dataris.registry import EntityKind, Registry, RegistryError
 from dataris.validation import ContractError, SchemaRegistry
-from dataris.web_acquisition import WebCrawlLimits, close_web_crawl, discover_web_resources
+from dataris.web_acquisition import (
+    WebCrawlLimits,
+    acquire_selected_candidate,
+    close_web_crawl,
+    discover_web_resources,
+    discovered_downloads,
+)
 
 
 def _package_version() -> str:
@@ -156,12 +162,19 @@ def create_parser() -> argparse.ArgumentParser:
     discover.add_argument("--allowed-domain", action="append", required=True)
     discover.add_argument("--max-depth", type=int, default=2)
     discover.add_argument("--max-requests", type=int, default=20)
+    discover.add_argument("--max-attempts", type=int, default=100)
     discover.add_argument("--concurrency", type=int, default=2)
     discover.add_argument("--delay", type=float, default=1.0)
     discover.add_argument("--timeout", type=float, default=20.0)
     discover.add_argument("--retries", type=int, default=2)
     discover.add_argument("--max-response-bytes", type=int, default=20_000_000)
     discover.add_argument("--obey-robots", action=argparse.BooleanOptionalAction, default=True)
+    discover.add_argument("--database-config", type=Path)
+    discover.add_argument("--source-id", type=UUID)
+    discover.add_argument("--dataset-id", type=UUID)
+    discover.add_argument("--distribution-id", type=UUID)
+    discover.add_argument("--storage-id", type=UUID)
+    discover.add_argument("--select-url", help="explicitly select one returned download candidate")
     return parser
 
 
@@ -437,6 +450,7 @@ def _web_command(arguments) -> int:
             allowed_domains=tuple(arguments.allowed_domain),
             max_depth=arguments.max_depth,
             max_requests=arguments.max_requests,
+            max_attempts=arguments.max_attempts,
             concurrency=arguments.concurrency,
             download_delay=arguments.delay,
             timeout_seconds=arguments.timeout,
@@ -445,16 +459,55 @@ def _web_command(arguments) -> int:
             max_response_bytes=arguments.max_response_bytes,
         )
         payload = discover_web_resources(arguments.seed, limits=limits)
-        output = {
-            "outcome": payload["outcome"],
-            "request_count": payload["request_count"],
-            "resources": [
-                {key: value for key, value in item.items() if key != "response_body"}
-                for item in payload["resources"]
-            ],
-        }
-        print(json.dumps(output, default=_json_default, indent=2))
-        close_web_crawl(payload)
+        try:
+            acquisition = None
+            if arguments.select_url is not None:
+                if not all(
+                    (
+                        arguments.database_config,
+                        arguments.source_id,
+                        arguments.dataset_id,
+                        arguments.storage_id,
+                    )
+                ):
+                    raise ValueError(
+                        "Candidate handoff requires database, source, dataset, and storage IDs"
+                    )
+                selected = next(
+                    (
+                        item
+                        for item in discovered_downloads(payload)
+                        if item["url"] == arguments.select_url
+                    ),
+                    None,
+                )
+                if selected is None:
+                    raise ValueError("Selected URL is not a discovered download candidate")
+                engine = _database_engine(arguments.database_config)
+                try:
+                    acquisition = acquire_selected_candidate(
+                        AssetRegistry(),
+                        engine.connect,
+                        candidate=selected,
+                        source_id=arguments.source_id,
+                        dataset_id=arguments.dataset_id,
+                        storage_id=arguments.storage_id,
+                        distribution_id=arguments.distribution_id,
+                    )
+                finally:
+                    dispose_engine(engine)
+            output = {
+                "outcome": payload["outcome"],
+                "request_count": payload["request_count"],
+                "resources": [
+                    {key: value for key, value in item.items() if key != "response_body"}
+                    for item in payload["resources"]
+                ],
+                "acquisition": acquisition,
+            }
+            print(json.dumps(output, default=_json_default, indent=2))
+        finally:
+            close_web_crawl(payload)
         return 0 if payload["outcome"] == "succeeded" else 1
     except (RuntimeError, TimeoutError, ValueError):
         logging.getLogger("dataris.cli").error("Web discovery failed; diagnostics sanitized")

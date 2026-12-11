@@ -2,17 +2,57 @@
 
 from __future__ import annotations
 
+import hashlib
 import multiprocessing
+import os
 import tempfile
+import time
+from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urldefrag, urlsplit
+from uuid import UUID, uuid4
 
 from scrapy import Request, Spider
 from scrapy.crawler import CrawlerRunner
 from scrapy.linkextractors import LinkExtractor
 from scrapy.settings import Settings
+from sqlalchemy import select
+
+from dataris.local_storage import (
+    create_staging_file,
+    discard_staged_file,
+    finalize_staged_asset,
+    stage_stream,
+)
+from dataris.registry import RegistryError, distributions, sources
+
+
+class _RequestBudgetMiddleware:
+    """Count actual downloader attempts, including retries and robots requests."""
+
+    def __init__(self, max_attempts: int, crawler: Any) -> None:
+        self.max_attempts = max_attempts
+        self.attempts = 0
+        self.crawler = crawler
+
+    @classmethod
+    def from_crawler(cls, crawler):  # type: ignore[no-untyped-def]
+        return cls(crawler.settings.getint("DATARIS_MAX_HTTP_ATTEMPTS"), crawler)
+
+    def process_request(self, request):  # type: ignore[no-untyped-def]
+        spider = self.crawler.spider
+        if spider is None:
+            return None
+        if self.attempts >= self.max_attempts:
+            from scrapy.exceptions import IgnoreRequest
+
+            raise IgnoreRequest("Configured actual HTTP request budget exhausted")
+        self.attempts += 1
+        spider.actual_request_count = self.attempts
+        return None
 
 
 @dataclass(frozen=True)
@@ -22,6 +62,7 @@ class WebCrawlLimits:
     allowed_domains: tuple[str, ...]
     max_depth: int = 2
     max_requests: int = 20
+    max_attempts: int = 100
     concurrency: int = 2
     download_delay: float = 1.0
     timeout_seconds: float = 20.0
@@ -34,7 +75,9 @@ class WebCrawlLimits:
             raise ValueError("Explicit allowed domains are required")
         if not 0 <= self.max_depth <= 10 or not 1 <= self.max_requests <= 1000:
             raise ValueError("Crawl depth or request limit is outside supported bounds")
-        if not 1 <= self.concurrency <= 16 or self.download_delay < 0:
+        if not self.max_requests <= self.max_attempts <= 5000:
+            raise ValueError("Actual HTTP request budget must cover scheduled requests")
+        if not 1 <= self.concurrency <= 16 or not 0 <= self.download_delay <= 60:
             raise ValueError("Concurrency and request delay are outside supported bounds")
         if self.timeout_seconds <= 0 or not 0 <= self.retries <= 5:
             raise ValueError("Timeout and retry limit are outside supported bounds")
@@ -58,6 +101,7 @@ class _ResourceSpider(Spider):
         self.pages = 0
         self.request_count = 0
         self.requested: set[str] = set()
+        self.actual_request_count = 0
         self.link_extractor = LinkExtractor(unique=True)
 
     async def start(self):  # type: ignore[no-untyped-def]
@@ -75,7 +119,7 @@ class _ResourceSpider(Spider):
             canonical,
             callback=self.parse,
             errback=self.failed,
-            meta={"depth": depth},
+            meta={"depth": depth, "dont_redirect": True},
         )
 
     def parse(self, response):  # type: ignore[no-untyped-def]
@@ -155,15 +199,11 @@ class _ResourceSpider(Spider):
                 self.resources[canonical]["failure"] = "redirect_limit_or_cycle"
                 self.resources[canonical]["resource_type"] = "blocked"
                 return
-            yield Request(
-                target,
-                callback=self.parse,
-                errback=self.failed,
-                meta={
-                    "depth": response.meta.get("depth", 0),
-                    "redirect_hops": hops + 1,
-                },
-            )
+            self.requested.discard(canonical)
+            request = self._request(target, depth=response.meta.get("depth", 0))
+            if request is not None:
+                request.meta["redirect_hops"] = hops + 1
+                yield request
             return
         if content_type.split(";", 1)[0].strip().lower() not in {
             "text/html",
@@ -231,10 +271,15 @@ def _crawler_settings(limits: WebCrawlLimits) -> Settings:
             "DEPTH_LIMIT": limits.max_depth,
             "DEPTH_PRIORITY": 1,
             "CLOSESPIDER_PAGECOUNT": limits.max_requests,
+            "CLOSESPIDER_ITEMCOUNT": limits.max_requests,
             "HTTPERROR_ALLOW_ALL": True,
             "LOG_ENABLED": False,
             "TELNETCONSOLE_ENABLED": False,
             "TWISTED_REACTOR": "twisted.internet.selectreactor.SelectReactor",
+            "DATARIS_MAX_HTTP_ATTEMPTS": limits.max_attempts,
+            "DOWNLOADER_MIDDLEWARES": {
+                "dataris.web_acquisition._RequestBudgetMiddleware": 900,
+            },
         }
     )
 
@@ -262,7 +307,15 @@ def discover_web_resources(
         target=_crawl_worker, args=(seeds, limits, temp_directory.name, output)
     )
     process.start()
-    process.join(timeout=min(max(limits.timeout_seconds * 2, 60), 300))
+    try:
+        process.join(timeout=min(max(limits.timeout_seconds * 2, 60), 300))
+    except BaseException:
+        if process.is_alive():
+            process.terminate()
+            process.join()
+        temp_directory.cleanup()
+        output.close()
+        raise
     if process.is_alive():
         process.terminate()
         process.join()
@@ -302,10 +355,11 @@ def _crawl_worker(
             raise RuntimeError("Crawler did not produce request statistics")
         result.update(
             resources=list(spider.resources.values()),
-            request_count=int(crawler.stats.get_value("downloader/request_count", 0)),
+            request_count=spider.actual_request_count,
             response_count=int(crawler.stats.get_value("downloader/response_count", 0)),
             visited_urls=sorted(spider.visited),
             outcome="succeeded" if spider.pages else "failed",
+            requested_urls=sorted(spider.requested),
         )
 
     try:
@@ -354,3 +408,274 @@ def acquire_registered_distribution(
         storage_id=storage_id,
         **limits,
     )
+
+
+def acquire_selected_candidate(
+    registry: Any,
+    connection_factory: Any,
+    *,
+    candidate: dict[str, Any],
+    source_id: UUID,
+    dataset_id: UUID,
+    storage_id: UUID,
+    distribution_id: UUID | None = None,
+    max_bytes: int = 100_000_000,
+    retries: int = 2,
+    timeout_seconds: float = 30,
+) -> dict[str, Any]:
+    """Persist one explicitly selected candidate through acquisition and asset finalization."""
+    selected_url = candidate.get("url")
+    parsed = urlsplit(selected_url) if isinstance(selected_url, str) else None
+    if (
+        parsed is None
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
+        raise ValueError("Selected candidate must have a credential-free HTTP(S) URL")
+    if not isinstance(selected_url, str):
+        raise ValueError("Selected candidate URL is required")
+    if not 1 <= max_bytes <= 100_000_000 or not 0 <= retries <= 5 or timeout_seconds <= 0:
+        raise ValueError("Acquisition limits are outside supported bounds")
+    if candidate.get("resource_type") != "download":
+        raise ValueError("Only an explicitly selected download candidate can be acquired")
+    with connection_factory() as connection:
+        source = (
+            connection.execute(select(sources).where(sources.c.id == source_id))
+            .mappings()
+            .one_or_none()
+        )
+        root = registry.get_storage_root(connection, storage_id)
+        distribution = None
+        if distribution_id is not None:
+            distribution = (
+                connection.execute(
+                    select(distributions).where(distributions.c.id == distribution_id)
+                )
+                .mappings()
+                .one_or_none()
+            )
+    if source is None or root is None:
+        raise RegistryError("Selected source or storage root is unknown")
+    if distribution_id is not None and (
+        distribution is None
+        or distribution["dataset_id"] != dataset_id
+        or distribution["source_id"] != source_id
+    ):
+        raise RegistryError("Selected distribution must belong to the selected source and dataset")
+    selected_host = parsed.hostname.lower()
+    if distribution is not None and distribution["access_url"] != selected_url:
+        raise RegistryError("Selected candidate URL does not match the associated distribution")
+
+    acquisition_id, asset_id, location_id = uuid4(), uuid4(), uuid4()
+    filename = PurePosixPath(parsed.path).name or f"{asset_id}.bin"
+    relative_path = f"web/{source_id}/{asset_id}/{filename}"
+    started = datetime.now(UTC)
+    source_reference = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    with connection_factory() as connection, connection.begin():
+        registry.start_acquisition(
+            connection,
+            identity=acquisition_id,
+            source_id=source_id,
+            dataset_id=dataset_id,
+            distribution_id=distribution_id,
+            storage_id=storage_id,
+            requested_url=source_reference,
+            started_at=started,
+        )
+    staging = None
+    response_metadata: dict[str, Any] = {
+        "method": "scrapy_response" if candidate.get("response_path") else "direct_http",
+        "status": candidate.get("status"),
+        "content_type": candidate.get("content_type", "application/octet-stream"),
+        "candidate_url": source_reference,
+        "request_count": 0,
+    }
+    for header, field in (("etag", "etag"), ("last_modified", "last_modified")):
+        value = candidate.get(header)
+        if isinstance(value, str):
+            response_metadata[field] = value
+    try:
+        request_attempts = 0
+        staging = create_staging_file(root)
+        candidate_path = candidate.get("response_path")
+        if isinstance(candidate_path, str):
+            with Path(candidate_path).open("rb") as stream:
+                size = stage_stream(staging, stream)
+            if size > max_bytes:
+                raise ValueError("Selected response exceeds configured size limit")
+        else:
+            import httpx
+
+            size = 0
+            attempt = 0
+            redirects = 0
+            current_url = selected_url
+            while attempt <= retries:
+                try:
+                    with (
+                        httpx.Client(
+                            timeout=timeout_seconds,
+                            follow_redirects=False,
+                            trust_env=False,
+                            headers={"Accept-Encoding": "identity"},
+                        ) as client,
+                        client.stream("GET", current_url) as response,
+                    ):
+                        request_attempts += 1
+                        if response.is_redirect:
+                            resolved = response.url.join(response.headers["location"])
+                            target_host = resolved.host.lower() if resolved.host else ""
+                            if target_host != selected_host or (
+                                parsed.scheme == "https" and resolved.scheme != "https"
+                            ):
+                                raise ValueError(
+                                    "Selected resource redirects outside its allowed host"
+                                )
+                            redirects += 1
+                            if redirects > 5:
+                                raise ValueError("Selected resource exceeds redirect limit")
+                            current_url = str(resolved)
+                            continue
+                        if (
+                            response.status_code in {408, 425, 429, 500, 502, 503, 504}
+                            and attempt < retries
+                        ):
+                            time.sleep(min(0.25 * (2**attempt), 2))
+                            attempt += 1
+                            continue
+                        response.raise_for_status()
+                        length = response.headers.get("content-length")
+                        if length is not None and int(length) > max_bytes:
+                            raise ValueError("Selected response exceeds configured size limit")
+                        with staging.path.open("wb") as destination:
+                            for block in response.iter_bytes(1024 * 1024):
+                                size += len(block)
+                                if size > max_bytes:
+                                    raise ValueError(
+                                        "Selected response exceeds configured size limit"
+                                    )
+                                destination.write(block)
+                            destination.flush()
+                            os.fsync(destination.fileno())
+                        response_metadata.update(
+                            status=response.status_code,
+                            content_type=response.headers.get(
+                                "content-type", "application/octet-stream"
+                            ),
+                        )
+                        response_metadata["request_count"] = request_attempts
+                        for header, field in (
+                            ("etag", "etag"),
+                            ("last-modified", "last_modified"),
+                        ):
+                            if value := response.headers.get(header):
+                                response_metadata[field] = value
+                        break
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                    if attempt >= retries:
+                        raise
+                    time.sleep(min(0.25 * (2**attempt), 2))
+                    attempt += 1
+            else:
+                raise ValueError("Selected resource exceeded redirect or retry limits")
+        digest = hashlib.sha256()
+        observed_size = 0
+        with staging.path.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                observed_size += len(block)
+                digest.update(block)
+        response_metadata["acquisition_ref"] = str(acquisition_id)
+        response_metadata["byte_size"] = observed_size
+        response_metadata["sha256"] = digest.hexdigest()
+        with connection_factory() as connection, connection.begin():
+            registry.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(asset_id),
+                    "dataset_ref": str(dataset_id),
+                    "acquisition_ref": str(acquisition_id),
+                    "role": "original",
+                    "original_filename": filename,
+                    "media_type": str(response_metadata["content_type"]).split(";", 1)[0],
+                    "byte_size": observed_size,
+                    "integrity": {"status": "unverified", "verification_scope": "none"},
+                    "provenance_refs": [f"acquisition://{acquisition_id}"],
+                    "relationships": [],
+                    "state": "staging",
+                },
+            )
+            registry.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(location_id),
+                    "asset_ref": str(asset_id),
+                    "storage_ref": str(storage_id),
+                    "relative_path": relative_path,
+                    "availability": "available",
+                    "integrity_status": "unverified",
+                },
+            )
+            if distribution_id is not None:
+                registry.link_distribution(connection, asset_id, distribution_id)
+        finalized = finalize_staged_asset(
+            registry, connection_factory, asset_id=asset_id, location_id=location_id, staged=staging
+        )
+        registry.finish_acquisition(
+            connection_factory,
+            acquisition_id,
+            status="succeeded",
+            completed_at=datetime.now(UTC),
+            asset_id=asset_id,
+            byte_size=finalized.observed_byte_size,
+            sha256=finalized.observed_sha256,
+            response_metadata=response_metadata,
+        )
+        return {
+            "acquisition_id": acquisition_id,
+            "asset_id": asset_id,
+            "location_id": location_id,
+            "byte_size": finalized.observed_byte_size,
+            "sha256": finalized.observed_sha256,
+            "integrity_status": finalized.integrity_status,
+            "source_id": source_id,
+            "dataset_id": dataset_id,
+            "distribution_id": distribution_id,
+            "request_count": request_attempts,
+            "reused": False,
+        }
+    except Exception as error:
+        if staging is not None:
+            with suppress(OSError):
+                discard_staged_file(root, staging)
+        with suppress(Exception):
+            with connection_factory() as connection:
+                partial = registry.get_asset(connection, asset_id)
+            if partial is not None and partial.state == "staging":
+                registry.transition_asset(
+                    connection_factory, asset_id, expected_state="staging", state="incomplete"
+                )
+        failure_category = (
+            "http"
+            if isinstance(error, ValueError)
+            else "registry"
+            if isinstance(error, RegistryError)
+            else "storage"
+        )
+        with suppress(Exception):
+            registry.finish_acquisition(
+                connection_factory,
+                acquisition_id,
+                status="failed",
+                completed_at=datetime.now(UTC),
+                failure_category=failure_category,
+                response_metadata=response_metadata,
+            )
+        if isinstance(error, (ValueError, RegistryError)):
+            raise
+        raise RuntimeError(
+            "Web candidate acquisition failed; inspect the sanitized attempt record"
+        ) from None

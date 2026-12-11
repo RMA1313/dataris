@@ -78,12 +78,9 @@ def web_site():  # type: ignore[no-untyped-def]
 
 
 def _limits(host: str, **overrides: Any) -> WebCrawlLimits:
-    return WebCrawlLimits(
-        allowed_domains=(host,),
-        download_delay=0,
-        obey_robots_txt=False,
-        **overrides,
-    )
+    values = {"allowed_domains": (host,), "download_delay": 0, "obey_robots_txt": False}
+    values.update(overrides)
+    return WebCrawlLimits(**values)
 
 
 def test_discovers_relative_links_deduplicates_and_preserves_download_bytes(web_site) -> None:  # type: ignore[no-untyped-def]
@@ -114,6 +111,8 @@ def test_scope_depth_and_request_limits_are_enforced(web_site) -> None:  # type:
     assert all(item["depth"] <= 1 for item in shallow["resources"])
     limited = discover_web_resources([base + "/"], limits=_limits("127.0.0.1", max_requests=2))
     assert limited["request_count"] <= 2
+    with pytest.raises(ValueError, match="Actual HTTP request budget"):
+        _limits("127.0.0.1", max_requests=3, max_attempts=2).validate()
 
 
 def test_redirects_failures_and_partial_crawl_are_reported(web_site) -> None:  # type: ignore[no-untyped-def]
@@ -132,3 +131,16 @@ def test_redirects_failures_and_partial_crawl_are_reported(web_site) -> None:  #
 def test_limits_require_explicit_domain_policy() -> None:
     with pytest.raises(ValueError, match="allowed domains"):
         discover_web_resources(["https://example.org/"], limits=WebCrawlLimits(allowed_domains=()))
+
+
+def test_request_budget_counts_robots_and_retries(web_site) -> None:  # type: ignore[no-untyped-def]
+    base, counts = web_site
+    result = discover_web_resources(
+        [base + "/"],
+        limits=_limits(
+            "127.0.0.1", obey_robots_txt=True, max_requests=2, max_attempts=4, retries=1
+        ),
+    )
+    assert result["request_count"] <= 4
+    assert counts.get("/robots.txt", 0) <= 1
+    close_web_crawl(result)
