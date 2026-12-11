@@ -1,0 +1,466 @@
+"""Typed persistence operations for logical assets and configured storage roots."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
+
+from dataris.registry import (
+    IdentityConflictError,
+    RegistryError,
+    RegistryValidationError,
+    asset_distributions,
+    asset_locations,
+    assets,
+    distributions,
+    registry_identities,
+    storage_roots,
+)
+from dataris.validation import SchemaRegistry
+
+if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.engine.row import RowMapping
+
+_STORAGE_CONTRACT = "https://dataris.invalid/schemas/storage.schema.json"
+_ASSET_CONTRACT = "https://dataris.invalid/schemas/asset.schema.json"
+_LOCATION_CONTRACT = "https://dataris.invalid/schemas/asset-location.schema.json"
+_MAX_PAGE_SIZE = 200
+
+
+@dataclass(frozen=True)
+class StorageRootRecord:
+    id: UUID
+    storage_type: str
+    role: str
+    configuration: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class AssetRecord:
+    id: UUID
+    dataset_id: UUID | None
+    release_id: UUID | None
+    snapshot_id: UUID | None
+    role: str
+    original_filename: str | None
+    media_type: str | None
+    byte_size: int
+    integrity: Mapping[str, Any]
+    provenance_refs: tuple[str, ...]
+    relationships: tuple[Mapping[str, Any], ...]
+    state: str
+    metadata: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class AssetLocationRecord:
+    id: UUID
+    asset_id: UUID
+    storage_id: UUID
+    relative_path: str
+    availability: str
+    integrity_status: str
+    verification: Mapping[str, Any] | None
+
+
+class AssetRegistry:
+    """Persist contract-validated asset records in caller-owned transactions."""
+
+    def __init__(self, validator: SchemaRegistry | None = None) -> None:
+        self._validator = validator or SchemaRegistry()
+
+    def register_storage_root(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> StorageRootRecord:
+        self._validate(_STORAGE_CONTRACT, document)
+        _reject_secrets(document)
+        _validate_storage_root(document)
+        identity = UUID(str(document["storage_id"]))
+        values = {
+            "storage_type": document["type"],
+            "role": document["role"],
+            "configuration": dict(document),
+        }
+        try:
+            with connection.begin_nested():
+                _claim_identity(connection, identity, "storage")
+                connection.execute(
+                    pg_insert(storage_roots)
+                    .values(id=identity, **values)
+                    .on_conflict_do_nothing(index_elements=[storage_roots.c.id])
+                )
+                row = (
+                    connection.execute(
+                        select(storage_roots)
+                        .where(storage_roots.c.id == identity)
+                        .with_for_update()
+                    )
+                    .mappings()
+                    .one()
+                )
+                if any(row[key] != value for key, value in values.items()):
+                    raise IdentityConflictError(
+                        f"Storage root {identity} has conflicting configuration"
+                    )
+        except IntegrityError as error:
+            raise IdentityConflictError(
+                f"Storage root {identity} conflicts with stored data"
+            ) from error
+        return _storage_record(row)
+
+    def get_storage_root(self, connection: Connection, identity: UUID) -> StorageRootRecord | None:
+        row = (
+            connection.execute(select(storage_roots).where(storage_roots.c.id == identity))
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else _storage_record(row)
+
+    def register_asset(self, connection: Connection, document: Mapping[str, Any]) -> AssetRecord:
+        self._validate(_ASSET_CONTRACT, document)
+        _reject_secrets(document)
+        identity = UUID(str(document["asset_id"]))
+        values = {
+            "dataset_id": _uuid_or_none(document.get("dataset_ref")),
+            "release_id": _uuid_or_none(document.get("release_ref")),
+            "snapshot_id": _uuid_or_none(document.get("snapshot_ref")),
+            "role": document["role"],
+            "original_filename": document.get("original_filename"),
+            "media_type": document.get("media_type"),
+            "byte_size": document["byte_size"],
+            "integrity": dict(document["integrity"]),
+            "provenance_refs": list(document["provenance_refs"]),
+            "relationships": list(document["relationships"]),
+            "state": document["state"],
+            "metadata": dict(document.get("metadata", {})),
+        }
+        if (values["release_id"] is not None or values["snapshot_id"] is not None) and values[
+            "dataset_id"
+        ] is None:
+            raise RegistryValidationError(
+                "Release and snapshot references require a dataset reference"
+            )
+        try:
+            with connection.begin_nested():
+                _claim_identity(connection, identity, "asset")
+                connection.execute(
+                    pg_insert(assets)
+                    .values(id=identity, **values)
+                    .on_conflict_do_nothing(index_elements=[assets.c.id])
+                )
+                row = (
+                    connection.execute(
+                        select(assets).where(assets.c.id == identity).with_for_update()
+                    )
+                    .mappings()
+                    .one()
+                )
+                if any(row[key] != value for key, value in values.items() if key != "metadata"):
+                    raise IdentityConflictError(
+                        f"Asset {identity} has conflicting registration metadata"
+                    )
+        except IntegrityError as error:
+            raise RegistryError(
+                f"Asset {identity} has an invalid or cross-dataset reference"
+            ) from error
+        return _asset_record(row)
+
+    def get_asset(self, connection: Connection, identity: UUID) -> AssetRecord | None:
+        row = (
+            connection.execute(select(assets).where(assets.c.id == identity))
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else _asset_record(row)
+
+    def update_asset_metadata(
+        self, connection: Connection, identity: UUID, *, metadata: Mapping[str, Any]
+    ) -> AssetRecord:
+        _reject_secrets(metadata)
+        row = (
+            connection.execute(
+                update(assets)
+                .where(assets.c.id == identity)
+                .values(metadata=dict(metadata), updated_at=func.now())
+                .returning(assets)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise RegistryError(f"Unknown asset identity {identity}")
+        return _asset_record(row)
+
+    def register_location(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> AssetLocationRecord:
+        self._validate(_LOCATION_CONTRACT, document)
+        validate_relative_path(document["relative_path"])
+        identity = UUID(str(document["location_id"]))
+        asset_id = UUID(str(document["asset_ref"]))
+        storage_id = UUID(str(document["storage_ref"]))
+        path = document["relative_path"]
+        with connection.begin_nested():
+            root = (
+                connection.execute(
+                    select(storage_roots).where(storage_roots.c.id == storage_id).with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if root is None:
+                raise RegistryError(f"Unknown storage root {storage_id}")
+            if (
+                connection.execute(
+                    select(assets.c.id).where(assets.c.id == asset_id)
+                ).scalar_one_or_none()
+                is None
+            ):
+                raise RegistryError(f"Unknown asset identity {asset_id}")
+            if _windows_root(root["configuration"]):
+                existing = connection.execute(
+                    select(asset_locations.c.relative_path)
+                    .where(asset_locations.c.storage_id == storage_id)
+                    .with_for_update()
+                )
+                for (existing_path,) in existing:
+                    if existing_path.casefold() == path.casefold():
+                        raise IdentityConflictError(
+                            "Storage location path already exists under Windows case rules"
+                        )
+            values = {
+                "asset_id": asset_id,
+                "storage_id": storage_id,
+                "relative_path": path,
+                "availability": document["availability"],
+                "integrity_status": document["integrity_status"],
+                "verification": document.get("verification"),
+            }
+            _claim_identity(connection, identity, "asset_location")
+            connection.execute(
+                pg_insert(asset_locations)
+                .values(id=identity, **values)
+                .on_conflict_do_nothing(index_elements=[asset_locations.c.id])
+            )
+            row = (
+                connection.execute(
+                    select(asset_locations)
+                    .where(asset_locations.c.id == identity)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if any(row[key] != value for key, value in values.items()):
+                raise IdentityConflictError(f"Location {identity} has conflicting metadata")
+        return _location_record(row)
+
+    def list_locations(self, connection: Connection, asset_id: UUID) -> list[AssetLocationRecord]:
+        rows = connection.execute(
+            select(asset_locations)
+            .where(asset_locations.c.asset_id == asset_id)
+            .order_by(
+                asset_locations.c.storage_id, asset_locations.c.relative_path, asset_locations.c.id
+            )
+        ).mappings()
+        return [_location_record(row) for row in rows]
+
+    def list_dataset_assets(
+        self, connection: Connection, dataset_id: UUID, *, limit: int = 100, offset: int = 0
+    ) -> list[AssetRecord]:
+        _validate_page(limit, offset)
+        rows = connection.execute(
+            select(assets)
+            .where(assets.c.dataset_id == dataset_id)
+            .order_by(assets.c.id)
+            .limit(limit)
+            .offset(offset)
+        ).mappings()
+        return [_asset_record(row) for row in rows]
+
+    def get_checksum(self, connection: Connection, identity: UUID) -> Mapping[str, Any] | None:
+        row = connection.execute(
+            select(assets.c.integrity).where(assets.c.id == identity)
+        ).scalar_one_or_none()
+        if row is None:
+            return None
+        evidence = row
+        if evidence.get("observed_sha256"):
+            return {
+                "algorithm": "sha256",
+                "value": evidence["observed_sha256"],
+                "source": "observed",
+            }
+        if evidence.get("expected_sha256"):
+            return {
+                "algorithm": "sha256",
+                "value": evidence["expected_sha256"],
+                "source": "declared",
+            }
+        return None
+
+    def link_distribution(
+        self, connection: Connection, asset_id: UUID, distribution_id: UUID
+    ) -> None:
+        asset = connection.execute(
+            select(assets.c.dataset_id).where(assets.c.id == asset_id)
+        ).scalar_one_or_none()
+        distribution = connection.execute(
+            select(distributions.c.dataset_id).where(distributions.c.id == distribution_id)
+        ).scalar_one_or_none()
+        if asset is None or distribution is None or asset != distribution:
+            raise RegistryError("Asset and distribution must exist and belong to the same dataset")
+        connection.execute(
+            pg_insert(asset_distributions)
+            .values(dataset_id=asset, asset_id=asset_id, distribution_id=distribution_id)
+            .on_conflict_do_nothing()
+        )
+
+    def _validate(self, contract: str, document: Mapping[str, Any]) -> None:
+        try:
+            self._validator.validate(contract, dict(document))
+        except (ValueError, KeyError) as error:
+            raise RegistryValidationError(str(error)) from error
+
+
+def validate_relative_path(path: str) -> None:
+    """Enforce the portable asset-location path rules; containment remains unverified."""
+    if not isinstance(path, str) or not path or path.strip() != path:
+        raise RegistryValidationError("Asset location path is empty or has surrounding whitespace")
+    if path.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", path) or "\\" in path:
+        raise RegistryValidationError("Asset location path must be relative and use '/' separators")
+    if any(ord(char) < 32 or ord(char) == 127 for char in path):
+        raise RegistryValidationError("Asset location path contains a control character")
+    parts = path.split("/")
+    if any(
+        part in ("", ".", "..") or part != part.strip() or part.endswith((".", " "))
+        for part in parts
+    ):
+        raise RegistryValidationError("Asset location path contains an invalid component")
+
+
+def _claim_identity(connection: Connection, identity: UUID, kind: str) -> None:
+    connection.execute(
+        pg_insert(registry_identities)
+        .values(id=identity, kind=kind)
+        .on_conflict_do_nothing(index_elements=[registry_identities.c.id])
+    )
+    owner = connection.execute(
+        select(registry_identities.c.kind)
+        .where(registry_identities.c.id == identity)
+        .with_for_update()
+    ).scalar_one()
+    if owner != kind:
+        raise IdentityConflictError(
+            f"Canonical identity {identity} is already registered as {owner}"
+        )
+
+
+def _reject_secrets(value: Any) -> None:
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            lowered = str(key).lower()
+            if any(term in lowered for term in ("password", "token", "authorization")):
+                raise RegistryValidationError("Secret-bearing fields are prohibited")
+            if (
+                any(term in lowered for term in ("secret", "credential"))
+                and child not in (None, "")
+                and not (isinstance(child, str) and child.startswith("${") and child.endswith("}"))
+            ):
+                raise RegistryValidationError("Secret values are prohibited")
+            _reject_secrets(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_secrets(child)
+
+
+def _uuid_or_none(value: Any) -> UUID | None:
+    return UUID(str(value)) if value is not None else None
+
+
+def _windows_root(configuration: Mapping[str, Any]) -> bool:
+    root = configuration.get("root", {})
+    uri = root.get("uri", "") if isinstance(root, Mapping) else ""
+    return uri.startswith("\\\\") or bool(
+        re.match(r"^(?:file:///)?[A-Za-z]:[\\/]|^file://[^/]+", uri, re.IGNORECASE)
+    )
+
+
+def _validate_storage_root(document: Mapping[str, Any]) -> None:
+    if document["type"] == "object_storage":
+        raise RegistryValidationError(
+            "Object storage roots are outside this task's managed filesystem operations"
+        )
+    root = document["root"]
+    uri = root["uri"]
+    variable = root.get("environment_variable")
+    fallback = root.get("fallback_uri")
+    configured = fallback if variable and fallback is not None else uri if not variable else None
+    if configured is None:
+        return
+    if configured.startswith("file://"):
+        if not _absolute_file_uri(configured):
+            raise RegistryValidationError("Filesystem root URI must identify an absolute path")
+    elif not (re.match(r"^[A-Za-z]:[\\/]", configured) or configured.startswith(("\\\\", "/"))):
+        raise RegistryValidationError(
+            "Filesystem root must be an absolute Windows, UNC, or POSIX path"
+        )
+
+
+def _absolute_file_uri(value: str) -> bool:
+    return bool(
+        re.match(r"^file:///[^?#]+$", value, re.IGNORECASE)
+        or re.match(r"^file://[^/]+/[^?#]+$", value, re.IGNORECASE)
+    )
+
+
+def _validate_page(limit: int, offset: int) -> None:
+    if (
+        isinstance(limit, bool)
+        or not 1 <= limit <= _MAX_PAGE_SIZE
+        or isinstance(offset, bool)
+        or offset < 0
+    ):
+        raise ValueError(f"Pagination requires limit 1..{_MAX_PAGE_SIZE} and a non-negative offset")
+
+
+def _storage_record(row: RowMapping) -> StorageRootRecord:
+    return StorageRootRecord(row["id"], row["storage_type"], row["role"], row["configuration"])
+
+
+def _asset_record(row: RowMapping) -> AssetRecord:
+    return AssetRecord(
+        row["id"],
+        row["dataset_id"],
+        row["release_id"],
+        row["snapshot_id"],
+        row["role"],
+        row["original_filename"],
+        row["media_type"],
+        row["byte_size"],
+        row["integrity"],
+        tuple(row["provenance_refs"]),
+        tuple(row["relationships"]),
+        row["state"],
+        row["metadata"],
+    )
+
+
+def _location_record(row: RowMapping) -> AssetLocationRecord:
+    return AssetLocationRecord(
+        row["id"],
+        row["asset_id"],
+        row["storage_id"],
+        row["relative_path"],
+        row["availability"],
+        row["integrity_status"],
+        row["verification"],
+    )

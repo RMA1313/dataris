@@ -13,7 +13,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M00 | Engineering Foundation | done |
 | M01 | Repository & Runtime | done |
 | M02 | Source & Dataset Registry | done |
-| M03 | Storage & Asset Management | not started |
+| M03 | Storage & Asset Management | in progress |
 | M04 | Acquisition Toolkit | not started |
 | M05 | Bronze Pipeline | not started |
 | M06 | Continuous Delivery | not started |
@@ -60,7 +60,19 @@ M02-T03 completes read-only canonical/verified-identifier resolution with explic
 
 M02-T04 completes project-isolated configuration and source/dataset associations with read-only reconciliation previews and transactional application. PostgreSQL 17 verified empty-to-head and 0003-to-0004 upgrades with preserved data, repeated upgrades, single head, metadata drift, migration constraints, project isolation, concurrent idempotency, stale-preview revalidation, rollback, and secret-safe diagnostics. Integration and coverage suite: 178 passed; offline suite: 159 passed with 19 expected infrastructure skips. No dependencies added.
 
-M02-T05 completes validated multi-entity registry bundles, read-only plans, transactional and idempotent apply, bounded list/show/resolve commands, and verified source registration for FAO AGROVOC, Eurostat FIGARO, UN Comtrade, and CONAB historical grains. The standardized verification entry point passed 163 offline tests and 21 PostgreSQL 17 integration tests with no mandatory skips. Migration checks cover empty-to-head and previous-revision upgrades with preserved data, repeated upgrades, one head, metadata drift, deterministic historical revisions, and transactional failure recovery. CLI subprocess verification covers actual persistence, shared datasets, unresolved references, identifier conflicts, rollback, secret-safe diagnostics, and repeated apply. All publisher versions, access conditions, and redistribution permissions remain unknown where the cited official portal evidence does not establish them; portal references remain distinct from downloadable distributions. No dependencies were added. M02 is complete; M03 remains not started.
+M02-T05 completes validated multi-entity registry bundles, read-only plans, transactional and idempotent apply, bounded list/show/resolve commands, and verified source registration for FAO AGROVOC, Eurostat FIGARO, UN Comtrade, and CONAB historical grains. The standardized verification entry point passed 163 offline tests and 21 PostgreSQL 17 integration tests with no mandatory skips. Migration checks cover empty-to-head and previous-revision upgrades with preserved data, repeated upgrades, one head, metadata drift, deterministic historical revisions, and transactional failure recovery. CLI subprocess verification covers actual persistence, shared datasets, unresolved references, identifier conflicts, rollback, secret-safe diagnostics, and repeated apply. All publisher versions, access conditions, and redistribution permissions remain unknown where the cited official portal evidence does not establish them; portal references remain distinct from downloadable distributions. No dependencies were added. M02 is complete; M03 has started.
+
+## M03 — Storage & Asset Management
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| T01 | Asset Registry & Storage Roots | done |
+| T02 | Local Storage & Integrity | not started |
+| T03 | Asset Lifecycle & Finalization | not started |
+| T04 | Asset Reuse & Reconciliation | not started |
+| T05 | Storage CLI & Real Asset Pilot | not started |
+
+T01 adds canonical asset, storage-root, and location persistence with portable relative paths, integrity metadata, dataset/version constraints, and explicit distribution association. PostgreSQL 17 integration verifies idempotency, concurrent registration, rollback, migration preservation, and metadata drift. Filesystem access, content hashing, and physical changes remain outside this task.
 
 ## M00 — Engineering Foundation
 

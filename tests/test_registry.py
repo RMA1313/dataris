@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
+from dataris.asset_registry import AssetRegistry, validate_relative_path
 from dataris.configuration import load_yaml
 from dataris.registry import (
     IdentityConflictError,
@@ -95,6 +96,240 @@ def _project(
         "access_policy_refs": ["urn:synthetic:access-policy"],
         "usage_policy_refs": ["urn:synthetic:redistribution-policy"],
     }
+
+
+def test_asset_storage_registration_preserves_identity_and_locations(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    source_registry = Registry()
+    asset_registry = AssetRegistry()
+    dataset_id = uuid4()
+    asset_id = uuid4()
+    digest = "a" * 64
+    root_ids = [uuid4(), uuid4()]
+
+    def root_document(identity: UUID, uri: str) -> dict[str, Any]:
+        return {
+            "contract_version": "1.0",
+            "storage_id": str(identity),
+            "type": "local_filesystem",
+            "role": "preserved_data",
+            "root": {"uri": uri},
+            "access": {"read": "allowed", "write": "allowed"},
+            "capacity": {"minimum_free_bytes": 0},
+            "availability": "required",
+        }
+
+    def asset_document(
+        identity: UUID,
+        selected_dataset: UUID,
+        *,
+        filename: str = "sample.csv",
+        media_type: str = "text/csv",
+        release_id: UUID | None = None,
+    ) -> dict[str, Any]:
+        document = {
+            "contract_version": "1.0",
+            "asset_id": str(identity),
+            "dataset_ref": str(selected_dataset),
+            "role": "original",
+            "original_filename": filename,
+            "media_type": media_type,
+            "byte_size": 12,
+            "integrity": {
+                "status": "unverified",
+                "verification_scope": "none",
+                "expected_sha256": digest,
+            },
+            "provenance_refs": ["source-record://synthetic-1"],
+            "relationships": [],
+            "state": "staging",
+        }
+        if release_id is not None:
+            document["release_ref"] = str(release_id)
+        return document
+
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            source_registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            other_dataset_id = uuid4()
+            source_registry.register(connection, "dataset", _dataset(str(other_dataset_id)))
+            other_release_id = uuid4()
+            source_registry.register_release(
+                connection,
+                {"id": other_release_id, "dataset_id": other_dataset_id, "version": "synthetic-1"},
+            )
+            other_distribution_id = uuid4()
+            source_registry.register_distribution(
+                connection,
+                {
+                    "id": other_distribution_id,
+                    "dataset_id": other_dataset_id,
+                    "access_url": "https://example.invalid/synthetic.csv",
+                },
+            )
+            asset_registry.register_storage_root(
+                connection, root_document(root_ids[0], "file:///data/a")
+            )
+            asset_registry.register_storage_root(
+                connection, root_document(root_ids[1], "C:/data/b")
+            )
+            original = asset_registry.register_asset(
+                connection, asset_document(asset_id, dataset_id)
+            )
+            assert (
+                asset_registry.register_asset(connection, asset_document(asset_id, dataset_id))
+                == original
+            )
+            asset_registry.update_asset_metadata(
+                connection, asset_id, metadata={"description": "synthetic CSV"}
+            )
+            assert asset_registry.register_asset(
+                connection, asset_document(asset_id, dataset_id)
+            ).metadata == {"description": "synthetic CSV"}
+            independent = asset_registry.register_asset(
+                connection, asset_document(uuid4(), dataset_id)
+            )
+            assert independent.id != original.id
+            for filename, media_type in (
+                (
+                    "sample.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                ),
+                ("sample.rdf", "application/rdf+xml"),
+                ("sample.zip", "application/zip"),
+                ("sample.parquet", "application/vnd.apache.parquet"),
+            ):
+                asset_registry.register_asset(
+                    connection,
+                    asset_document(uuid4(), dataset_id, filename=filename, media_type=media_type),
+                )
+            assert (
+                asset_registry.get_asset(connection, asset_id).integrity["status"] == "unverified"
+            )
+            assert "verified_at" not in asset_registry.get_asset(connection, asset_id).integrity
+            assert asset_registry.get_checksum(connection, original.id) == {
+                "algorithm": "sha256",
+                "value": digest,
+                "source": "declared",
+            }
+            locations = []
+            for root_id, location_id, path in (
+                (root_ids[0], uuid4(), "csv/sample.csv"),
+                (root_ids[1], uuid4(), "replica/sample.csv"),
+            ):
+                locations.append(
+                    asset_registry.register_location(
+                        connection,
+                        {
+                            "contract_version": "1.0",
+                            "location_id": str(location_id),
+                            "asset_ref": str(asset_id),
+                            "storage_ref": str(root_id),
+                            "relative_path": path,
+                            "availability": "available",
+                            "integrity_status": "unverified",
+                        },
+                    )
+                )
+            assert len(asset_registry.list_locations(connection, asset_id)) == 2
+            assert len(asset_registry.list_dataset_assets(connection, dataset_id)) == 6
+            assert locations[0].asset_id == locations[1].asset_id == asset_id
+            assert asset_registry.get_asset(connection, asset_id).id == asset_id
+            assert asset_registry.get_storage_root(connection, root_ids[0]).id == root_ids[0]
+            with pytest.raises(RegistryError):
+                asset_registry.link_distribution(connection, asset_id, other_distribution_id)
+
+            conflicting_path = {
+                "contract_version": "1.0",
+                "location_id": str(uuid4()),
+                "asset_ref": str(asset_id),
+                "storage_ref": str(root_ids[1]),
+                "relative_path": "Replica/Sample.csv",
+                "availability": "available",
+                "integrity_status": "unverified",
+            }
+            with pytest.raises(IdentityConflictError):
+                asset_registry.register_location(connection, conflicting_path)
+            changed_location = {
+                "contract_version": "1.0",
+                "location_id": str(locations[0].id),
+                "asset_ref": str(asset_id),
+                "storage_ref": str(root_ids[0]),
+                "relative_path": "csv/changed.csv",
+                "availability": "available",
+                "integrity_status": "unverified",
+            }
+            with pytest.raises(IdentityConflictError):
+                asset_registry.register_location(connection, changed_location)
+
+            with pytest.raises(RegistryError):
+                asset_registry.register_asset(
+                    connection,
+                    asset_document(uuid4(), dataset_id, release_id=other_release_id),
+                )
+            invalid_location = {
+                "contract_version": "1.0",
+                "location_id": str(uuid4()),
+                "asset_ref": str(asset_id),
+                "storage_ref": str(root_ids[0]),
+                "relative_path": "../private.csv",
+                "availability": "available",
+                "integrity_status": "unverified",
+            }
+            with pytest.raises(RegistryError):
+                asset_registry.register_location(connection, invalid_location)
+            invalid_location["relative_path"] = "not-present.csv"
+            invalid_location["storage_ref"] = str(uuid4())
+            with pytest.raises(RegistryError):
+                asset_registry.register_location(connection, invalid_location)
+            assert asset_registry.get_asset(connection, uuid4()) is None
+        with engine.begin() as connection:
+            assert asset_registry.get_asset(connection, asset_id) is not None
+            assert asset_registry.get_checksum(connection, uuid4()) is None
+        concurrent_id = uuid4()
+
+        def register_concurrently() -> UUID:
+            with engine.begin() as connection:
+                return asset_registry.register_asset(
+                    connection, asset_document(concurrent_id, dataset_id)
+                ).id
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(lambda _: register_concurrently(), range(4)))
+        assert results == [concurrent_id] * 4
+        rolled_back_id = uuid4()
+        with (
+            pytest.raises(RuntimeError, match="rollback probe"),
+            engine.begin() as connection,
+        ):
+            asset_registry.register_asset(connection, asset_document(rolled_back_id, dataset_id))
+            raise RuntimeError("rollback probe")
+        with engine.begin() as connection:
+            assert asset_registry.get_asset(connection, rolled_back_id) is None
+    finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "/etc/passwd",
+        "C:/private",
+        "\\\\server\\share",
+        "../x",
+        "a/./b",
+        "a//b",
+        "a\\b",
+        "name. ",
+    ],
+)
+def test_asset_relative_path_rejects_nonportable_components(path: str) -> None:
+    with pytest.raises(RegistryValidationError):
+        validate_relative_path(path)
 
 
 def test_project_reconciliation_isolated_and_read_only_before_apply(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -221,6 +222,7 @@ distributions = Table(
         ["source_datasets.source_id", "source_datasets.dataset_id"],
         name="fk_distributions_source_dataset",
     ),
+    UniqueConstraint("dataset_id", "id", name="uq_distributions_dataset_id"),
 )
 source_datasets = Table(
     "source_datasets",
@@ -280,6 +282,124 @@ projects = Table(
     Column("configuration", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+# Asset/storage tables are declared here so the registry metadata remains the single
+# Alembic drift target. Typed operations live in asset_registry.py.
+storage_roots = Table(
+    "storage_roots",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("storage_type", String(32), nullable=False),
+    Column("role", String(32), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "storage_type IN ('local_filesystem', 'network_filesystem', 'object_storage')",
+        name="ck_storage_roots_type",
+    ),
+)
+assets = Table(
+    "assets",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("dataset_id", Uuid(as_uuid=True)),
+    Column("release_id", Uuid(as_uuid=True)),
+    Column("snapshot_id", Uuid(as_uuid=True)),
+    Column("role", String(32), nullable=False),
+    Column("original_filename", String),
+    Column("media_type", String(255)),
+    Column("byte_size", BigInteger, nullable=False),
+    Column("integrity", JSONB, nullable=False),
+    Column("provenance_refs", JSONB, nullable=False),
+    Column("relationships", JSONB, nullable=False),
+    Column("state", String(32), nullable=False),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    ForeignKeyConstraint(["dataset_id"], ["datasets.id"], ondelete="RESTRICT"),
+    ForeignKeyConstraint(
+        ["dataset_id", "release_id"],
+        ["dataset_releases.dataset_id", "dataset_releases.id"],
+        name="fk_assets_release_same_dataset",
+    ),
+    ForeignKeyConstraint(
+        ["dataset_id", "snapshot_id"],
+        ["dataset_snapshots.dataset_id", "dataset_snapshots.id"],
+        name="fk_assets_snapshot_same_dataset",
+    ),
+    CheckConstraint("byte_size >= 0", name="ck_assets_byte_size"),
+    CheckConstraint(
+        "role IN ('original', 'extracted', 'derived', 'supporting_evidence')", name="ck_assets_role"
+    ),
+    CheckConstraint("state IN ('staging', 'finalized', 'incomplete')", name="ck_assets_state"),
+    CheckConstraint(
+        "(release_id IS NULL OR dataset_id IS NOT NULL) AND "
+        "(snapshot_id IS NULL OR dataset_id IS NOT NULL)",
+        name="ck_assets_version_requires_dataset",
+    ),
+    UniqueConstraint("dataset_id", "id", name="uq_assets_dataset_id"),
+)
+asset_distributions = Table(
+    "asset_distributions",
+    registry_metadata,
+    Column("dataset_id", Uuid(as_uuid=True), nullable=False),
+    Column("asset_id", Uuid(as_uuid=True), nullable=False, primary_key=True),
+    Column("distribution_id", Uuid(as_uuid=True), nullable=False, primary_key=True),
+    ForeignKeyConstraint(
+        ["dataset_id", "asset_id"],
+        ["assets.dataset_id", "assets.id"],
+        name="fk_asset_distributions_asset_same_dataset",
+    ),
+    ForeignKeyConstraint(
+        ["dataset_id", "distribution_id"],
+        ["distributions.dataset_id", "distributions.id"],
+        name="fk_asset_distributions_distribution_same_dataset",
+    ),
+)
+asset_locations = Table(
+    "asset_locations",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column(
+        "storage_id",
+        Uuid(as_uuid=True),
+        ForeignKey("storage_roots.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("relative_path", String(4096), nullable=False),
+    Column("availability", String(32), nullable=False),
+    Column("integrity_status", String(32), nullable=False),
+    Column("verification", JSONB),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("storage_id", "relative_path", name="uq_asset_locations_root_path"),
+    CheckConstraint(
+        "availability IN ('available', 'missing', 'inaccessible', 'deleted')",
+        name="ck_asset_locations_availability",
+    ),
+    CheckConstraint(
+        "integrity_status IN ('unverified', 'verified', 'corrupted')",
+        name="ck_asset_locations_integrity",
+    ),
 )
 project_sources = Table(
     "project_sources",
