@@ -10,9 +10,14 @@ import pytest
 from dataris.asset_registry import StorageRootRecord
 from dataris.packaging import build_package
 from dataris.publication import PublicationError, publish_package
-from dataris.transfer import TransferError
+from dataris.transfer import TransferError, local_destination_path
 
 RCLONE = os.environ.get("DATARIS_RCLONE")
+
+
+def test_local_file_uri_resolves_encoded_path(tmp_path):
+    selected = tmp_path / "archive with spaces"
+    assert local_destination_path(selected.as_uri()) == selected.resolve()
 
 
 class FakeRclone:
@@ -91,6 +96,15 @@ class _Registry:
 
 def _publish(package: Path, destination: Path, transfer: FakeRclone, *, authorization=None):
     project_id, destination_id, subject_id, acceptance_id = (uuid4() for _ in range(4))
+    policy = authorization or {
+        "redistribution_decision": "permitted",
+        "policy_ref": str(uuid4()),
+        "project_ref": str(project_id),
+        "destination_ref": str(destination_id),
+        "authorization_ref": "auth:approved",
+        "redistribution_evidence_ref": "license:approved",
+        "acceptance_ref": str(acceptance_id),
+    }
     return publish_package(
         package,
         str(destination),
@@ -103,15 +117,21 @@ def _publish(package: Path, destination: Path, transfer: FakeRclone, *, authoriz
             "layer": "Bronze",
             "acceptance_ref": str(acceptance_id),
         },
-        authorization=authorization
-        or {
-            "permitted": True,
-            "authorization_ref": "auth:approved",
-            "redistribution_evidence_ref": "license:approved",
-            "acceptance_ref": str(acceptance_id),
-        },
+        authorization=policy,
         rclone=transfer,
     )
+
+
+def _authorization_for_result(result):
+    return {
+        "redistribution_decision": result.evidence["redistribution_decision"],
+        "policy_ref": result.evidence["policy_ref"],
+        "project_ref": result.evidence["publication"]["project_ref"],
+        "destination_ref": result.evidence["publication"]["destination_ref"],
+        "authorization_ref": result.evidence["authorization_ref"],
+        "redistribution_evidence_ref": result.evidence["redistribution_evidence_ref"],
+        "acceptance_ref": result.evidence["acceptance_ref"],
+    }
 
 
 def test_publish_verifies_then_reuses_immutable_package(tmp_path):
@@ -125,12 +145,7 @@ def test_publish_verifies_then_reuses_immutable_package(tmp_path):
         project_ref=__import__("uuid").UUID(first.evidence["publication"]["project_ref"]),
         destination_ref=__import__("uuid").UUID(first.evidence["publication"]["destination_ref"]),
         subject=first.evidence["publication"]["subject"],
-        authorization={
-            "permitted": True,
-            "authorization_ref": "auth:approved",
-            "redistribution_evidence_ref": "license:approved",
-            "acceptance_ref": first.evidence["publication"]["subject"]["acceptance_ref"],
-        },
+        authorization=_authorization_for_result(first),
         rclone=transfer,
     )
     assert (
@@ -175,12 +190,7 @@ def test_existing_incomplete_destination_is_conflict(tmp_path):
                 first.evidence["publication"]["destination_ref"]
             ),
             subject=first.evidence["publication"]["subject"],
-            authorization={
-                "permitted": True,
-                "authorization_ref": "auth:approved",
-                "redistribution_evidence_ref": "license:approved",
-                "acceptance_ref": first.evidence["publication"]["subject"]["acceptance_ref"],
-            },
+            authorization=_authorization_for_result(first),
             rclone=FakeRclone(),
         )
 
@@ -188,8 +198,13 @@ def test_existing_incomplete_destination_is_conflict(tmp_path):
 def test_authorization_denial_blocks_before_transfer(tmp_path):
     package = _package(tmp_path)
     transfer = FakeRclone()
-    with pytest.raises(PublicationError, match="authorization"):
-        _publish(package, tmp_path / "archive", transfer, authorization={"permitted": False})
+    with pytest.raises(PublicationError, match="affirmative"):
+        _publish(
+            package,
+            tmp_path / "archive",
+            transfer,
+            authorization={"redistribution_decision": "unknown"},
+        )
     assert transfer.calls == 0
 
 
@@ -217,12 +232,7 @@ def test_native_rclone_local_publication_and_reuse(tmp_path):
         project_ref=__import__("uuid").UUID(first.evidence["publication"]["project_ref"]),
         destination_ref=__import__("uuid").UUID(first.evidence["publication"]["destination_ref"]),
         subject=first.evidence["publication"]["subject"],
-        authorization={
-            "permitted": True,
-            "authorization_ref": "auth:approved",
-            "redistribution_evidence_ref": "license:approved",
-            "acceptance_ref": first.evidence["publication"]["subject"]["acceptance_ref"],
-        },
+        authorization=_authorization_for_result(first),
         rclone=transfer,
     )
     assert first.publication_completed and first.integrity_verified
@@ -259,7 +269,10 @@ def test_native_rclone_failed_copy_preserves_package_and_retry_succeeds(tmp_path
         "acceptance_ref": str(acceptance_id),
     }
     authorization = {
-        "permitted": True,
+        "redistribution_decision": "permitted",
+        "policy_ref": str(uuid4()),
+        "project_ref": str(project_id),
+        "destination_ref": str(destination_id),
         "authorization_ref": "auth:approved",
         "redistribution_evidence_ref": "license:approved",
         "acceptance_ref": str(acceptance_id),

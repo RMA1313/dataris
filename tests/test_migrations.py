@@ -284,7 +284,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0007_api_checkpoints"
+                == "0009_operational_delivery"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -308,6 +308,11 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "assets",
                 "asset_distributions",
                 "asset_locations",
+                "processing_executions",
+                "packages",
+                "delivery_destinations",
+                "delivery_publications",
+                "delivery_attempts",
             }
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         for arguments in (
@@ -372,7 +377,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0007_api_checkpoints"
+            assert revision == "0009_operational_delivery"
             assert (  # noqa: S608 - generated test schema identifier
                 connection.execute(
                     text(f'SELECT count(*) FROM "{schema}".datasets')  # noqa: S608
@@ -425,7 +430,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 20
+            assert rows == 25
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

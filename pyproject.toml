@@ -12,6 +12,8 @@ dependencies = [
     "alembic==1.16.5",
     "httpx==0.29.0",
     "scrapy==2.14.1",
+    "bagit==1.9.0",
+    "frictionless==5.21.0",
 ]
 
 [project.scripts]

@@ -119,6 +119,28 @@ dataris web discover --seed https://example.org/data/ --allowed-domain example.o
 
 The source records use official references: [FAO AIMS documents AGROVOC access and language-specific CC BY IGO 3.0 licensing](https://aims.fao.org/standards/agrovoc/access-agrovoc); [Eurostat documents FIGARO tables and their publication context](https://ec.europa.eu/eurostat/en/web/esa-supply-use-input-tables/information-data); [UN Comtrade documents its portal and public API limits](https://comtrade.un.org/en/api-docs); and [CONAB identifies its Brazilian grain harvest service](https://antigo.conab.gov.br/institucional/normativos/politicas-planos-e-cartas/item/download/28551_cd0428d3df1f99eab6b28bd53ae0d765). The AGROVOC Core archive is recorded as a direct distribution based on the FAO download link; its formal release identity, publisher checksum, and redistribution authorization remain unknown.
 
+### Packages and operational delivery
+
+Package construction selects finalized, fully verified assets and registers the validated BagIt/Data Package using its stable fingerprint. The package subject and project are recorded with selected asset IDs, local package location, manifest SHA-256, and validation result. Inspection revalidates the package files against the registered fingerprint.
+
+```powershell
+dataris package --database-config .\database.yml build --project-id <project-uuid> --subject .\subject.json --asset-id <asset-uuid> --destination-root .\packages --json
+dataris package --database-config .\database.yml inspect <package-uuid> --json
+dataris package --database-config .\database.yml validate .\packages\<fingerprint> --json
+```
+
+Destinations must appear in the persisted project configuration. Register the destination with its existing `delivery_policy` contract, including `redistribution_decision` (`permitted`, `denied`, or `unknown`), scoped datasets/layers/versions, and authorization and redistribution evidence references. Only an explicit `permitted` decision matching the registered package subject can reach rclone. Unknown and out-of-scope requests are persisted as blocked attempts. A `configuration.rclone_config_env` value may name an environment variable containing the path to an rclone config file; neither the resolved path nor its credentials are stored in destination evidence.
+
+```powershell
+dataris delivery --database-config .\database.yml destination --file .\destination.json --json
+dataris delivery --database-config .\database.yml publish <package-uuid> <destination-uuid> --subject .\subject.json --json
+dataris delivery --database-config .\database.yml show <publication-uuid> --json
+```
+
+Set `DATARIS_RCLONE` to the approved rclone executable or install `rclone` on `PATH`. Delivery checks the executable version before transfer. Local archive delivery uses the existing staged, full-SHA-256 readback and manifest-bound completion marker. Publication status and consumer acknowledgement are separate persisted fields; a completed local publication remains `not_requested` until a consumer receipt is recorded. Failed attempts remain attached to the stable publication identity and a retry verifies already-published bytes before recording success. S3 delivery is unavailable until Dataris can enforce an exclusive single-writer boundary; a caller assertion is not accepted as that boundary.
+
+BagIt and Frictionless are runtime dependencies because package construction and validation are operational commands, not test-only capabilities.
+
 ## Configuration and secrets
 
 `dataris.configuration.load_yaml(path)` reads one UTF-8 YAML document from the explicit path (relative paths use the caller's current directory), with a 1 MiB limit, safe-tag restrictions, duplicate-key rejection, and a mapping root by default. It parses documents; it does not validate them against domain JSON Schemas. PyYAML's YAML 1.1 implicit typing applies, so quote values such as `yes`, `no`, and date-like strings when they must remain strings.
@@ -144,7 +166,7 @@ uv run --locked --group test python scripts/verify.py integration
 uv run --locked --group test python scripts/verify.py full
 ```
 
-`offline` runs all infrastructure-independent tests. `integration` requires PostgreSQL; it uses `DATARIS_TEST_DSN` when supplied, otherwise it creates a uniquely named disposable PostgreSQL 17 container with an ephemeral port and generated credential, waits up to 90 seconds, injects the DSN only into the test process, and removes only that container. Missing Docker, failed setup, or skipped tests fail the verification command, except for the two explicitly identified Windows symlink capability skips in asset path containment and publication; those mandatory safety behaviors must pass on Linux. This exception does not establish Windows junction safety. Ordinary `uv run --locked --group test pytest -q` remains available and continues to skip infrastructure-dependent cases when no DSN is configured. `full` runs lock, Ruff, Pyright, offline coverage, and PostgreSQL integration coverage as separate reports; it deletes stale coverage files first and adds no arbitrary threshold. Coverage includes subprocess execution through coverage.py's subprocess patch. The M03 closeout measured 35% offline, 73% with PostgreSQL integration, and 78% combined. Alembic migration modules remain unmeasured because Alembic executes them in a separate process; migration acceptance is instead demonstrated by PostgreSQL schema comparison, preserved-data upgrades, repeated upgrades, drift checks, single-head verification, and failure/recovery tests. Reports cover measured executable paths only; packaged schema validation and configuration examples do not measure a collector or acquisition workflow.
+`offline` runs all infrastructure-independent tests. `integration` requires PostgreSQL; it uses `DATARIS_TEST_DSN` when supplied, otherwise it creates a uniquely named disposable PostgreSQL 17 container with an ephemeral port and generated credential, waits up to 90 seconds, injects the DSN only into the test process, and removes only that container. Missing Docker, failed setup, or skipped tests fail the verification command, except for the explicitly identified Windows symlink capability skip in local asset path containment; that mandatory safety behavior must pass on Linux. This exception does not establish Windows junction safety. Ordinary `uv run --locked --group test pytest -q` remains available and continues to skip infrastructure-dependent cases when no DSN is configured. `full` runs lock, Ruff, Pyright, offline coverage, and PostgreSQL integration coverage as separate reports; it deletes stale coverage files first and adds no arbitrary threshold. Coverage includes subprocess execution through coverage.py's subprocess patch. The M03 closeout measured 35% offline, 73% with PostgreSQL integration, and 78% combined. Alembic migration modules remain unmeasured because Alembic executes them in a separate process; migration acceptance is instead demonstrated by PostgreSQL schema comparison, preserved-data upgrades, repeated upgrades, drift checks, single-head verification, and failure/recovery tests. Reports cover measured executable paths only; packaged schema validation and configuration examples do not measure a collector or acquisition workflow.
 
 Pass pytest selectors and options after `--` to focus verification without bypassing its marker and database-safety rules. For example:
 

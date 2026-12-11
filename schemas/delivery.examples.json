@@ -6,6 +6,7 @@
     "project_ref": "01890f3e-7b2c-7abc-8def-0123456789c1",
     "destination_ref": "01890f3e-7b2c-7abc-8def-0123456789f2",
     "authorization_ref": "authorization://project-one/archive",
+    "redistribution_decision": "permitted",
     "scope": {"datasets": ["01890f3e-7b2c-7abc-8def-0123456789d1"], "versions": ["snapshot:01890f3e-7b2c-7abc-8def-0123456789e1"], "layers": ["Bronze"], "resources": []},
     "acceptance_policy_ref": "policy://bronze-acceptance/v1",
     "redistribution_evidence_ref": "evidence://license/redistribution-permitted",
@@ -53,7 +54,7 @@
     "acknowledgment": {"status": "not_requested"}
   },
   "invalid": [
-    {"name": "unknown_redistribution_authorization", "kind": "delivery_policy", "remove": "redistribution_evidence_ref"},
+    {"name": "invalid_redistribution_decision", "kind": "delivery_policy", "set": {"redistribution_decision": "approved"}},
     {"name": "unsafe_publication_path", "kind": "publication", "set": {"manifest_path": "../manifest.json"}},
     {"name": "staging_publication_has_completion_marker", "kind": "publication", "set": {"state": "staging"}},
     {"name": "partial_attempt_claimed_succeeded", "kind": "delivery_attempt", "set": {"outcome": "succeeded", "verification": {"result": "partial"}}},

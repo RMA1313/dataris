@@ -4,45 +4,794 @@
   "title": "Dataris delivery policy, publication, attempt, and receipt",
   "description": "Secret-free project-scoped delivery records referencing canonical acceptance, asset integrity, authorization, and destination evidence. Runtime checks enforce cross-record and operational requirements.",
   "oneOf": [
-    {"$ref": "#/$defs/policy"},
-    {"$ref": "#/$defs/publication"},
-    {"$ref": "#/$defs/attempt"},
-    {"$ref": "#/$defs/receipt"}
+    {
+      "$ref": "#/$defs/policy"
+    },
+    {
+      "$ref": "#/$defs/publication"
+    },
+    {
+      "$ref": "#/$defs/attempt"
+    },
+    {
+      "$ref": "#/$defs/receipt"
+    }
   ],
   "$defs": {
-    "reference": {"type": "string", "minLength": 1, "pattern": "\\S"},
-    "package_subject": {"type": "object", "required": ["kind", "id", "version", "layer", "acceptance_ref"], "properties": {"kind": {"enum": ["dataset", "release", "snapshot", "asset", "output", "data_product"]}, "id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "version": {"type": "string", "minLength": 1, "pattern": "\\S"}, "layer": {"enum": ["Bronze", "Silver", "Gold"]}, "acceptance_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}}, "additionalProperties": false},
-    "sha256": {"$ref": "asset.schema.json#/$defs/sha256"},
-    "resource": {"type": "object", "required": ["path", "byte_size", "sha256"], "properties": {"path": {"$ref": "asset-location.schema.json#/properties/relative_path"}, "byte_size": {"type": "integer", "minimum": 0}, "sha256": {"$ref": "asset.schema.json#/$defs/sha256"}, "asset_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}}, "additionalProperties": false},
-    "policy": {
-      "type": "object", "required": ["contract_version", "kind", "policy_id", "project_ref", "destination_ref", "authorization_ref", "scope", "acceptance_policy_ref", "redistribution_evidence_ref", "refresh", "integrity", "retention", "conflict_policy"],
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "package_subject": {
+      "type": "object",
+      "required": [
+        "kind",
+        "id",
+        "version",
+        "layer",
+        "acceptance_ref"
+      ],
       "properties": {
-        "contract_version": {"const": "1.0"}, "kind": {"const": "delivery_policy"},
-        "policy_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "project_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
-        "destination_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "authorization_ref": {"$ref": "#/$defs/reference"},
-        "scope": {"type": "object", "required": ["datasets", "layers", "resources"], "properties": {"datasets": {"type": "array", "items": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "minItems": 1, "uniqueItems": true}, "versions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}, "layers": {"type": "array", "items": {"enum": ["Bronze", "Silver", "Gold"]}, "minItems": 1, "uniqueItems": true}, "resources": {"type": "array", "items": {"$ref": "#/$defs/reference"}}}, "additionalProperties": false},
-        "acceptance_policy_ref": {"$ref": "#/$defs/reference"}, "redistribution_evidence_ref": {"$ref": "#/$defs/reference", "description": "Evidence that redistribution is permitted; unknown or absent permission blocks delivery at runtime."},
-        "refresh": {"enum": ["manual", "on_acceptance", "scheduled"]}, "integrity": {"enum": ["full_sha256", "trusted_backend_checksum"]},
-        "retention": {"type": "object", "required": ["policy_ref", "replacement"], "properties": {"policy_ref": {"$ref": "#/$defs/reference"}, "replacement": {"enum": ["immutable_versions", "explicit_supersession"]}, "delete_authorization_ref": {"$ref": "#/$defs/reference"}}, "additionalProperties": false},
-        "destination_limitations": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
-        "conflict_policy": {"enum": ["fail", "verify_existing"]}
-      }, "additionalProperties": false
+        "kind": {
+          "enum": [
+            "dataset",
+            "release",
+            "snapshot",
+            "asset",
+            "output",
+            "data_product"
+          ]
+        },
+        "id": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
+        "layer": {
+          "enum": [
+            "Bronze",
+            "Silver",
+            "Gold"
+          ]
+        },
+        "acceptance_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "sha256": {
+      "$ref": "asset.schema.json#/$defs/sha256"
+    },
+    "resource": {
+      "type": "object",
+      "required": [
+        "path",
+        "byte_size",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "asset-location.schema.json#/properties/relative_path"
+        },
+        "byte_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sha256": {
+          "$ref": "asset.schema.json#/$defs/sha256"
+        },
+        "asset_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        }
+      },
+      "additionalProperties": false
+    },
+    "policy": {
+      "type": "object",
+      "required": [
+        "contract_version",
+        "kind",
+        "policy_id",
+        "project_ref",
+        "destination_ref",
+        "authorization_ref",
+        "scope",
+        "acceptance_policy_ref",
+        "redistribution_evidence_ref",
+        "redistribution_decision",
+        "refresh",
+        "integrity",
+        "retention",
+        "conflict_policy"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "kind": {
+          "const": "delivery_policy"
+        },
+        "policy_id": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "project_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "destination_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "authorization_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "datasets",
+            "layers",
+            "resources"
+          ],
+          "properties": {
+            "datasets": {
+              "type": "array",
+              "items": {
+                "$ref": "identity.schema.json#/$defs/canonical_uuid"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "versions": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "uniqueItems": true
+            },
+            "layers": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "Bronze",
+                  "Silver",
+                  "Gold"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "resources": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "acceptance_policy_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "redistribution_evidence_ref": {
+          "$ref": "#/$defs/reference",
+          "description": "Evidence that redistribution is permitted; unknown or absent permission blocks delivery at runtime."
+        },
+        "redistribution_decision": {
+          "enum": [
+            "permitted",
+            "denied",
+            "unknown"
+          ]
+        },
+        "refresh": {
+          "enum": [
+            "manual",
+            "on_acceptance",
+            "scheduled"
+          ]
+        },
+        "integrity": {
+          "enum": [
+            "full_sha256",
+            "trusted_backend_checksum"
+          ]
+        },
+        "retention": {
+          "type": "object",
+          "required": [
+            "policy_ref",
+            "replacement"
+          ],
+          "properties": {
+            "policy_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "replacement": {
+              "enum": [
+                "immutable_versions",
+                "explicit_supersession"
+              ]
+            },
+            "delete_authorization_ref": {
+              "$ref": "#/$defs/reference"
+            }
+          },
+          "additionalProperties": false
+        },
+        "destination_limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          },
+          "uniqueItems": true
+        },
+        "conflict_policy": {
+          "enum": [
+            "fail",
+            "verify_existing"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "publication": {
-      "type": "object", "required": ["contract_version", "kind", "publication_id", "project_ref", "destination_ref", "subject", "package_fingerprint", "manifest_path", "manifest_sha256", "state"],
-      "properties": {"contract_version": {"const": "1.0"}, "kind": {"const": "publication"}, "publication_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "project_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "destination_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "subject": {"$ref": "#/$defs/package_subject"}, "package_fingerprint": {"$ref": "#/$defs/sha256"}, "manifest_path": {"$ref": "asset-location.schema.json#/properties/relative_path"}, "manifest_sha256": {"$ref": "#/$defs/sha256"}, "supersedes_publication_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "completion_marker_path": {"$ref": "asset-location.schema.json#/properties/relative_path"}, "completion_marker_sha256": {"$ref": "#/$defs/sha256"}, "state": {"enum": ["staging", "complete"]}},
-      "allOf": [{"if": {"properties": {"state": {"const": "complete"}}, "required": ["state"]}, "then": {"required": ["completion_marker_path", "completion_marker_sha256"]}}, {"if": {"properties": {"state": {"const": "staging"}}, "required": ["state"]}, "then": {"not": {"required": ["completion_marker_path"]}}}],
+      "type": "object",
+      "required": [
+        "contract_version",
+        "kind",
+        "publication_id",
+        "project_ref",
+        "destination_ref",
+        "subject",
+        "package_fingerprint",
+        "manifest_path",
+        "manifest_sha256",
+        "state"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "kind": {
+          "const": "publication"
+        },
+        "publication_id": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "project_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "destination_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "subject": {
+          "$ref": "#/$defs/package_subject"
+        },
+        "package_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        },
+        "manifest_path": {
+          "$ref": "asset-location.schema.json#/properties/relative_path"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "supersedes_publication_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "completion_marker_path": {
+          "$ref": "asset-location.schema.json#/properties/relative_path"
+        },
+        "completion_marker_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "state": {
+          "enum": [
+            "staging",
+            "complete"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "complete"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "completion_marker_path",
+              "completion_marker_sha256"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "staging"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "completion_marker_path"
+              ]
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "attempt": {
-      "type": "object", "required": ["contract_version", "kind", "attempt_id", "publication_ref", "project_ref", "destination_ref", "subject", "package_fingerprint", "started_at", "transfer", "outcome", "verification", "produced", "transferred", "reused", "object_counts", "bytes", "limitations"],
-      "properties": {"contract_version": {"const": "1.0"}, "kind": {"const": "delivery_attempt"}, "attempt_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "publication_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "project_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "destination_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "subject": {"$ref": "#/$defs/package_subject"}, "package_fingerprint": {"$ref": "#/$defs/sha256"}, "started_at": {"type": "string", "format": "date-time"}, "completed_at": {"type": "string", "format": "date-time"}, "transfer": {"type": "object", "required": ["tool", "version"], "properties": {"tool": {"const": "rclone"}, "version": {"type": "string", "minLength": 1}, "method": {"enum": ["copy", "copy_immutable"]}}, "additionalProperties": false}, "outcome": {"enum": ["succeeded", "no_change", "partial", "failed", "blocked", "cancelled"]}, "verification": {"type": "object", "required": ["result", "method", "scope", "verified_at", "expected", "observed", "missing", "unexpected", "mismatching", "unsupported"], "properties": {"result": {"enum": ["full", "partial", "failed", "not_performed"]}, "method": {"$ref": "#/$defs/reference"}, "scope": {"enum": ["full_sha256", "trusted_backend_checksum", "metadata_only", "none"]}, "verified_at": {"type": "string", "format": "date-time"}, "expected": {"type": "array", "items": {"$ref": "#/$defs/resource"}}, "observed": {"type": "array", "items": {"$ref": "#/$defs/resource"}}, "missing": {"type": "array", "items": {"$ref": "#/$defs/reference"}}, "unexpected": {"type": "array", "items": {"$ref": "#/$defs/reference"}}, "mismatching": {"type": "array", "items": {"$ref": "#/$defs/reference"}}, "unsupported": {"type": "array", "items": {"$ref": "#/$defs/reference"}}}, "additionalProperties": false}, "produced": {"type": "array", "items": {"$ref": "#/$defs/resource"}}, "transferred": {"type": "array", "items": {"$ref": "#/$defs/resource"}}, "reused": {"type": "array", "items": {"$ref": "#/$defs/resource"}}, "object_counts": {"type": "object", "required": ["produced", "transferred", "reused"], "properties": {"produced": {"type": "integer", "minimum": 0}, "transferred": {"type": "integer", "minimum": 0}, "reused": {"type": "integer", "minimum": 0}}, "additionalProperties": false}, "bytes": {"type": "object", "required": ["produced", "transferred", "reused"], "properties": {"produced": {"type": "integer", "minimum": 0}, "transferred": {"type": "integer", "minimum": 0}, "reused": {"type": "integer", "minimum": 0}}, "additionalProperties": false}, "verification_ref": {"$ref": "#/$defs/reference"}, "publication_evidence_ref": {"$ref": "#/$defs/reference"}, "receipt_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "failure": {"type": "object", "required": ["category", "reason"], "properties": {"category": {"enum": ["authorization", "license", "destination", "transfer", "integrity", "conflict", "validation", "cancelled", "other"]}, "reason": {"$ref": "#/$defs/reference"}}, "additionalProperties": false}, "limitations": {"type": "array", "items": {"$ref": "#/$defs/reference"}}},
-      "allOf": [{"if": {"properties": {"outcome": {"enum": ["succeeded", "no_change"]}}, "required": ["outcome"]}, "then": {"required": ["completed_at", "publication_evidence_ref"], "properties": {"verification": {"properties": {"result": {"const": "full"}}}}}}, {"if": {"properties": {"outcome": {"const": "no_change"}}, "required": ["outcome"]}, "then": {"properties": {"transferred": {"maxItems": 0}, "verification": {"properties": {"expected": {"minItems": 1}, "observed": {"minItems": 1}}}}}}, {"if": {"properties": {"outcome": {"enum": ["partial", "failed", "blocked"]}}, "required": ["outcome"]}, "then": {"required": ["failure"], "properties": {"verification": {"properties": {"result": {"enum": ["partial", "failed", "not_performed"]}}}}}}],
+      "type": "object",
+      "required": [
+        "contract_version",
+        "kind",
+        "attempt_id",
+        "publication_ref",
+        "project_ref",
+        "destination_ref",
+        "subject",
+        "package_fingerprint",
+        "started_at",
+        "transfer",
+        "outcome",
+        "verification",
+        "produced",
+        "transferred",
+        "reused",
+        "object_counts",
+        "bytes",
+        "limitations"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "kind": {
+          "const": "delivery_attempt"
+        },
+        "attempt_id": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "publication_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "project_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "destination_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "subject": {
+          "$ref": "#/$defs/package_subject"
+        },
+        "package_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "transfer": {
+          "type": "object",
+          "required": [
+            "tool",
+            "version"
+          ],
+          "properties": {
+            "tool": {
+              "const": "rclone"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "method": {
+              "enum": [
+                "copy",
+                "copy_immutable"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "outcome": {
+          "enum": [
+            "succeeded",
+            "no_change",
+            "partial",
+            "failed",
+            "blocked",
+            "cancelled"
+          ]
+        },
+        "verification": {
+          "type": "object",
+          "required": [
+            "result",
+            "method",
+            "scope",
+            "verified_at",
+            "expected",
+            "observed",
+            "missing",
+            "unexpected",
+            "mismatching",
+            "unsupported"
+          ],
+          "properties": {
+            "result": {
+              "enum": [
+                "full",
+                "partial",
+                "failed",
+                "not_performed"
+              ]
+            },
+            "method": {
+              "$ref": "#/$defs/reference"
+            },
+            "scope": {
+              "enum": [
+                "full_sha256",
+                "trusted_backend_checksum",
+                "metadata_only",
+                "none"
+              ]
+            },
+            "verified_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "expected": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/resource"
+              }
+            },
+            "observed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/resource"
+              }
+            },
+            "missing": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              }
+            },
+            "unexpected": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              }
+            },
+            "mismatching": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              }
+            },
+            "unsupported": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "produced": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        },
+        "transferred": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        },
+        "reused": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resource"
+          }
+        },
+        "object_counts": {
+          "type": "object",
+          "required": [
+            "produced",
+            "transferred",
+            "reused"
+          ],
+          "properties": {
+            "produced": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "transferred": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reused": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "bytes": {
+          "type": "object",
+          "required": [
+            "produced",
+            "transferred",
+            "reused"
+          ],
+          "properties": {
+            "produced": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "transferred": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reused": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "verification_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "publication_evidence_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "receipt_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "failure": {
+          "type": "object",
+          "required": [
+            "category",
+            "reason"
+          ],
+          "properties": {
+            "category": {
+              "enum": [
+                "authorization",
+                "license",
+                "destination",
+                "transfer",
+                "integrity",
+                "conflict",
+                "validation",
+                "cancelled",
+                "other"
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/reference"
+            }
+          },
+          "additionalProperties": false
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "succeeded",
+                  "no_change"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "required": [
+              "completed_at",
+              "publication_evidence_ref"
+            ],
+            "properties": {
+              "verification": {
+                "properties": {
+                  "result": {
+                    "const": "full"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "no_change"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "transferred": {
+                "maxItems": 0
+              },
+              "verification": {
+                "properties": {
+                  "expected": {
+                    "minItems": 1
+                  },
+                  "observed": {
+                    "minItems": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "partial",
+                  "failed",
+                  "blocked"
+                ]
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "required": [
+              "failure"
+            ],
+            "properties": {
+              "verification": {
+                "properties": {
+                  "result": {
+                    "enum": [
+                      "partial",
+                      "failed",
+                      "not_performed"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "receipt": {
-      "type": "object", "required": ["contract_version", "kind", "receipt_id", "publication_ref", "attempt_ref", "recorded_at", "evidence_ref", "acknowledgment"],
-      "properties": {"contract_version": {"const": "1.0"}, "kind": {"const": "delivery_receipt"}, "receipt_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "publication_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "attempt_ref": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "recorded_at": {"type": "string", "format": "date-time"}, "evidence_ref": {"$ref": "#/$defs/reference"}, "acknowledgment": {"type": "object", "required": ["status"], "properties": {"status": {"enum": ["not_requested", "pending", "acknowledged", "rejected"]}, "acknowledged_at": {"type": "string", "format": "date-time"}, "consumer_ref": {"$ref": "#/$defs/reference"}, "evidence_ref": {"$ref": "#/$defs/reference"}}, "allOf": [{"if": {"properties": {"status": {"enum": ["acknowledged", "rejected"]}}, "required": ["status"]}, "then": {"required": ["acknowledged_at", "consumer_ref", "evidence_ref"]}}], "additionalProperties": false}},
+      "type": "object",
+      "required": [
+        "contract_version",
+        "kind",
+        "receipt_id",
+        "publication_ref",
+        "attempt_ref",
+        "recorded_at",
+        "evidence_ref",
+        "acknowledgment"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "kind": {
+          "const": "delivery_receipt"
+        },
+        "receipt_id": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "publication_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "attempt_ref": {
+          "$ref": "identity.schema.json#/$defs/canonical_uuid"
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "evidence_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "acknowledgment": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "enum": [
+                "not_requested",
+                "pending",
+                "acknowledged",
+                "rejected"
+              ]
+            },
+            "acknowledged_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "consumer_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "evidence_ref": {
+              "$ref": "#/$defs/reference"
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "acknowledged",
+                      "rejected"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
+              },
+              "then": {
+                "required": [
+                  "acknowledged_at",
+                  "consumer_ref",
+                  "evidence_ref"
+                ]
+              }
+            }
+          ],
+          "additionalProperties": false
+        }
+      },
       "additionalProperties": false
     }
   },

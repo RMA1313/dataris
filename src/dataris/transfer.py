@@ -6,7 +6,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 class TransferError(RuntimeError):
@@ -197,7 +197,10 @@ def local_destination_path(uri: str) -> Path:
         parsed = urlsplit(uri)
         if parsed.netloc not in ("", "localhost"):
             raise TransferError("Local destination URI must not name a remote host")
-        path = Path(parsed.path)
+        uri_path = unquote(parsed.path)
+        if os.name == "nt" and len(uri_path) >= 3 and uri_path[0] == "/" and uri_path[2] == ":":
+            uri_path = uri_path[1:]
+        path = Path(uri_path)
     else:
         path = Path(uri)
     return path.expanduser().resolve()

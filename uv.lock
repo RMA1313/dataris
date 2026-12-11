@@ -347,6 +347,8 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "bagit" },
+    { name = "frictionless" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "psycopg", extra = ["binary"] },
@@ -385,6 +387,8 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "alembic", specifier = "==1.16.5" },
+    { name = "bagit", specifier = "==1.9.0" },
+    { name = "frictionless", specifier = "==5.21.0" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "jsonschema", specifier = "==4.25.1" },
     { name = "openpyxl", marker = "extra == 'excel'", specifier = "==3.1.5" },

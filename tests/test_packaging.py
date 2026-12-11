@@ -7,17 +7,19 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import bagit
 import pytest
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 
 from dataris.asset_registry import AssetRegistry
 from dataris.packaging import PackageError, build_package, validate_package
+from dataris.registry import Registry, delivery_publications
 
 pytestmark = pytest.mark.postgres
+PACKAGE_DATASET_ID = UUID("01890f3e-7b2c-7abc-8def-012345678910")
 
 
 def _postgres_engine(tmp_path: Path):
@@ -71,6 +73,11 @@ def package_assets(tmp_path: Path):
     asset_ids = []
     now = datetime.now(UTC).isoformat()
     with engine.begin() as connection:
+        Registry().register(
+            connection,
+            "dataset",
+            {"contract_version": "1.0", "id": str(PACKAGE_DATASET_ID), "kind": "dataset"},
+        )
         registry.register_storage_root(
             connection,
             {
@@ -96,6 +103,7 @@ def package_assets(tmp_path: Path):
                 {
                     "contract_version": "1.0",
                     "asset_id": str(asset_id),
+                    "dataset_ref": str(PACKAGE_DATASET_ID),
                     "role": "original",
                     "original_filename": filename,
                     "media_type": "text/csv"
@@ -212,6 +220,370 @@ def test_rejects_missing_source_asset(package_assets, tmp_path):
         build_package(
             registry, engine.connect, asset_ids=[asset_ids[0]], destination_root=tmp_path / "out"
         )
+
+
+def test_delivery_destination_persists_unknown_policy_as_denied(package_assets):
+    engine, _, _, _, _, _ = package_assets
+    project_id = uuid4()
+    destination_id = uuid4()
+    registry = Registry()
+    project = {
+        "contract_version": "1.0",
+        "id": str(project_id),
+        "kind": "project",
+        "name": "Synthetic delivery project",
+        "processing_target": "Bronze",
+        "enabled": True,
+        "delivery_destinations": [
+            {
+                "id": str(destination_id),
+                "type": "local_archive",
+                "uri": "file:///tmp/dataris-test-delivery",
+            }
+        ],
+    }
+    with engine.begin() as connection:
+        registry.register_project(connection, project)
+        destination = registry.register_delivery_destination(
+            connection,
+            {
+                "id": str(destination_id),
+                "project_id": str(project_id),
+                "name": "local-test",
+                "type": "local_archive",
+                "uri": "file:///tmp/dataris-test-delivery",
+                "redistribution_policy": {
+                    "contract_version": "1.0",
+                    "kind": "delivery_policy",
+                    "policy_id": str(uuid4()),
+                    "project_ref": str(project_id),
+                    "destination_ref": str(destination_id),
+                    "authorization_ref": "urn:test:authorization",
+                    "scope": {
+                        "datasets": [str(uuid4())],
+                        "layers": ["Bronze"],
+                        "resources": [],
+                    },
+                    "acceptance_policy_ref": "urn:test:acceptance",
+                    "redistribution_evidence_ref": "urn:test:unverified-rights",
+                    "redistribution_decision": "unknown",
+                    "refresh": "manual",
+                    "integrity": "full_sha256",
+                    "retention": {
+                        "policy_ref": "urn:test:retention",
+                        "replacement": "immutable_versions",
+                    },
+                    "conflict_policy": "verify_existing",
+                },
+            },
+        )
+    assert destination["redistribution_policy"]["redistribution_evidence_ref"] == (
+        "urn:test:unverified-rights"
+    )
+    assert destination["redistribution_policy"]["redistribution_decision"] == "unknown"
+
+
+def test_delivery_attempt_recovery_preserves_publication_identity(package_assets, tmp_path):
+    engine, _, registry, asset_ids, _, _ = package_assets
+    project_id, dataset_id, destination_id = uuid4(), uuid4(), uuid4()
+    acceptance_id = uuid4()
+    subject = {
+        "kind": "dataset",
+        "id": str(dataset_id),
+        "version": "synthetic-v1",
+        "layer": "Bronze",
+        "acceptance_ref": str(acceptance_id),
+    }
+    project = {
+        "contract_version": "1.0",
+        "id": str(project_id),
+        "kind": "project",
+        "name": "Synthetic delivery project",
+        "processing_target": "Bronze",
+        "enabled": True,
+        "delivery_destinations": [
+            {
+                "id": str(destination_id),
+                "type": "local_archive",
+                "uri": (tmp_path / "archive").as_uri(),
+            }
+        ],
+    }
+    result = build_package(
+        registry,
+        engine.connect,
+        asset_ids=asset_ids,
+        destination_root=tmp_path / "packages",
+        package_metadata={"dataris:project_ref": str(project_id), "dataris:subject": subject},
+    )
+    manifest_hash = hashlib.sha256((result.path / "manifest-sha256.txt").read_bytes()).hexdigest()
+    package_id = uuid5(NAMESPACE_URL, f"dataris:package:{result.fingerprint}")
+    typed_registry = Registry()
+    with engine.begin() as connection:
+        typed_registry.register_project(connection, project)
+        typed_registry.register_package(
+            connection,
+            identity=package_id,
+            project_id=project_id,
+            subject=subject,
+            asset_ids=asset_ids,
+            location=str(result.path),
+            fingerprint=result.fingerprint,
+            manifest_sha256=manifest_hash,
+            validation=validate_package(result.path),
+        )
+        publication_id, failed_attempt = typed_registry.start_delivery(
+            connection,
+            package_id=package_id,
+            project_id=project_id,
+            destination_id=destination_id,
+            subject=subject,
+            destination=(tmp_path / "archive").as_uri(),
+            destination_configuration={},
+        )
+        typed_registry.finish_delivery(
+            connection,
+            publication_id=publication_id,
+            attempt_id=failed_attempt,
+            outcome="failed",
+            evidence={},
+            failure="TransferError",
+        )
+        recovered_publication, retry_attempt = typed_registry.start_delivery(
+            connection,
+            package_id=package_id,
+            project_id=project_id,
+            destination_id=destination_id,
+            subject=subject,
+            destination=(tmp_path / "archive").as_uri(),
+            destination_configuration={},
+        )
+        assert recovered_publication == publication_id
+        assert retry_attempt != failed_attempt
+        typed_registry.finish_delivery(
+            connection,
+            publication_id=publication_id,
+            attempt_id=retry_attempt,
+            outcome="no_change",
+            evidence={"integrity_verified": True},
+        )
+        stored = typed_registry.get_delivery(connection, publication_id)
+    assert stored["publication"]["status"] == "complete"
+    assert [attempt["outcome"] for attempt in stored["attempts"]] == ["failed", "no_change"]
+    assert stored["publication"]["acknowledgment"] == "not_requested"
+
+
+def test_operational_cli_delivery_pilot_with_native_rclone(package_assets, tmp_path):
+    rclone = os.environ.get("DATARIS_RCLONE")
+    if not rclone:
+        pytest.skip("DATARIS_RCLONE must name the approved rclone binary")
+    engine, base_engine, asset_registry, asset_ids, bodies, _ = package_assets
+    schema = engine.get_execution_options()["schema_translate_map"][None]
+    database_url = base_engine.url
+    assert database_url.password is not None
+    database_config = tmp_path / "database.yml"
+    database_config.write_text(
+        "database:\n"
+        f"  host: {database_url.host}\n"
+        f"  port: {database_url.port or 5432}\n"
+        f"  database: {database_url.database}\n"
+        f"  username: {database_url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["DATARIS_TEST_PASSWORD"] = database_url.password
+    environment["DATARIS_RCLONE"] = rclone
+    environment["PGOPTIONS"] = f"-c search_path={schema}"
+
+    def cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "dataris.cli", *arguments],
+            cwd=Path.cwd(),
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    project_id, destination_id, denied_destination_id = (uuid4() for _ in range(3))
+    dataset_id = PACKAGE_DATASET_ID
+    acceptance_id = uuid4()
+    subject = {
+        "kind": "dataset",
+        "id": str(dataset_id),
+        "version": "synthetic-v1",
+        "layer": "Bronze",
+        "acceptance_ref": str(acceptance_id),
+    }
+    archive = tmp_path / "owned archive"
+    denied_archive = tmp_path / "denied archive"
+    destinations = [
+        {"id": str(destination_id), "type": "local_archive", "uri": archive.as_uri()},
+        {
+            "id": str(denied_destination_id),
+            "type": "local_archive",
+            "uri": denied_archive.as_uri(),
+        },
+    ]
+    registry = Registry()
+    with engine.begin() as connection:
+        registry.register(
+            connection,
+            "dataset",
+            {"contract_version": "1.0", "id": str(dataset_id), "kind": "dataset"},
+        )
+        registry.register_project(
+            connection,
+            {
+                "contract_version": "1.0",
+                "id": str(project_id),
+                "kind": "project",
+                "name": "Synthetic operational delivery pilot",
+                "datasets": [{"id": str(dataset_id)}],
+                "processing_target": "Bronze",
+                "enabled": True,
+                "delivery_destinations": destinations,
+            },
+        )
+    for destination, decision in zip(destinations, ("permitted", "unknown"), strict=True):
+        policy = {
+            "contract_version": "1.0",
+            "kind": "delivery_policy",
+            "policy_id": str(uuid4()),
+            "project_ref": str(project_id),
+            "destination_ref": destination["id"],
+            "authorization_ref": "urn:synthetic:authorization",
+            "scope": {
+                "datasets": [str(dataset_id)],
+                "versions": [subject["version"]],
+                "layers": [subject["layer"]],
+                "resources": [str(item) for item in asset_ids],
+            },
+            "acceptance_policy_ref": "urn:synthetic:acceptance-policy",
+            "redistribution_evidence_ref": "urn:synthetic:redistribution-evidence",
+            "redistribution_decision": decision,
+            "refresh": "manual",
+            "integrity": "full_sha256",
+            "retention": {
+                "policy_ref": "urn:synthetic:retention",
+                "replacement": "immutable_versions",
+            },
+            "conflict_policy": "verify_existing",
+        }
+        with engine.begin() as connection:
+            registry.register_delivery_destination(
+                connection,
+                {
+                    **destination,
+                    "project_id": str(project_id),
+                    "name": f"owned-{decision}",
+                    "redistribution_policy": policy,
+                },
+            )
+
+    package = build_package(
+        asset_registry,
+        engine.connect,
+        asset_ids=asset_ids,
+        destination_root=tmp_path / "packages",
+        package_metadata={"dataris:project_ref": str(project_id), "dataris:subject": subject},
+    )
+    manifest_hash = hashlib.sha256((package.path / "manifest-sha256.txt").read_bytes()).hexdigest()
+    package_id = uuid5(NAMESPACE_URL, f"dataris:package:{package.fingerprint}")
+    with engine.begin() as connection:
+        registry.register_package(
+            connection,
+            identity=package_id,
+            project_id=project_id,
+            subject=subject,
+            asset_ids=asset_ids,
+            location=str(package.path),
+            fingerprint=package.fingerprint,
+            manifest_sha256=manifest_hash,
+            validation=validate_package(package.path),
+        )
+
+    subject_path = tmp_path / "subject.json"
+    subject_path.write_text(json.dumps(subject), encoding="utf-8")
+    prefix = ("delivery", "--database-config", str(database_config))
+    denied = cli(
+        *prefix,
+        "publish",
+        str(package_id),
+        str(denied_destination_id),
+        "--subject",
+        str(subject_path),
+    )
+    assert denied.returncode == 1
+    assert not denied_archive.exists()
+    failed_rclone = environment["DATARIS_RCLONE"]
+    environment["DATARIS_RCLONE"] = str(tmp_path / "missing-rclone.exe")
+    failed = cli(
+        *prefix, "publish", str(package_id), str(destination_id), "--subject", str(subject_path)
+    )
+    assert failed.returncode == 1
+    environment["DATARIS_RCLONE"] = failed_rclone
+    delivered = cli(
+        *prefix, "publish", str(package_id), str(destination_id), "--subject", str(subject_path)
+    )
+    assert delivered.returncode == 0, delivered.stderr
+    reused = cli(
+        *prefix, "publish", str(package_id), str(destination_id), "--subject", str(subject_path)
+    )
+    assert reused.returncode == 0, reused.stderr
+
+    result = json.loads(delivered.stdout)
+    reused_result = json.loads(reused.stdout)
+    publication_id = UUID(result["publication_id"])
+    with engine.connect() as connection:
+        retrieved = registry.get_delivery(connection, publication_id)
+        denied_rows = (
+            connection.execute(
+                select(delivery_publications.c.id).where(
+                    delivery_publications.c.destination_id == denied_destination_id
+                )
+            )
+            .scalars()
+            .all()
+        )
+        denied_record = registry.get_delivery(connection, denied_rows[0])
+    assert result["integrity_verified"] is True
+    assert reused_result["outcome"] == "no_change"
+    assert retrieved["publication"]["status"] == "complete"
+    assert [attempt["outcome"] for attempt in retrieved["attempts"]] == [
+        "failed",
+        "succeeded",
+        "no_change",
+    ]
+    assert [attempt["outcome"] for attempt in denied_record["attempts"]] == ["blocked"]
+    assert retrieved["publication"]["acknowledgment"] == "not_requested"
+    assert len(denied_rows) == 1
+
+    descriptor = json.loads((package.path / "datapackage.json").read_text(encoding="utf-8"))
+    pilot = {
+        "project_id": str(project_id),
+        "dataset_id": str(dataset_id),
+        "asset_ids": [str(item) for item in asset_ids],
+        "package_id": str(package_id),
+        "package_fingerprint": package.fingerprint,
+        "publication_id": str(publication_id),
+        "denied_publication_id": str(denied_rows[0]),
+        "denied_attempt_ids": [str(item["id"]) for item in denied_record["attempts"]],
+        "attempt_ids": [str(item["id"]) for item in retrieved["attempts"]],
+        "artifact_sizes": {name: len(body) for name, body in bodies.items()},
+        "artifact_sha256": {
+            name: hashlib.sha256(body).hexdigest() for name, body in bodies.items()
+        },
+        "manifest_sha256": manifest_hash,
+        "rclone_version": result["rclone_version"],
+        "status": retrieved["publication"]["status"],
+        "retrieval_attempts": [item["outcome"] for item in retrieved["attempts"]],
+        "repeated_outcome": reused_result["outcome"],
+        "resource_count": len(descriptor["resources"]),
+        "records_and_files_remain": False,
+    }
+    print("M06_PILOT=" + json.dumps(pilot, sort_keys=True))
 
 
 def test_rejects_corrupted_source_bytes(package_assets, tmp_path):

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import urlsplit
-from uuid import UUID
+from urllib.parse import parse_qsl, urlsplit
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import (
     BigInteger,
@@ -24,6 +24,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     and_,
+    func,
     insert,
     select,
     update,
@@ -31,7 +32,6 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.sql import func
 
 from dataris.validation import SchemaRegistry
 
@@ -283,6 +283,97 @@ projects = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
+packages = Table(
+    "packages",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("fingerprint", String(64), nullable=False, unique=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("subject", JSONB, nullable=False),
+    Column("asset_ids", JSONB, nullable=False),
+    Column("location", String, nullable=False),
+    Column("manifest_sha256", String(64), nullable=False),
+    Column("validation", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("fingerprint ~ '^[a-f0-9]{64}$'", name="ck_packages_fingerprint_sha256"),
+    CheckConstraint("manifest_sha256 ~ '^[a-f0-9]{64}$'", name="ck_packages_manifest_sha256"),
+)
+delivery_publications = Table(
+    "delivery_publications",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "package_id",
+        Uuid(as_uuid=True),
+        ForeignKey("packages.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("destination_id", Uuid(as_uuid=True), nullable=False),
+    Column("destination_configuration", JSONB, nullable=False, server_default="{}"),
+    Column("subject", JSONB, nullable=False),
+    Column("destination", String, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("evidence", JSONB, nullable=False),
+    Column("acknowledgment", String(24), nullable=False, server_default="not_requested"),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("status IN ('complete', 'failed')", name="ck_delivery_publications_status"),
+    CheckConstraint(
+        "acknowledgment IN ('not_requested', 'pending', 'acknowledged', 'rejected')",
+        name="ck_delivery_publications_ack",
+    ),
+)
+delivery_destinations = Table(
+    "delivery_destinations",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("destination_type", String(32), nullable=False),
+    Column("uri", String, nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("redistribution_policy", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "destination_type IN ('local_archive', 's3')", name="ck_delivery_destinations_type"
+    ),
+    UniqueConstraint("project_id", "name", name="uq_delivery_destinations_project_name"),
+)
+delivery_attempts = Table(
+    "delivery_attempts",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "publication_id",
+        Uuid(as_uuid=True),
+        ForeignKey("delivery_publications.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("outcome", String(24), nullable=False),
+    Column("evidence", JSONB, nullable=False),
+    Column("failure", String),
+    Column("started_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("completed_at", DateTime(timezone=True)),
+    CheckConstraint(
+        "outcome IN ('running', 'succeeded', 'no_change', 'failed', 'blocked', 'partial')",
+        name="ck_delivery_attempts_outcome",
+    ),
+)
 # Asset/storage tables are declared here so the registry metadata remains the single
 # Alembic drift target. Typed operations live in asset_registry.py.
 storage_roots = Table(
@@ -499,6 +590,13 @@ processing_executions = Table(
         "fingerprint ~ '^[a-f0-9]{64}$'", name="ck_processing_executions_fingerprint_sha256"
     ),
 )
+Index(
+    "ix_processing_executions_reuse",
+    processing_executions.c.asset_id,
+    processing_executions.c.fingerprint,
+    processing_executions.c.status,
+    processing_executions.c.completed_at,
+)
 project_sources = Table(
     "project_sources",
     registry_metadata,
@@ -667,6 +765,251 @@ class Registry:
 
     def __init__(self, validator: SchemaRegistry | None = None) -> None:
         self._validator = validator if validator is not None else SchemaRegistry()
+
+    def register_package(
+        self,
+        connection: Connection,
+        *,
+        identity: UUID,
+        project_id: UUID,
+        subject: Mapping[str, Any],
+        asset_ids: Sequence[UUID],
+        location: str,
+        fingerprint: str,
+        manifest_sha256: str,
+        validation: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        values = {
+            "id": identity,
+            "fingerprint": fingerprint,
+            "project_id": project_id,
+            "subject": dict(subject),
+            "asset_ids": [str(item) for item in asset_ids],
+            "location": location,
+            "manifest_sha256": manifest_sha256,
+            "validation": dict(validation),
+        }
+        connection.execute(pg_insert(packages).values(**values).on_conflict_do_nothing())
+        row = (
+            connection.execute(select(packages).where(packages.c.fingerprint == fingerprint))
+            .mappings()
+            .one_or_none()
+        )
+        if row is None or any(row[key] != value for key, value in values.items() if key != "id"):
+            raise IdentityConflictError("Package fingerprint conflicts with registered evidence")
+        return dict(row)
+
+    def get_package(self, connection: Connection, identity: UUID) -> Mapping[str, Any] | None:
+        row = (
+            connection.execute(select(packages).where(packages.c.id == identity))
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else dict(row)
+
+    def register_delivery_destination(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        project_id = UUID(str(document["project_id"]))
+        identity = UUID(str(document["id"]))
+        policy = dict(document.get("redistribution_policy", {}))
+        allowed_fields = {
+            "id",
+            "project_id",
+            "name",
+            "type",
+            "uri",
+            "configuration",
+            "redistribution_policy",
+        }
+        if set(document) - allowed_fields:
+            raise RegistryValidationError(
+                "Destination contains unsupported or secret-bearing fields"
+            )
+        values = {
+            "id": identity,
+            "project_id": project_id,
+            "name": document["name"],
+            "destination_type": document["type"],
+            "uri": document["uri"],
+            "configuration": dict(document.get("configuration", {})),
+            "redistribution_policy": policy,
+        }
+        safe_configuration = dict(values["configuration"])
+        self._reject_secrets(safe_configuration)
+        endpoint = urlsplit(str(values["uri"]))
+        if (
+            endpoint.username
+            or endpoint.password
+            or any(
+                term in key.lower()
+                for key, _ in parse_qsl(endpoint.query, keep_blank_values=True)
+                for term in ("password", "token", "secret", "credential", "signature", "key")
+            )
+        ):
+            raise RegistryValidationError("Destination URI cannot contain credentials or tokens")
+        if set(safe_configuration) - {"rclone_config_env"}:
+            raise RegistryValidationError(
+                "Destination configuration may contain only credential references"
+            )
+        environment_ref = safe_configuration.get("rclone_config_env")
+        if environment_ref is not None and (
+            not isinstance(environment_ref, str)
+            or not environment_ref
+            or not environment_ref.replace("_", "a").isalnum()
+            or environment_ref[0].isdigit()
+        ):
+            raise RegistryValidationError("rclone_config_env must name an environment variable")
+        policy_contract = "https://dataris.invalid/schemas/delivery.schema.json"
+        try:
+            self._validator.validate(policy_contract, policy)
+        except (ValueError, KeyError) as error:
+            raise RegistryValidationError("Delivery policy does not meet its contract") from error
+        if (
+            policy.get("kind") != "delivery_policy"
+            or str(policy.get("project_ref")) != str(project_id)
+            or str(policy.get("destination_ref")) != str(identity)
+        ):
+            raise RegistryValidationError("Delivery policy identity does not match destination")
+        project = self.get_project(connection, project_id)
+        if project is None or not project.configuration or not project.configuration.get("enabled"):
+            raise RegistryValidationError("Destination project is unknown or disabled")
+        configured = project.configuration.get("delivery_destinations", [])
+        if not any(
+            str(item.get("id")) == str(identity)
+            and item.get("type") == document["type"]
+            and item.get("uri") == document["uri"]
+            for item in configured
+        ):
+            raise RegistryValidationError("Destination is not explicitly configured for project")
+        connection.execute(
+            pg_insert(delivery_destinations).values(**values).on_conflict_do_nothing()
+        )
+        row = (
+            connection.execute(
+                select(delivery_destinations).where(delivery_destinations.c.id == identity)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None or any(row[key] != value for key, value in values.items()):
+            raise IdentityConflictError(
+                "Delivery destination identity conflicts with stored configuration"
+            )
+        return dict(row)
+
+    def get_delivery_destination(
+        self, connection: Connection, identity: UUID
+    ) -> Mapping[str, Any] | None:
+        row = (
+            connection.execute(
+                select(delivery_destinations).where(delivery_destinations.c.id == identity)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else dict(row)
+
+    def start_delivery(
+        self,
+        connection: Connection,
+        *,
+        package_id: UUID,
+        project_id: UUID,
+        destination_id: UUID,
+        subject: Mapping[str, Any],
+        destination: str,
+        destination_configuration: Mapping[str, Any],
+    ) -> tuple[UUID, UUID]:
+        package = connection.execute(
+            select(packages.c.fingerprint).where(packages.c.id == package_id)
+        ).scalar_one_or_none()
+        if package is None:
+            raise RegistryError("Unknown package identity")
+        publication_id = uuid5(
+            NAMESPACE_URL,
+            f"{project_id}:{destination_id}:{subject['id']}:{subject['version']}:{package}",
+        )
+        connection.execute(
+            pg_insert(delivery_publications)
+            .values(
+                id=publication_id,
+                package_id=package_id,
+                project_id=project_id,
+                destination_id=destination_id,
+                subject=dict(subject),
+                destination=destination,
+                destination_configuration=dict(destination_configuration),
+                status="failed",
+                evidence={},
+            )
+            .on_conflict_do_nothing(index_elements=[delivery_publications.c.id])
+        )
+        attempt_id = uuid4()
+        connection.execute(
+            insert(delivery_attempts).values(
+                id=attempt_id,
+                publication_id=publication_id,
+                outcome="running",
+                evidence={},
+                started_at=datetime.now(UTC),
+            )
+        )
+        return publication_id, attempt_id
+
+    def finish_delivery(
+        self,
+        connection: Connection,
+        *,
+        publication_id: UUID,
+        attempt_id: UUID,
+        outcome: str,
+        evidence: Mapping[str, Any],
+        failure: str | None = None,
+    ) -> None:
+        completed = datetime.now(UTC)
+        connection.execute(
+            update(delivery_attempts)
+            .where(delivery_attempts.c.id == attempt_id)
+            .values(
+                outcome=outcome,
+                evidence=dict(evidence),
+                failure=failure,
+                completed_at=completed,
+            )
+        )
+        connection.execute(
+            update(delivery_publications)
+            .where(delivery_publications.c.id == publication_id)
+            .values(
+                status="complete" if outcome in {"succeeded", "no_change"} else "failed",
+                evidence=dict(evidence),
+                updated_at=completed,
+            )
+        )
+
+    def get_delivery(
+        self, connection: Connection, publication_id: UUID
+    ) -> Mapping[str, Any] | None:
+        publication = (
+            connection.execute(
+                select(delivery_publications).where(delivery_publications.c.id == publication_id)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if publication is None:
+            return None
+        attempts = (
+            connection.execute(
+                select(delivery_attempts)
+                .where(delivery_attempts.c.publication_id == publication_id)
+                .order_by(delivery_attempts.c.started_at)
+            )
+            .mappings()
+            .all()
+        )
+        return {"publication": dict(publication), "attempts": [dict(item) for item in attempts]}
 
     def register_project(
         self, connection: Connection, document: Mapping[str, Any]

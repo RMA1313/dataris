@@ -47,32 +47,35 @@ def publish_package(
     config_file: Path | None = None,
     trusted_sha256: bool = False,
     single_writer: bool = False,
+    publication_id: UUID | None = None,
+    attempt_id: UUID | None = None,
 ) -> PublicationResult:
     """Publish an immutable package to local storage or an explicit rclone S3 remote.
 
-    S3 publication is non-atomic across objects. A create-exclusive lease serializes
-    writers for one identity; stale leases are retained for operator recovery.
+    Local publication uses same-filesystem rename. S3 remains unavailable until a
+    real exclusive writer boundary can be established.
     """
-    _validate_authorization(subject, authorization)
+    _validate_authorization(subject, authorization, project_ref, destination_ref)
     try:
         validation = validate_package(package_path)
         source = package_path.resolve(strict=True)
     except (PackageError, OSError) as error:
         raise PublicationError("Selected package failed validation") from error
-    publication_id = str(
-        uuid5_url(
+    publication_identity = str(
+        publication_id
+        or uuid5_url(
             f"{project_ref}:{destination_ref}:{subject['id']}:{subject['version']}:{validation['fingerprint']}"
         )
     )
-    attempt_id = str(uuid4())
+    attempt_identity = str(attempt_id or uuid4())
     transfer = rclone or RcloneTransfer()
     if destination_uri.startswith("s3://"):
         return _publish_s3(
             source,
             destination_uri.rstrip("/"),
             validation,
-            publication_id,
-            attempt_id,
+            publication_identity,
+            attempt_identity,
             project_ref,
             destination_ref,
             subject,
@@ -85,17 +88,17 @@ def publish_package(
     if destination_uri.startswith(("s3:", "s3://")):
         raise PublicationError("S3 destinations must use the explicit s3:// URI form")
     root = local_destination_path(destination_uri)
-    versioned = root / str(project_ref) / str(destination_ref) / publication_id
+    versioned = root / str(project_ref) / str(destination_ref) / publication_identity
     if versioned.exists() or versioned.is_symlink():
-        return _verify_reuse(versioned, validation, publication_id, attempt_id)
+        return _verify_reuse(versioned, validation, publication_identity, attempt_identity)
     root.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".dataris-delivery-{attempt_id}-", dir=root))
+    staging = Path(tempfile.mkdtemp(prefix=f".dataris-delivery-{attempt_identity}-", dir=root))
     try:
         transfer.copy(source, str(staging / "package"), config_file=config_file)
         remote_package = staging / "package"
         _verify_local_package(remote_package, validation)
         marker = _marker(
-            publication_id,
+            publication_identity,
             project_ref,
             destination_ref,
             subject,
@@ -112,8 +115,8 @@ def publish_package(
         os.rename(remote_package, versioned)
         return _result(
             versioned,
-            publication_id,
-            attempt_id,
+            publication_identity,
+            attempt_identity,
             validation["fingerprint"],
             "succeeded",
             True,
@@ -145,10 +148,10 @@ def _publish_s3(
     trusted_sha256: bool,
     single_writer: bool,
 ) -> PublicationResult:
-    if not single_writer:
-        raise PublicationError(
-            "S3 publication requires an explicitly guaranteed single-writer destination"
-        )
+    del single_writer
+    raise PublicationError(
+        "S3 publication is unavailable until an exclusive single-writer boundary is established"
+    )
     base = f"{remote}/{project_ref}/{destination_ref}/{publication_id}"
     try:
         files = transfer.list_files(base, config_file=config_file)
@@ -317,17 +320,35 @@ def _verify_local_package(package: Path, validation: dict[str, Any]) -> None:
     _verify_tree(package)
 
 
-def _validate_authorization(subject: dict[str, str], authorization: dict[str, Any]) -> None:
-    if authorization.get("permitted") is not True or not all(
+def _validate_authorization(
+    subject: dict[str, str],
+    authorization: dict[str, Any],
+    project_ref: UUID,
+    destination_ref: UUID,
+) -> None:
+    if authorization.get("redistribution_decision") != "permitted" or not all(
         isinstance(authorization.get(key), str) and authorization[key].strip()
-        for key in ("authorization_ref", "redistribution_evidence_ref", "acceptance_ref")
+        for key in (
+            "policy_ref",
+            "project_ref",
+            "destination_ref",
+            "authorization_ref",
+            "redistribution_evidence_ref",
+            "acceptance_ref",
+        )
     ):
         raise PublicationError(
-            "Delivery authorization or redistribution evidence is not affirmative"
+            "Persisted delivery policy and redistribution evidence are not affirmative"
         )
-    if subject.get("acceptance_ref") != authorization["acceptance_ref"]:
-        raise PublicationError("Package subject acceptance does not match delivery authorization")
     try:
+        if UUID(authorization["policy_ref"]).int == 0:
+            raise ValueError
+        if UUID(authorization["project_ref"]) != project_ref:
+            raise ValueError
+        if UUID(authorization["destination_ref"]) != destination_ref:
+            raise ValueError
+        if subject.get("acceptance_ref") != authorization["acceptance_ref"]:
+            raise ValueError
         UUID(subject["id"])
         if subject["kind"] not in {
             "dataset",
@@ -369,6 +390,8 @@ def _marker(
         "verification_method": verification,
         "authorization_ref": authorization["authorization_ref"],
         "redistribution_evidence_ref": authorization["redistribution_evidence_ref"],
+        "policy_ref": authorization["policy_ref"],
+        "redistribution_decision": authorization["redistribution_decision"],
     }
 
 
@@ -415,7 +438,11 @@ def _result(
             "verification_method": method,
             "attempt_id": attempt_id,
             "authorization_ref": marker["authorization_ref"],
+            "redistribution_evidence_ref": marker["redistribution_evidence_ref"],
+            "acceptance_ref": marker["subject"]["acceptance_ref"],
             "outcome": outcome,
+            "policy_ref": marker["policy_ref"],
+            "redistribution_decision": marker["redistribution_decision"],
         },
     )
 

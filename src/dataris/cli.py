@@ -1,18 +1,25 @@
 """Command-line interface for Dataris."""
 
 import argparse
+import hashlib
 import json
 import logging
+import os
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from dataris.acquisition import acquire_distribution
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
 from dataris.bronze_operations import execute_registered_asset, retrieve_processing_execution
-from dataris.configuration import ConfigurationError, load_validated_yaml, load_yaml
+from dataris.configuration import (
+    ConfigurationError,
+    load_validated_yaml,
+    load_yaml,
+    resolve_secret,
+)
 from dataris.database import (
     DatabaseSettings,
     check_connection,
@@ -28,12 +35,15 @@ from dataris.local_storage import (
     register_existing_file,
 )
 from dataris.logging import configure_logging
+from dataris.packaging import build_package, validate_package
+from dataris.publication import PublicationError, publish_package
 from dataris.reconciliation import (
     apply_configuration,
     preview_configuration,
     validate_configuration,
 )
 from dataris.registry import EntityKind, Registry, RegistryError
+from dataris.transfer import RcloneTransfer, TransferError
 from dataris.validation import ContractError, SchemaRegistry
 from dataris.web_acquisition import (
     WebCrawlLimits,
@@ -167,6 +177,37 @@ def create_parser() -> argparse.ArgumentParser:
     bronze_result = bronze_commands.add_parser("result", help="retrieve a processing execution")
     bronze_result.add_argument("execution_id", type=UUID)
     add_json_option(bronze_result)
+    package = commands.add_parser("package", help="construct and inspect immutable packages")
+    package.add_argument("--database-config", required=True, type=Path)
+    package_commands = package.add_subparsers(dest="package_command", required=True)
+    package_build = package_commands.add_parser("build", help="build and register a package")
+    package_build.add_argument("--project-id", required=True, type=UUID)
+    package_build.add_argument("--subject", required=True, type=Path)
+    package_build.add_argument("--asset-id", required=True, action="append", type=UUID)
+    package_build.add_argument("--destination-root", required=True, type=Path)
+    add_json_option(package_build)
+    package_inspect = package_commands.add_parser("inspect", help="inspect a registered package")
+    package_inspect.add_argument("package_id", type=UUID)
+    add_json_option(package_inspect)
+    package_validate = package_commands.add_parser("validate", help="validate package fixity")
+    package_validate.add_argument("path", type=Path)
+    add_json_option(package_validate)
+    delivery = commands.add_parser("delivery", help="publish packages to configured destinations")
+    delivery.add_argument("--database-config", required=True, type=Path)
+    delivery_commands = delivery.add_subparsers(dest="delivery_command", required=True)
+    destination = delivery_commands.add_parser(
+        "destination", help="register a destination and policy"
+    )
+    destination.add_argument("--file", required=True, type=Path)
+    add_json_option(destination)
+    delivery_publish = delivery_commands.add_parser("publish", help="publish a registered package")
+    delivery_publish.add_argument("package_id", type=UUID)
+    delivery_publish.add_argument("destination_id", type=UUID)
+    delivery_publish.add_argument("--subject", required=True, type=Path)
+    add_json_option(delivery_publish)
+    delivery_show = delivery_commands.add_parser("show", help="retrieve publication and attempts")
+    delivery_show.add_argument("publication_id", type=UUID)
+    add_json_option(delivery_show)
     web = commands.add_parser("web", help="discover public web resources")
     web_commands = web.add_subparsers(dest="web_command", required=True)
     discover = web_commands.add_parser("discover", help="crawl an explicit allowed web scope")
@@ -263,6 +304,10 @@ def main() -> int:
         return _storage_command(arguments)
     if arguments.command == "bronze":
         return _bronze_command(arguments)
+    if arguments.command == "package":
+        return _package_command(arguments)
+    if arguments.command == "delivery":
+        return _delivery_command(arguments)
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
@@ -487,6 +532,257 @@ def _bronze_command(arguments) -> int:
         logging.getLogger("dataris.cli").error("Bronze operation failed; diagnostics sanitized")
         print(
             "Bronze operation failed; review identifiers, configuration, storage, and database.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _package_command(arguments) -> int:
+    engine = None
+    try:
+        if arguments.package_command == "validate":
+            payload = validate_package(arguments.path)
+        else:
+            engine = _database_engine(arguments.database_config)
+            if arguments.package_command == "build":
+                subject = _load_document(arguments.subject)
+                if not isinstance(subject, dict):
+                    raise ValueError("Package subject must be an object")
+                with engine.connect() as connection:
+                    project = Registry().get_project(connection, arguments.project_id)
+                    if (
+                        project is None
+                        or project.configuration is None
+                        or not project.configuration.get("enabled")
+                    ):
+                        raise RegistryError("Project is unknown or disabled")
+                    if subject.get("kind") == "dataset":
+                        for asset_id in arguments.asset_id:
+                            asset = AssetRegistry().get_asset(connection, asset_id)
+                            if asset is None or str(asset.dataset_id) != str(subject.get("id")):
+                                raise RegistryError(
+                                    "Selected package assets do not belong to the package dataset"
+                                )
+                built = build_package(
+                    AssetRegistry(),
+                    engine.connect,
+                    asset_ids=arguments.asset_id,
+                    destination_root=arguments.destination_root,
+                    package_metadata={
+                        "dataris:project_ref": str(arguments.project_id),
+                        "dataris:subject": subject,
+                    },
+                )
+                validated = validate_package(built.path, expected_fingerprint=built.fingerprint)
+                manifest_hash = hashlib.sha256(
+                    (built.path / "manifest-sha256.txt").read_bytes()
+                ).hexdigest()
+                package_id = uuid5(NAMESPACE_URL, f"dataris:package:{built.fingerprint}")
+                with transaction(engine) as connection:
+                    record = Registry().register_package(
+                        connection,
+                        identity=package_id,
+                        project_id=arguments.project_id,
+                        subject=subject,
+                        asset_ids=arguments.asset_id,
+                        location=str(built.path),
+                        fingerprint=built.fingerprint,
+                        manifest_sha256=manifest_hash,
+                        validation=validated,
+                    )
+                payload = {
+                    "package_id": record["id"],
+                    "fingerprint": built.fingerprint,
+                    "location": str(built.path),
+                    "assets": arguments.asset_id,
+                    "validation": validated,
+                    "reused": built.reused,
+                }
+            else:
+                with engine.connect() as connection:
+                    record = Registry().get_package(connection, arguments.package_id)
+                if record is None:
+                    raise RegistryError("Unknown package identity")
+                payload = {
+                    **record,
+                    "observed_validation": validate_package(
+                        Path(record["location"]), expected_fingerprint=record["fingerprint"]
+                    ),
+                }
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError):
+        logging.getLogger("dataris.cli").error("Package operation failed; diagnostics sanitized")
+        print(
+            "Package operation failed; review configuration, identifiers, and package files.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _delivery_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        if arguments.delivery_command == "destination":
+            document = _load_document(arguments.file)
+            required = {"id", "project_id", "name", "type", "uri"}
+            if not isinstance(document, dict) or not required.issubset(document):
+                raise ValueError("Destination requires id, project_id, name, type, and uri")
+            with transaction(engine) as connection:
+                project = Registry().get_project(connection, UUID(document["project_id"]))
+                if (
+                    project is None
+                    or project.configuration is None
+                    or not project.configuration.get("enabled")
+                ):
+                    raise RegistryError("Destination project is unknown or disabled")
+                payload = Registry().register_delivery_destination(connection, document)
+        elif arguments.delivery_command == "show":
+            with engine.connect() as connection:
+                payload = Registry().get_delivery(connection, arguments.publication_id)
+            if payload is None:
+                raise RegistryError("Unknown publication identity")
+        else:
+            subject = _load_document(arguments.subject)
+            with engine.connect() as connection:
+                package = Registry().get_package(connection, arguments.package_id)
+                destination = Registry().get_delivery_destination(
+                    connection, arguments.destination_id
+                )
+            if package is None or destination is None:
+                raise RegistryError("Unknown package or destination")
+            policy = dict(destination["redistribution_policy"])
+            scope = policy.get("scope", {})
+            policy_allowed = (
+                policy.get("redistribution_decision") == "permitted"
+                and bool(policy.get("redistribution_evidence_ref"))
+                and subject == dict(package["subject"])
+                and str(policy.get("project_ref")) == str(destination["project_id"])
+                and str(policy.get("destination_ref")) == str(arguments.destination_id)
+                and subject.get("kind") == "dataset"
+                and subject.get("id") in scope.get("datasets", [])
+                and subject.get("layer") in scope.get("layers", [])
+                and (not scope.get("versions") or subject.get("version") in scope["versions"])
+            )
+            authorization = {
+                "redistribution_decision": policy.get("redistribution_decision"),
+                "policy_ref": str(policy.get("policy_id", "")),
+                "project_ref": str(destination["project_id"]),
+                "destination_ref": str(arguments.destination_id),
+                "authorization_ref": policy.get("authorization_ref"),
+                "redistribution_evidence_ref": policy.get("redistribution_evidence_ref"),
+                "acceptance_ref": subject.get("acceptance_ref"),
+            }
+            evidence_present = all(
+                isinstance(authorization.get(key), str) and authorization[key].strip()
+                for key in (
+                    "policy_ref",
+                    "authorization_ref",
+                    "redistribution_evidence_ref",
+                    "acceptance_ref",
+                )
+            )
+            if not policy_allowed or not evidence_present:
+                with transaction(engine) as connection:
+                    publication_id, attempt_id = Registry().start_delivery(
+                        connection,
+                        package_id=arguments.package_id,
+                        project_id=destination["project_id"],
+                        destination_id=arguments.destination_id,
+                        subject=subject,
+                        destination=destination["uri"],
+                        destination_configuration=destination["configuration"],
+                    )
+                    Registry().finish_delivery(
+                        connection,
+                        publication_id=publication_id,
+                        attempt_id=attempt_id,
+                        outcome="blocked",
+                        evidence={"failure_category": "authorization"},
+                        failure="policy_not_permitted_or_out_of_scope",
+                    )
+                raise PublicationError("Delivery authorization is not affirmative")
+            with transaction(engine) as connection:
+                publication_id, attempt_id = Registry().start_delivery(
+                    connection,
+                    package_id=arguments.package_id,
+                    project_id=destination["project_id"],
+                    destination_id=arguments.destination_id,
+                    subject=subject,
+                    destination=destination["uri"],
+                    destination_configuration=destination["configuration"],
+                )
+            try:
+                config_reference = destination["configuration"].get("rclone_config_env")
+                config_file = Path(resolve_secret(config_reference)) if config_reference else None
+                transfer = RcloneTransfer(executable=os.environ.get("DATARIS_RCLONE", "rclone"))
+                transfer_version = transfer.version()
+                result = publish_package(
+                    Path(package["location"]),
+                    destination["uri"],
+                    project_ref=destination["project_id"],
+                    destination_ref=arguments.destination_id,
+                    subject=subject,
+                    authorization=authorization,
+                    rclone=transfer,
+                    config_file=config_file,
+                    publication_id=publication_id,
+                    attempt_id=attempt_id,
+                )
+            except (ConfigurationError, PublicationError, TransferError, OSError) as error:
+                with transaction(engine) as connection:
+                    Registry().finish_delivery(
+                        connection,
+                        publication_id=publication_id,
+                        attempt_id=attempt_id,
+                        outcome="failed",
+                        evidence={},
+                        failure=type(error).__name__,
+                    )
+                raise
+            evidence = result.evidence | {
+                "package_fingerprint": result.package_fingerprint,
+                "rclone_version": transfer_version,
+                "outcome": result.outcome,
+                "transfer_completed": result.transfer_completed,
+                "integrity_verified": result.integrity_verified,
+                "publication_completed": result.publication_completed,
+                "consumer_acknowledgment": result.consumer_acknowledgment,
+            }
+            with transaction(engine) as connection:
+                Registry().finish_delivery(
+                    connection,
+                    publication_id=publication_id,
+                    attempt_id=attempt_id,
+                    outcome=result.outcome,
+                    evidence=evidence,
+                )
+            payload = {
+                "publication_id": result.publication_id,
+                "attempt_id": str(attempt_id),
+                **evidence,
+            }
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0
+    except (
+        ConfigurationError,
+        OSError,
+        PublicationError,
+        RegistryError,
+        RuntimeError,
+        TransferError,
+        ValueError,
+    ):
+        logging.getLogger("dataris.cli").error("Delivery operation failed; diagnostics sanitized")
+        print(
+            "Delivery operation failed; review policy, identifiers, and destination availability.",
             file=sys.stderr,
         )
         return 1
