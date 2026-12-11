@@ -105,6 +105,18 @@ releases:
   - {id: 01890f3e-7b2c-7abc-8def-0123456789d2, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b2, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
   - {id: 01890f3e-7b2c-7abc-8def-0123456789d3, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b3, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
   - {id: 01890f3e-7b2c-7abc-8def-0123456789d4, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b4, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
+distributions:
+  - id: 8b4c7ec2-0d8a-4b19-85e5-9f669dfba451
+    dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b1
+    source_id: 01890f3e-7b2c-7abc-8def-0123456789c1
+    access_url: https://agrovoc.fao.org/latestAgrovoc/agrovoc_core.rdf.zip
+    media_type: application/zip
+    format: ZIP containing AGROVOC Core RDF
+    metadata:
+      acquisition_pilot_candidate: true
+      publisher_release_identity: unknown
+      source_checksum: unknown
+      redistribution_permission: unknown
 projects:
   - contract_version: '1.0'
     id: 01890f3e-7b2c-7abc-8def-0123456789e1

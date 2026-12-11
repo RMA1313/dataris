@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -17,6 +18,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
+from dataris.acquisition import AcquisitionError, acquire_distribution
 from dataris.asset_registry import AssetRegistry, validate_relative_path
 from dataris.configuration import load_yaml
 from dataris.local_storage import (
@@ -33,6 +35,7 @@ from dataris.registry import (
     Registry,
     RegistryError,
     RegistryValidationError,
+    acquisitions,
     dataset_releases,
     dataset_snapshots,
     distributions,
@@ -320,6 +323,220 @@ def test_asset_storage_registration_preserves_identity_and_locations(tmp_path: P
         with engine.begin() as connection:
             assert asset_registry.get_asset(connection, rolled_back_id) is None
     finally:
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = AssetRegistry()
+    dataset_id, source_id, storage_id = uuid4(), uuid4(), uuid4()
+    distribution_ids = {
+        name: uuid4()
+        for name in (
+            "success",
+            "transient",
+            "http",
+            "hash",
+            "size",
+            "limit",
+            "interrupted",
+            "declared_size",
+        )
+    }
+    root = tmp_path / "acquisition-root"
+    root.mkdir()
+    content = b"streamed synthetic acquisition\n" * 512
+    counts: dict[str, int] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args) -> None:
+            return
+
+        def do_GET(self) -> None:
+            name = self.path.lstrip("/")
+            counts[name] = counts.get(name, 0) + 1
+            if name == "http":
+                self.send_error(404)
+                return
+            if name == "transient" and counts[name] == 1:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if name == "interrupted" and counts[name] == 1:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content[:128])
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            if name != "limit":
+                self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            for offset in range(0, len(content), 4096):
+                self.wfile.write(content[offset : offset + 4096])
+                self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            Registry().register(connection, "dataset", _dataset(str(dataset_id)))
+            Registry().register(
+                connection,
+                "source",
+                {
+                    "contract_version": "1.0",
+                    "id": str(source_id),
+                    "kind": "source",
+                    "name": "Synthetic direct HTTP",
+                    "access_locations": [base_url],
+                    "access_method": "direct_http",
+                    "datasets": [{"id": str(dataset_id)}],
+                    "refresh": {"policy": "manual"},
+                    "acquisition_strategy": "full",
+                    "collector": {"name": "test", "version": "1"},
+                    "enabled": True,
+                },
+            )
+            for name, identity in distribution_ids.items():
+                metadata: dict[str, Any] = {}
+                if name == "hash":
+                    metadata["sha256"] = "0" * 64
+                if name == "size":
+                    metadata["byte_size"] = len(content) + 1
+                if name == "declared_size":
+                    metadata["byte_size"] = len(content) - 1
+                Registry().register_distribution(
+                    connection,
+                    {
+                        "id": identity,
+                        "dataset_id": dataset_id,
+                        "source_id": source_id,
+                        "access_url": f"{base_url}/{name}",
+                        "metadata": metadata,
+                    },
+                )
+            registry.register_storage_root(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(storage_id),
+                    "type": "local_filesystem",
+                    "role": "preserved_data",
+                    "root": {"uri": str(root)},
+                    "access": {"read": "allowed", "write": "allowed"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                },
+            )
+
+        success = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["success"],
+            storage_id=storage_id,
+        )
+        assert success["byte_size"] == len(content)
+        assert success["sha256"] == hashlib.sha256(content).hexdigest()
+        reused = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["success"],
+            storage_id=storage_id,
+        )
+        assert reused["asset_id"] == success["asset_id"]
+        assert reused["location_id"] == success["location_id"]
+        assert reused["reused"] is True
+        for name in ("transient", "interrupted"):
+            result = acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=distribution_ids[name],
+                storage_id=storage_id,
+                retries=1,
+            )
+            assert result["byte_size"] == len(content)
+            assert result["sha256"] == hashlib.sha256(content).hexdigest()
+            assert counts[name] == 2
+        for name, max_bytes in (
+            ("http", None),
+            ("hash", None),
+            ("size", None),
+            ("limit", 10),
+            ("declared_size", None),
+        ):
+            with pytest.raises(AcquisitionError):
+                acquire_distribution(
+                    registry,
+                    engine.connect,
+                    distribution_id=distribution_ids[name],
+                    storage_id=storage_id,
+                    retries=0,
+                    max_bytes=max_bytes,
+                )
+        with engine.connect() as connection:
+            attempts = connection.execute(select(acquisitions)).mappings().all()
+            assert len(attempts) == 9
+            assert sum(row["status"] == "succeeded" for row in attempts) == 4
+            assert sum(row["status"] == "failed" for row in attempts) == 5
+            assert all(row["completed_at"] is not None for row in attempts)
+            failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
+            assert failed_asset_ids == {None}
+            http_failure = next(
+                row for row in attempts if row["distribution_id"] == distribution_ids["http"]
+            )
+            assert http_failure["response_metadata"]["status"] == "404"
+        unavailable_root = tmp_path / "unavailable-root"
+        with engine.begin() as connection:
+            registry.register_storage_root(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(uuid4()),
+                    "type": "local_filesystem",
+                    "role": "preserved_data",
+                    "root": {"uri": str(unavailable_root)},
+                    "access": {"read": "allowed", "write": "allowed"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                },
+            )
+        with engine.connect() as connection:
+            unavailable_storage_id = next(
+                item.id
+                for item in registry.list_storage_roots(connection)
+                if item.configuration["root"]["uri"] == str(unavailable_root)
+            )
+        with pytest.raises(StorageAccessError):
+            acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=distribution_ids["success"],
+                storage_id=unavailable_storage_id,
+            )
+        with engine.connect() as connection:
+            latest = (
+                connection.execute(select(acquisitions).order_by(acquisitions.c.started_at.desc()))
+                .mappings()
+                .first()
+            )
+            assert latest is not None
+            assert latest["status"] == "failed" and latest["completed_at"] is not None
+            assert latest["asset_id"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+        engine.dispose()
         with base_engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         base_engine.dispose()
@@ -1714,6 +1931,7 @@ def test_registry_cli_reconciles_source_bundle_transactionally(tmp_path: Path) -
         )
 
     bundle = load_yaml(Path("config/sources/supply-registry.yml"))
+    bundle.pop("distributions", None)
     verified_dataset_reference = {
         "scheme": "https://catalog.example.test/datasets",
         "value": "figaro-supply",
@@ -1789,7 +2007,9 @@ def test_registry_cli_reconciles_source_bundle_transactionally(tmp_path: Path) -
         assert all(item["outcome"] == "unchanged" for item in json.loads(repeated.stdout))
         listed = cli(*prefix, "list", "dataset", "--json")
         assert listed.returncode == 0
-        assert len(json.loads(listed.stdout)) == 4
+        assert {item["id"] for item in json.loads(listed.stdout)} == {
+            item["id"] for item in bundle["datasets"]
+        }
         listed_collectors = cli(*prefix, "list", "collector", "--json")
         assert listed_collectors.returncode == 0
         assert len(json.loads(listed_collectors.stdout)) == 1
@@ -1941,6 +2161,11 @@ def test_supply_source_bundle_cli_persists_verified_portal_records(tmp_path: Pat
         )
 
     source_bundle = "config/sources/supply-registry.yml"
+    bundle = load_yaml(Path(source_bundle))
+    bundle.pop("distributions", None)
+    isolated_bundle = tmp_path / "supply-registry.json"
+    isolated_bundle.write_text(json.dumps(bundle), encoding="utf-8")
+    source_bundle = str(isolated_bundle)
     prefix = ("registry", "--database-config", str(configuration))
     try:
         assert cli("validate", "--kind", "registry", "--file", source_bundle).returncode == 0
@@ -1952,8 +2177,12 @@ def test_supply_source_bundle_cli_persists_verified_portal_records(tmp_path: Pat
         repeated = cli(*prefix, "apply", "--file", source_bundle, "--json")
         assert repeated.returncode == 0, repeated.stderr
         assert all(item["outcome"] == "unchanged" for item in json.loads(repeated.stdout))
-        assert len(json.loads(cli(*prefix, "list", "source", "--json").stdout)) == 4
-        assert len(json.loads(cli(*prefix, "list", "dataset", "--json").stdout)) == 4
+        listed_sources = json.loads(cli(*prefix, "list", "source", "--json").stdout)
+        listed_datasets = json.loads(cli(*prefix, "list", "dataset", "--json").stdout)
+        assert {item["id"] for item in listed_sources} == {item["id"] for item in bundle["sources"]}
+        assert {item["id"] for item in listed_datasets} == {
+            item["id"] for item in bundle["datasets"]
+        }
         assert (
             json.loads(
                 cli(
@@ -1967,15 +2196,17 @@ def test_supply_source_bundle_cli_persists_verified_portal_records(tmp_path: Pat
             == "CONAB historical grain crop statistics"
         )
         with engine.connect() as connection:
-            assert len(connection.execute(select(source_datasets.c.source_id)).all()) == 4
-            assert len(connection.execute(select(project_datasets.c.dataset_id)).all()) == 4
+            assert set(connection.execute(select(source_datasets.c.source_id)).scalars()) == {
+                UUID(item["id"]) for item in bundle["sources"]
+            }
+            assert set(connection.execute(select(project_datasets.c.dataset_id)).scalars()) == {
+                UUID(item["id"]) for item in bundle["datasets"]
+            }
             assert connection.execute(select(distributions.c.id)).all() == []
-            assert connection.execute(select(dataset_releases.c.version_known)).all() == [
-                (False,),
-                (False,),
-                (False,),
-                (False,),
-            ]
+            release_knowledge = (
+                connection.execute(select(dataset_releases.c.version_known)).scalars().all()
+            )
+            assert release_knowledge and all(known is False for known in release_knowledge)
             registry = Registry()
             records = registry.list(connection, "source")
             assert all(record.configuration["enabled"] is False for record in records)

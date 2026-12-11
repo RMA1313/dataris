@@ -16,6 +16,7 @@ from dataris.registry import (
     IdentityConflictError,
     RegistryError,
     RegistryValidationError,
+    acquisitions,
     asset_distributions,
     asset_locations,
     assets,
@@ -71,6 +72,24 @@ class AssetLocationRecord:
     verification: Mapping[str, Any] | None
 
 
+@dataclass(frozen=True)
+class AcquisitionRecord:
+    id: UUID
+    source_id: UUID
+    dataset_id: UUID
+    distribution_id: UUID
+    storage_id: UUID
+    asset_id: UUID | None
+    requested_url: str
+    status: str
+    failure_category: str | None
+    started_at: Any
+    completed_at: Any | None
+    byte_size: int | None
+    sha256: str | None
+    response_metadata: Mapping[str, Any]
+
+
 class AssetRegistry:
     """Persist contract-validated asset records in caller-owned transactions."""
 
@@ -115,6 +134,81 @@ class AssetRegistry:
                 f"Storage root {identity} conflicts with stored data"
             ) from error
         return _storage_record(row)
+
+    def start_acquisition(
+        self,
+        connection: Connection,
+        *,
+        identity: UUID,
+        source_id: UUID,
+        dataset_id: UUID,
+        distribution_id: UUID,
+        storage_id: UUID,
+        requested_url: str,
+        started_at: Any,
+    ) -> AcquisitionRecord:
+        connection.execute(pg_insert(registry_identities).values(id=identity, kind="acquisition"))
+        row = (
+            connection.execute(
+                acquisitions.insert()
+                .values(
+                    id=identity,
+                    source_id=source_id,
+                    dataset_id=dataset_id,
+                    distribution_id=distribution_id,
+                    storage_id=storage_id,
+                    requested_url=requested_url,
+                    status="running",
+                    started_at=started_at,
+                )
+                .returning(acquisitions)
+            )
+            .mappings()
+            .one()
+        )
+        return _acquisition_record(row)
+
+    def finish_acquisition(
+        self,
+        connection_factory: Any,
+        identity: UUID,
+        *,
+        status: str,
+        completed_at: Any,
+        asset_id: UUID | None = None,
+        byte_size: int | None = None,
+        sha256: str | None = None,
+        failure_category: str | None = None,
+        response_metadata: Mapping[str, Any] | None = None,
+    ) -> AcquisitionRecord:
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    update(acquisitions)
+                    .where(acquisitions.c.id == identity)
+                    .values(
+                        status=status,
+                        completed_at=completed_at,
+                        asset_id=asset_id,
+                        byte_size=byte_size,
+                        sha256=sha256,
+                        failure_category=failure_category,
+                        response_metadata=dict(response_metadata or {}),
+                    )
+                    .returning(acquisitions)
+                )
+                .mappings()
+                .one()
+            )
+        return _acquisition_record(row)
+
+    def get_acquisition(self, connection: Connection, identity: UUID) -> AcquisitionRecord | None:
+        row = (
+            connection.execute(select(acquisitions).where(acquisitions.c.id == identity))
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else _acquisition_record(row)
 
     def get_storage_root(self, connection: Connection, identity: UUID) -> StorageRootRecord | None:
         row = (
@@ -834,4 +928,28 @@ def _location_record(row: RowMapping) -> AssetLocationRecord:
         row["availability"],
         row["integrity_status"],
         row["verification"],
+    )
+
+
+def _acquisition_record(row: RowMapping) -> AcquisitionRecord:
+    return AcquisitionRecord(
+        *(
+            row[key]
+            for key in (
+                "id",
+                "source_id",
+                "dataset_id",
+                "distribution_id",
+                "storage_id",
+                "asset_id",
+                "requested_url",
+                "status",
+                "failure_category",
+                "started_at",
+                "completed_at",
+                "byte_size",
+                "sha256",
+                "response_metadata",
+            )
+        )
     )

@@ -12,6 +12,7 @@ env/
 .coverage
 .coverage.*
 htmlcov/
+mutants/
 
 # Build artifacts
 build/

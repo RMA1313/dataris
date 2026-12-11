@@ -8,6 +8,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import UUID
 
+from dataris.acquisition import acquire_distribution
 from dataris.asset_registry import AssetRegistry
 from dataris.configuration import ConfigurationError, load_yaml
 from dataris.database import (
@@ -129,6 +130,16 @@ def create_parser() -> argparse.ArgumentParser:
     )
     dataset_assets.add_argument("dataset_id", type=UUID)
     add_json_option(dataset_assets)
+    acquire = storage_commands.add_parser("acquire", help="download a registered distribution")
+    acquire.add_argument("distribution_id", type=UUID)
+    acquire.add_argument("--storage-id", required=True, type=UUID)
+    acquire.add_argument("--max-bytes", type=int, default=100_000_000)
+    add_json_option(acquire)
+    acquisition = storage_commands.add_parser(
+        "acquisition", help="inspect a recorded acquisition attempt"
+    )
+    acquisition.add_argument("acquisition_id", type=UUID)
+    add_json_option(acquisition)
     return parser
 
 
@@ -283,7 +294,20 @@ def _storage_command(arguments) -> int:
         registry = AssetRegistry()
         action = arguments.storage_command
         check_assessments = ()
-        if action == "register-root":
+        if action == "acquire":
+            payload = acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=arguments.distribution_id,
+                storage_id=arguments.storage_id,
+                max_bytes=arguments.max_bytes,
+            )
+        elif action == "acquisition":
+            with engine.connect() as connection:
+                payload = registry.get_acquisition(connection, arguments.acquisition_id)
+            if payload is None:
+                raise RegistryError("Unknown acquisition identity")
+        elif action == "register-root":
             document = _load_document(arguments.file)
             with transaction(engine) as connection:
                 result = registry.register_storage_root(connection, document)

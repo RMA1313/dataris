@@ -125,3 +125,21 @@ def test_cli_storage_arguments_parse() -> None:
     )
     assert arguments.command == "storage"
     assert arguments.storage_command == "find"
+
+
+def test_cli_acquisition_arguments_parse() -> None:
+    distribution_id, storage_id = uuid4(), uuid4()
+    arguments = create_parser().parse_args(
+        [
+            "storage",
+            "--database-config",
+            "database.yml",
+            "acquire",
+            str(distribution_id),
+            "--storage-id",
+            str(storage_id),
+        ]
+    )
+    assert arguments.storage_command == "acquire"
+    assert arguments.distribution_id == distribution_id
+    assert arguments.storage_id == storage_id

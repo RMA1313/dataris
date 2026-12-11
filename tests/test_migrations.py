@@ -224,6 +224,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
     engine = create_engine(dsn)
     schema: str | None = None
     empty_schema: str | None = None
+    preserved_schema: str | None = None
     try:
         schema = f"migration_test_{uuid.uuid4().hex}"
         with engine.begin() as connection:
@@ -245,8 +246,27 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         empty_schema = f"migration_empty_{uuid.uuid4().hex}"
+        preserved_schema = f"migration_0005_{uuid.uuid4().hex}"
         with engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{empty_schema}"'))
+            connection.execute(text(f'CREATE SCHEMA "{preserved_schema}"'))
+        environment["DATARIS_DATABASE_SCHEMA"] = preserved_schema
+        result = subprocess.run(
+            command + ["upgrade", "0005_assets_storage"],
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        with engine.connect() as connection:
+            connection.execute(text(f'SET search_path TO "{preserved_schema}"'))
+            assert (
+                connection.execute(
+                    text("SELECT version_num FROM dataris_alembic_version")
+                ).scalar_one()
+                == "0005_assets_storage"
+            )
+            assert "acquisitions" not in inspect(connection).get_table_names()
         environment["DATARIS_DATABASE_SCHEMA"] = empty_schema
         for arguments in (["upgrade", "head"], ["upgrade", "head"]):
             result = subprocess.run(
@@ -264,7 +284,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0005_assets_storage"
+                == "0006_direct_acquisition"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -278,6 +298,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "external_identifiers",
                 "dataset_releases",
                 "dataset_snapshots",
+                "acquisitions",
                 "distributions",
                 "projects",
                 "project_sources",
@@ -350,7 +371,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0005_assets_storage"
+            assert revision == "0006_direct_acquisition"
             assert (  # noqa: S608 - generated test schema identifier
                 connection.execute(
                     text(f'SELECT count(*) FROM "{schema}".datasets')  # noqa: S608
@@ -403,7 +424,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 18
+            assert rows == 19
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema
@@ -411,7 +432,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         assert engine.pool.checkedout() == 0
     finally:
         with engine.begin() as connection:
-            for owned_schema in (schema, empty_schema):
+            for owned_schema in (schema, empty_schema, preserved_schema):
                 if owned_schema is not None:
                     connection.execute(text(f'DROP SCHEMA IF EXISTS "{owned_schema}" CASCADE'))
         engine.dispose()
