@@ -273,6 +273,87 @@ class AssetRegistry:
         ).mappings()
         return [_location_record(row) for row in rows]
 
+    def load_inspection_context(
+        self, connection_factory: Any, location_id: UUID
+    ) -> tuple[AssetLocationRecord, StorageRootRecord, AssetRecord]:
+        """Load the immutable references needed before filesystem work begins."""
+        with connection_factory() as connection:
+            location_row = (
+                connection.execute(
+                    select(asset_locations).where(asset_locations.c.id == location_id)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if location_row is None:
+                raise RegistryError(f"Unknown asset location {location_id}")
+            root = self.get_storage_root(connection, location_row["storage_id"])
+            asset = self.get_asset(connection, location_row["asset_id"])
+        if root is None or asset is None:
+            raise RegistryError("Asset location references missing registry records")
+        return _location_record(location_row), root, asset
+
+    def record_inspection(
+        self,
+        connection_factory: Any,
+        *,
+        location_id: UUID,
+        asset_id: UUID,
+        storage_id: UUID,
+        relative_path: str,
+        verification: Mapping[str, Any],
+        integrity_status: str,
+    ) -> AssetLocationRecord:
+        """Persist observed evidence only if the inspected location is unchanged."""
+        document = {
+            "contract_version": "1.0",
+            "location_id": str(location_id),
+            "asset_ref": str(asset_id),
+            "storage_ref": str(storage_id),
+            "relative_path": relative_path,
+            "availability": "available",
+            "integrity_status": integrity_status,
+            "verification": dict(verification),
+        }
+        self._validate(_LOCATION_CONTRACT, document)
+        with connection_factory() as connection, connection.begin():
+            row = (
+                connection.execute(
+                    select(asset_locations)
+                    .where(asset_locations.c.id == location_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None or any(
+                row[key] != value
+                for key, value in (
+                    ("asset_id", asset_id),
+                    ("storage_id", storage_id),
+                    ("relative_path", relative_path),
+                )
+            ):
+                raise RegistryError("Asset location changed during inspection")
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.id == location_id)
+                .values(
+                    availability="available",
+                    integrity_status=integrity_status,
+                    verification=dict(verification),
+                    updated_at=func.now(),
+                )
+            )
+            updated = (
+                connection.execute(
+                    select(asset_locations).where(asset_locations.c.id == location_id)
+                )
+                .mappings()
+                .one()
+            )
+        return _location_record(updated)
+
     def list_dataset_assets(
         self, connection: Connection, dataset_id: UUID, *, limit: int = 100, offset: int = 0
     ) -> list[AssetRecord]:

@@ -14,6 +14,8 @@ The intended flow preserves source data in Bronze, supports progressively standa
 
 The repository contains architecture, versioned JSON Schema contracts, synthetic fixtures, offline verification, and the installable Dataris runtime package. JSON Schema Draft 2020-12 is the authoritative structural contract; local references are resolved with `jsonschema` and `referencing`, with network retrieval disabled. The implemented runtime boundary and its deferred domain capabilities are recorded in [ARCHITECTURE.md](ARCHITECTURE.md). Adopted interoperability standards and their scope are recorded there as well. The project license remains undecided pending owner authorization.
 
+Configured local storage roots support inspection through `dataris.local_storage`: `resolve_local_path` resolves a portable location beneath a configured root and checks resolved filesystem containment; `inspect_file` streams SHA-256 and byte size with bounded reads; `inspect_location` records location-scoped evidence through `AssetRegistry`. Inspection detects common observable file changes through descriptor and path metadata checks. Path resolution and metadata checks cannot eliminate all races with concurrent filesystem changes; callers should restrict write access to managed roots during inspection. Expected checksums and sizes remain unchanged.
+
 ## Setup and verification
 
 Install `uv` and CPython 3.12. Install the project and test tools from the repository root:

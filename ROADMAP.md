@@ -67,12 +67,14 @@ M02-T05 completes validated multi-entity registry bundles, read-only plans, tran
 | Task | Outcome | Status |
 | --- | --- | --- |
 | T01 | Asset Registry & Storage Roots | done |
-| T02 | Local Storage & Integrity | not started |
+| T02 | Local Storage & Integrity | done |
 | T03 | Asset Lifecycle & Finalization | not started |
 | T04 | Asset Reuse & Reconciliation | not started |
 | T05 | Storage CLI & Real Asset Pilot | not started |
 
 T01 adds canonical asset, storage-root, and location persistence with portable relative paths, integrity metadata, dataset/version constraints, and explicit distribution association. PostgreSQL 17 integration verifies idempotency, concurrent registration, rollback, migration preservation, and metadata drift. Filesystem access, content hashing, and physical changes remain outside this task.
+
+T02 adds contained local path resolution, bounded streaming SHA-256 inspection, observable mutation checks, and location-scoped integrity evidence persisted after reference revalidation. Expected metadata remains preserved. Filesystem race limitations are documented. Full verification covers offline and PostgreSQL integration suites; no dependencies or migrations were added.
 
 ## M00 — Engineering Foundation
 

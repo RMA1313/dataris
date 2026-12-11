@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from dataris.asset_registry import AssetRegistry, validate_relative_path
 from dataris.configuration import load_yaml
+from dataris.local_storage import inspect_location
 from dataris.registry import (
     IdentityConflictError,
     Registry,
@@ -310,6 +312,99 @@ def test_asset_storage_registration_preserves_identity_and_locations(tmp_path: P
     finally:
         with base_engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_inspection_persists_location_scoped_integrity_evidence(tmp_path: Path) -> None:
+    engine, base_engine, _schema = _postgres_engine(tmp_path)
+    source_registry = Registry()
+    asset_registry = AssetRegistry()
+    dataset_id, asset_id, storage_id, location_id = (uuid4() for _ in range(4))
+    root_path = tmp_path / "managed"
+    root_path.mkdir()
+    content = b"synthetic integrity evidence"
+    (root_path / "payload.bin").write_bytes(content)
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "local_filesystem",
+        "role": "preserved_data",
+        "root": {"uri": str(root_path)},
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    asset_document = {
+        "contract_version": "1.0",
+        "asset_id": str(asset_id),
+        "dataset_ref": str(dataset_id),
+        "role": "original",
+        "byte_size": len(content),
+        "integrity": {
+            "status": "unverified",
+            "verification_scope": "none",
+            "expected_sha256": hashlib.sha256(content).hexdigest(),
+        },
+        "provenance_refs": ["source-record://synthetic-integrity"],
+        "relationships": [],
+        "state": "staging",
+    }
+    location_document = {
+        "contract_version": "1.0",
+        "location_id": str(location_id),
+        "asset_ref": str(asset_id),
+        "storage_ref": str(storage_id),
+        "relative_path": "payload.bin",
+        "availability": "available",
+        "integrity_status": "unverified",
+    }
+    try:
+        with engine.begin() as connection:
+            _clean_registry(connection)
+            source_registry.register(connection, "dataset", _dataset(str(dataset_id)))
+            asset_registry.register_storage_root(connection, root_document)
+            asset_registry.register_asset(connection, asset_document)
+            asset_registry.register_location(connection, location_document)
+        verified = inspect_location(asset_registry, engine.connect, location_id)
+        assert verified.integrity_status == "verified"
+        assert verified.verification is not None
+        assert verified.verification["observed_sha256"] == hashlib.sha256(content).hexdigest()
+        assert verified.verification["observed_byte_size"] == len(content)
+        (root_path / "payload.bin").write_bytes(b"changed content")
+        corrupted = inspect_location(asset_registry, engine.connect, location_id)
+        assert corrupted.integrity_status == "corrupted"
+        without_checksum = uuid4()
+        unverified_asset = dict(asset_document)
+        unverified_asset["asset_id"] = str(without_checksum)
+        unverified_asset["integrity"] = {
+            "status": "unverified",
+            "verification_scope": "none",
+        }
+        unverified_asset["byte_size"] = 0
+        unverified_location = uuid4()
+        (root_path / "other-payload.bin").write_bytes(b"without declared checksum")
+        with engine.begin() as connection:
+            asset_registry.register_asset(connection, unverified_asset)
+            asset_registry.register_location(
+                connection,
+                {
+                    **location_document,
+                    "location_id": str(unverified_location),
+                    "asset_ref": str(without_checksum),
+                    "relative_path": "other-payload.bin",
+                },
+            )
+        no_expected_checksum = inspect_location(asset_registry, engine.connect, unverified_location)
+        assert no_expected_checksum.integrity_status == "unverified"
+        with engine.begin() as connection:
+            record = asset_registry.get_asset(connection, asset_id)
+            assert record is not None
+            assert record.integrity["expected_sha256"] == hashlib.sha256(content).hexdigest()
+            locations = asset_registry.list_locations(connection, asset_id)
+            assert len(locations) == 1 and locations[0].id == location_id
+            assert locations[0].integrity_status == "corrupted"
+    finally:
+        engine.dispose()
         base_engine.dispose()
 
 
