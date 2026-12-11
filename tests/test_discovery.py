@@ -1,5 +1,6 @@
 """Behavioral checks for read-only file discovery and bounded profiling."""
 
+import builtins
 import hashlib
 import json
 import zipfile
@@ -160,6 +161,24 @@ def test_supported_formats_limits_and_failure_outcomes(tmp_path):
     limited = discover(compressed, limits={"max_decompressed_bytes": 32})
     assert limited["outcome"] == "incomplete"
     assert limited["warnings"][0]["kind"] == "resource_limit"
+
+
+def test_optional_reader_import_failure_is_reported_as_unsupported(tmp_path, monkeypatch):
+    path = tmp_path / "unavailable.parquet"
+    path.write_bytes(b"PAR1" + b"synthetic")
+    original_import = builtins.__import__
+
+    def without_pyarrow(name, *args, **kwargs):
+        if name == "pyarrow" or name.startswith("pyarrow."):
+            raise ImportError("reader intentionally unavailable")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_pyarrow)
+    evidence = discover(path)
+    assert evidence["outcome"] == "unsupported"
+    assert evidence["warnings"] == [
+        {"kind": "unsupported_capability", "message": "Reader for parquet is unavailable"}
+    ]
 
 
 def test_discovery_evidence_matches_standalone_contract(tmp_path):

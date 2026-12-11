@@ -25,6 +25,7 @@ def process_bronze(
     max_scan_bytes: int = 256 * 1024 * 1024,
     max_violations: int = 20,
     max_unique_values: int = 1_000_000,
+    execution_id: str | None = None,
 ) -> dict[str, Any]:
     """Inspect one existing file and assemble portable processing evidence."""
     source = Path(path)
@@ -74,7 +75,7 @@ def process_bronze(
     stages["integrity"] = {"outcome": "succeeded" if before == after else "failed"}
     started_at = started.isoformat()
     completed_at = datetime.now(UTC).isoformat()
-    identity = str(uuid.uuid4())
+    identity = str(uuid.UUID(execution_id)) if execution_id else str(uuid.uuid4())
     fingerprint_payload = {
         "input_sha256": before,
         "rules": [rule.__dict__ for rule in rules],

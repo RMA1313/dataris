@@ -15,7 +15,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M02 | Source & Dataset Registry | done |
 | M03 | Storage & Asset Management | done |
 | M04 | Acquisition Toolkit | in progress |
-| M05 | Bronze Pipeline | not started |
+| M05 | Bronze Pipeline | in progress |
 | M06 | Continuous Delivery | not started |
 | M07 | Airflow Integration | not started |
 | M08 | Agent Development & CI/CD | not started |
@@ -99,6 +99,8 @@ M04-T03 implements Scrapy 2.14.1 static discovery for links and downloadable can
 The previously recorded GitHub Raw `datasets/covid-19` crawl remains discovery-only evidence: 2 observed HTTP requests, 5,512,931 collected bytes, and independent SHA-256 `fbd1738729a2ebac655e08fcd9562b5cf71573a8b9c03f809c2cf2c53faf047f`; it did not produce a registered asset. The current environment has no configured registry DSN/config or authorized persistent storage root, so a new end-to-end public web pilot could not be run without inventing a registry/storage target. It is not counted as T04 acceptance evidence. The new synthetic PostgreSQL candidate handoff test uses exact source response bytes, records zero additional HTTP requests, and verifies finalized asset integrity and acquisition provenance. The existing direct-file and API pilot evidence was reused.
 
 Focused regressions: web discovery 5 passed; direct acquisition plus API PostgreSQL checks 3 passed (including the exact-byte candidate handoff). Lock check, changed-file Ruff, changed-file formatting, and changed-file Pyright pass. Full offline verification is blocked by concurrent M05 quality work: the full Ruff run has three findings in `src/dataris/quality.py`, and Pyright has three errors there (undefined `source` at line 216, mapping lookup type errors at lines 352 and 359). These concurrent changes were not modified. The requested T04 public pilot is incomplete because no runtime database configuration or authorized storage root is available. M04 is therefore still in progress and must not be marked complete; final shared FULL verification and pilot acceptance remain outstanding.
+
+M05 operational integration is in progress. The CLI provides `bronze run` and `bronze result`, with validated configuration, registered finalized asset resolution, source integrity checks, execution persistence, and registered supporting-evidence bundles. Revision `0008_bronze_processing` stores execution identity, input asset, effective configuration identity, operational fingerprint, stage outcomes, status, artifact references, result, and timestamps. Focused PostgreSQL verification passed 3 tests, including source preservation/corruption handling, failed execution persistence, repeated executions while contract reuse eligibility is unknown, evidence retrieval, and complete versus sampled assessment scope. Focused offline verification passed 39 tests with one supported Windows symlink skip; lock check, affected Ruff, formatting, Pyright, and diff checks pass. A separately installed base wheel reported the missing Parquet reader as unsupported; the Excel and columnar extras use existing pinned versions. The required authorized public-data Bronze pilot was not run because no runtime registry configuration or approved managed evidence root is available. Shared FULL verification remains pending concurrent M04/delivery work; repo-wide Ruff currently reports findings in the untracked concurrent `transfer.py`. M05 must remain in progress until pilot authorization and coordinated FULL gates are satisfied.
 
 ## M00 — Engineering Foundation
 

@@ -11,7 +11,8 @@ from uuid import UUID
 from dataris.acquisition import acquire_distribution
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
-from dataris.configuration import ConfigurationError, load_yaml
+from dataris.bronze_operations import execute_registered_asset, retrieve_processing_execution
+from dataris.configuration import ConfigurationError, load_validated_yaml, load_yaml
 from dataris.database import (
     DatabaseSettings,
     check_connection,
@@ -155,6 +156,17 @@ def create_parser() -> argparse.ArgumentParser:
     api.add_argument("--query", required=True, type=Path)
     api.add_argument("--max-pages", type=int, default=100)
     add_json_option(api)
+    bronze = commands.add_parser("bronze", help="process registered finalized assets")
+    bronze.add_argument("--database-config", required=True, type=Path)
+    bronze_commands = bronze.add_subparsers(dest="bronze_command", required=True)
+    bronze_run = bronze_commands.add_parser("run", help="execute Bronze processing")
+    bronze_run.add_argument("asset_id", type=UUID)
+    bronze_run.add_argument("--configuration", required=True, type=Path)
+    bronze_run.add_argument("--evidence-storage-id", required=True, type=UUID)
+    add_json_option(bronze_run)
+    bronze_result = bronze_commands.add_parser("result", help="retrieve a processing execution")
+    bronze_result.add_argument("execution_id", type=UUID)
+    add_json_option(bronze_result)
     web = commands.add_parser("web", help="discover public web resources")
     web_commands = web.add_subparsers(dest="web_command", required=True)
     discover = web_commands.add_parser("discover", help="crawl an explicit allowed web scope")
@@ -249,6 +261,8 @@ def main() -> int:
         return 0
     if arguments.command == "storage":
         return _storage_command(arguments)
+    if arguments.command == "bronze":
+        return _bronze_command(arguments)
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
@@ -436,6 +450,43 @@ def _storage_command(arguments) -> int:
         logging.getLogger("dataris.cli").error("Storage operation failed; diagnostics sanitized")
         print(
             "Storage operation failed; review identifiers, paths, and database availability.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _bronze_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        registry = AssetRegistry()
+        if arguments.bronze_command == "run":
+            config = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/bronze-processing.schema.json",
+            )
+            payload = execute_registered_asset(
+                registry,
+                engine.connect,
+                asset_id=arguments.asset_id,
+                evidence_storage_id=arguments.evidence_storage_id,
+                configuration=config,
+            )
+            status = payload["status"]
+        else:
+            payload = retrieve_processing_execution(
+                registry, engine.connect, arguments.execution_id
+            )
+            status = payload["status"]
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 1 if status == "failed" else 0
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Bronze operation failed; diagnostics sanitized")
+        print(
+            "Bronze operation failed; review identifiers, configuration, storage, and database.",
             file=sys.stderr,
         )
         return 1

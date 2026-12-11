@@ -37,6 +37,17 @@ def test_registry_commands_are_available_in_subprocess() -> None:
     assert all(command in result.stdout for command in ("plan", "apply", "list", "show", "resolve"))
 
 
+def test_bronze_commands_are_available_in_subprocess() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "dataris.cli", "bronze", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert "run" in result.stdout and "result" in result.stdout
+
+
 def test_validate_json_reports_success(tmp_path) -> None:
     document = {
         "contract_version": "1.0",

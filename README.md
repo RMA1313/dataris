@@ -75,6 +75,34 @@ dataris storage --database-config .\database.yml acquisition <acquisition-uuid> 
 
 `acquire` accepts a registered distribution ID and registered local storage ID. It streams HTTP(S) response bytes into operation-owned staging with bounded memory, explicit connection/read timeouts, capped retries for transient transport and HTTP failures, and optional expected size/SHA-256 checks from distribution metadata. Finalization uses the existing full-content integrity and atomic publication path. Attempt records preserve the source and distribution references, sanitized URL, outcome, response metadata, observed byte size and SHA-256. API pagination, incremental checkpoints, and resumable range requests are outside this direct-file workflow.
 
+### Bronze processing
+
+`dataris bronze run` accepts a registered finalized asset, a validated Bronze YAML configuration, and a registered `derived_outputs` root that permits read/write access. The command rehashes a registered source location before and after processing, writes one portable JSON evidence bundle under `bronze/`, registers that bundle as a supporting-evidence asset, and persists the processing execution. Retrieve the stored result with `dataris bronze result`. A successful technical execution does not accept the dataset; stage outcomes and quality measurement scope remain explicit. The accepted processing contract currently marks reuse eligibility unknown, so equal fingerprints do not cause reuse.
+
+```yaml
+contract_version: "1.0"
+kind: bronze_processing
+policy_ref: "dataris:bronze"
+policy_version: "1"
+rules:
+  - rule_ref: "identifier-required"
+    kind: required
+    target: id
+limits:
+  sample_size: 1000
+  max_scan_rows: 1000000
+  max_scan_bytes: 268435456
+  max_violations: 20
+  max_unique_values: 1000000
+```
+
+```powershell
+dataris bronze --database-config .\database.yml run <asset-uuid> --configuration .\bronze.yml --evidence-storage-id <derived-output-storage-uuid> --json
+dataris bronze --database-config .\database.yml result <execution-uuid> --json
+```
+
+Install spreadsheet and columnar readers with `dataris[excel]` and `dataris[columnar]`; the base runtime remains usable without these readers and reports unsupported capabilities.
+
 The AGROVOC pilot completed through this CLI on 2026-12-11: acquisition `903130d6-a250-40fd-b389-9654b2a1a09b` finalized asset `3a9d7bf4-3c32-4b7d-85ab-78644bf66b3d` at 74,261,416 bytes with observed SHA-256 `7d332a5255c267a37ee133f123857fc8f8c16fc61f177ddd193e62d5bfc8c34a`. CLI inspection recorded HTTP 200, `application/zip`, ETag `"b9027997f113cac2d1f9347148c3ee27"`, and Last-Modified `Fri, 04 Dec 2026 07:49:32 GMT`; the asset and location report full-content verification, and the ZIP's single RDF member passed CRC validation. A repeat acquisition `e0b9a2e6-0597-4310-bba7-96cd455551ac` reused that asset and location. These observed response values do not establish a publisher checksum or release identity, and redistribution permission remains unknown.
 
 For API acquisition, HTTPX is the byte-preserving request boundary. dlt is actively maintained, Apache-2.0 licensed, and supports Python 3.12, with a REST source for endpoint configuration, pagination, authentication, and incremental record loading. Its extract/load workflow normalizes records into destination tables, so it does not directly meet Dataris's requirement to retain original paginated response bytes as finalized assets; it is not an acquisition dependency. Eurostat documents free filtered API queries but states that its database exposes only the latest dataset version without historical versioning. Repeated complete Eurostat queries are snapshots, not incremental extraction; cursor state is appropriate only for an API that explicitly supplies a stable cursor or watermark.

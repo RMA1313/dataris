@@ -17,6 +17,10 @@ dependencies = [
 [project.scripts]
 dataris = "dataris.cli:main"
 
+[project.optional-dependencies]
+excel = ["openpyxl==3.1.5"]
+columnar = ["pyarrow==23.0.1"]
+
 [build-system]
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"

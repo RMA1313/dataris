@@ -71,7 +71,9 @@ class LocationAssessment:
     conflicts: tuple[UUID, ...] = ()
 
 
-def resolve_local_path(root: StorageRootRecord, relative_path: str) -> Path:
+def resolve_local_path(
+    root: StorageRootRecord, relative_path: str, *, allow_missing: bool = False
+) -> Path:
     """Resolve a portable location and enforce real filesystem containment."""
     validate_relative_path(relative_path)
     windows = PureWindowsPath(relative_path)
@@ -109,9 +111,12 @@ def resolve_local_path(root: StorageRootRecord, relative_path: str) -> Path:
         resolved_root = base.resolve(strict=True)
         unresolved_path = resolved_root.joinpath(*posix.parts)
         try:
-            resolved_path = unresolved_path.resolve(strict=True)
+            resolved_path = unresolved_path.resolve(strict=not allow_missing)
         except FileNotFoundError as error:
-            raise StorageAccessError(errno.ENOENT, "Asset location is missing") from error
+            if allow_missing:
+                resolved_path = unresolved_path.resolve(strict=False)
+            else:
+                raise StorageAccessError(errno.ENOENT, "Asset location is missing") from error
     except FileNotFoundError as error:
         raise StorageAccessError(errno.ENOENT, "Asset location is missing") from error
     except StorageAccessError:

@@ -467,6 +467,38 @@ api_checkpoints = Table(
     Column("cursor", String(2048)),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
+processing_executions = Table(
+    "processing_executions",
+    registry_metadata,
+    Column(
+        "id",
+        Uuid(as_uuid=True),
+        ForeignKey("registry_identities.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column("configuration_identity", String(64), nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("stage_outcomes", JSONB, nullable=False),
+    Column("evidence_refs", JSONB, nullable=False, server_default="[]"),
+    Column("result", JSONB, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("completed_at", DateTime(timezone=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "status IN ('running', 'succeeded', 'failed')",
+        name="ck_processing_executions_status",
+    ),
+    CheckConstraint(
+        "configuration_identity ~ '^[a-f0-9]{64}$'", name="ck_processing_executions_config_sha256"
+    ),
+    CheckConstraint(
+        "fingerprint ~ '^[a-f0-9]{64}$'", name="ck_processing_executions_fingerprint_sha256"
+    ),
+)
 project_sources = Table(
     "project_sources",
     registry_metadata,

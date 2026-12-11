@@ -1,0 +1,334 @@
+"""Operational Bronze execution against registered assets and managed storage."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from uuid import UUID, uuid4
+
+from dataris.bronze import process_bronze
+from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
+from dataris.quality import AssessmentContext, QualityRule
+from dataris.registry import RegistryError
+from dataris.validation import SchemaRegistry
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+    from pathlib import Path
+
+    from sqlalchemy.engine import Connection
+
+    from dataris.asset_registry import AssetRegistry, StorageRootRecord
+
+_BRONZE_CONFIG = "https://dataris.invalid/schemas/bronze-processing.schema.json"
+
+
+def execute_registered_asset(
+    registry: AssetRegistry,
+    connection_factory: Callable[[], Connection],
+    *,
+    asset_id: UUID,
+    evidence_storage_id: UUID,
+    configuration: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Verify, inspect, persist evidence and record one Bronze execution."""
+    SchemaRegistry().validate(_BRONZE_CONFIG, configuration)
+    with connection_factory() as connection:
+        asset = registry.get_asset(connection, asset_id)
+        if asset is None:
+            raise RegistryError(f"Unknown asset identity {asset_id}")
+        locations = registry.list_locations(connection, asset_id)
+        root = registry.get_storage_root(connection, evidence_storage_id)
+        if root is None:
+            raise RegistryError(f"Unknown evidence storage root {evidence_storage_id}")
+    if asset.state != "finalized":
+        raise RegistryError("Bronze processing requires a finalized asset")
+    if (
+        root.role != "derived_outputs"
+        or root.configuration.get("access", {}).get("write") != "allowed"
+    ):
+        raise RegistryError("Selected evidence root is not authorized for derived output")
+    if root.configuration.get("access", {}).get("read") != "allowed":
+        raise RegistryError("Selected evidence root must permit verification reads")
+    selected: tuple[Path, Any, StorageRootRecord] | None = None
+    failures: list[str] = []
+    for location in locations:
+        try:
+            with connection_factory() as connection:
+                source_root = registry.get_storage_root(connection, location.storage_id)
+            if (
+                source_root is None
+                or source_root.configuration.get("access", {}).get("read") != "allowed"
+            ):
+                failures.append("source location is not readable")
+                continue
+            path = resolve_local_path(source_root, location.relative_path)
+            inspection = inspect_file(path)
+            expected_hash = asset.integrity.get("observed_sha256")
+            if (
+                location.availability != "available"
+                or location.integrity_status != "verified"
+                or inspection.observed_sha256 != expected_hash
+                or inspection.observed_byte_size != asset.byte_size
+            ):
+                registry.mark_location_integrity(
+                    connection_factory,
+                    location_id=location.id,
+                    asset_id=asset.id,
+                    storage_id=location.storage_id,
+                    relative_path=location.relative_path,
+                    verification={
+                        "observed_sha256": inspection.observed_sha256,
+                        "observed_byte_size": inspection.observed_byte_size,
+                        "verified_at": inspection.inspected_at.isoformat(),
+                        "evidence_ref": f"asset-location://{location.id}/bronze-integrity",
+                    },
+                    integrity_status="corrupted",
+                )
+                failures.append("source integrity check failed")
+                continue
+            selected = (path, inspection, source_root)
+            break
+        except (OSError, StorageAccessError) as error:
+            failures.append(type(error).__name__)
+    if selected is None:
+        raise StorageAccessError(
+            "No accessible, intact registered source location: " + ", ".join(failures)
+        )
+
+    source, before, _ = selected
+    rules = [QualityRule(**rule) for rule in configuration["rules"]]
+    limits = dict(configuration.get("limits", {}))
+    context = AssessmentContext(
+        "asset",
+        str(asset.id),
+        "1",
+        configuration.get("policy_ref", "dataris:bronze"),
+        configuration.get("policy_version", "1"),
+    )
+    execution_id = uuid4()
+    started = datetime.now(UTC)
+    config_identity = hashlib.sha256(
+        json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    fingerprint = hashlib.sha256(
+        ("dataris-bronze-operational-v1\0" + before.observed_sha256 + config_identity).encode()
+    ).hexdigest()
+    with connection_factory() as connection:
+        reusable = registry.find_reusable_processing_execution(
+            connection,
+            asset_id=asset.id,
+            fingerprint=fingerprint,
+            configuration_identity=config_identity,
+        )
+    if (
+        reusable is not None
+        and reusable["result"].get("processing", {}).get("fingerprint", {}).get("reuse_eligibility")
+        == "eligible_for_evaluation"
+    ):
+        for reference in reusable["evidence_refs"]:
+            with connection_factory() as connection:
+                evidence_root = registry.get_storage_root(connection, UUID(reference["storage_id"]))
+            if evidence_root is None:
+                break
+            try:
+                artifact = resolve_local_path(evidence_root, reference["relative_path"])
+                if inspect_file(artifact).observed_sha256 != reference["sha256"]:
+                    break
+            except (OSError, StorageAccessError):
+                break
+        else:
+            if reusable["evidence_refs"]:
+                return {
+                    "execution_id": reusable["id"],
+                    "asset_id": asset.id,
+                    "status": reusable["status"],
+                    "reused": True,
+                    "integrity": {"outcome": "pass", "sha256": before.observed_sha256},
+                    "evidence_artifacts": reusable["evidence_refs"],
+                    "result": reusable["result"],
+                }
+    registry.start_processing_execution(
+        connection_factory,
+        execution_id=execution_id,
+        asset_id=asset.id,
+        configuration_identity=config_identity,
+        fingerprint=fingerprint,
+        started_at=started,
+    )
+    try:
+        processed = process_bronze(
+            source,
+            rules,
+            context,
+            discovery_options={"sample_size": limits.pop("sample_size", 1000)},
+            execution_id=str(execution_id),
+            **limits,
+        )
+        after = inspect_file(source)
+        if after.observed_sha256 != before.observed_sha256:
+            raise StorageAccessError("Source changed during Bronze processing")
+    except Exception as error:
+        registry.finish_processing_execution(
+            connection_factory,
+            execution_id,
+            status="failed",
+            stage_outcomes={"processing": {"outcome": "failed"}},
+            evidence_refs=[],
+            result={"error_category": type(error).__name__},
+            completed_at=datetime.now(UTC),
+        )
+        raise
+
+    # JSON artifacts are staged under the managed root and atomically renamed before registration.
+    relative_path = f"bronze/{execution_id}.json"
+    root_config = root.configuration["root"]
+    configured = (
+        root_config.get("fallback_uri")
+        if root_config.get("environment_variable")
+        else root_config.get("uri")
+    )
+    configured = (
+        os.environ.get(root_config["environment_variable"], configured)
+        if root_config.get("environment_variable")
+        else configured
+    )
+    temporary: Path | None = None
+    destination: Path | None = None
+    try:
+        if not isinstance(configured, str) or not configured:
+            raise StorageAccessError("Evidence storage root is not configured")
+        destination = resolve_local_path(root, relative_path, allow_missing=True)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination = resolve_local_path(root, relative_path, allow_missing=True)
+        temporary = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
+        artifact_bytes = json.dumps(
+            processed, sort_keys=True, separators=(",", ":"), default=str
+        ).encode()
+        with temporary.open("xb") as stream:
+            stream.write(artifact_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    except Exception as error:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        registry.finish_processing_execution(
+            connection_factory,
+            execution_id,
+            status="failed",
+            stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
+            evidence_refs=[],
+            result={"error_category": type(error).__name__},
+            completed_at=datetime.now(UTC),
+        )
+        raise
+    if destination is None:
+        raise StorageAccessError("Evidence artifact path was not resolved")
+    artifact_hash = hashlib.sha256(artifact_bytes).hexdigest()
+    artifact_asset_id, location_id = uuid4(), uuid4()
+    evidence_ref = {
+        "asset_id": str(artifact_asset_id),
+        "location_id": str(location_id),
+        "storage_id": str(root.id),
+        "relative_path": relative_path,
+        "sha256": artifact_hash,
+        "integrity_status": "verified",
+    }
+    status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
+    started = datetime.fromisoformat(processed["processing"]["started_at"])
+    completed = datetime.fromisoformat(processed["processing"]["completed_at"])
+    try:
+        with connection_factory() as connection, connection.begin():
+            if asset.dataset_id is not None:
+                provenance = list(
+                    dict.fromkeys(
+                        [*asset.provenance_refs, f"asset:{asset.id}", f"processing:{execution_id}"]
+                    )
+                )
+            else:
+                provenance = [f"asset:{asset.id}", f"processing:{execution_id}"]
+            registry.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(artifact_asset_id),
+                    "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
+                    "role": "supporting_evidence",
+                    "original_filename": destination.name,
+                    "media_type": "application/json",
+                    "byte_size": len(artifact_bytes),
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": artifact_hash,
+                        "observed_byte_size": len(artifact_bytes),
+                        "verified_at": completed.isoformat(),
+                        "verification_evidence_ref": f"processing:{execution_id}",
+                    },
+                    "provenance_refs": provenance,
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            registry.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(location_id),
+                    "asset_ref": str(artifact_asset_id),
+                    "storage_ref": str(root.id),
+                    "relative_path": relative_path,
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "observed_sha256": artifact_hash,
+                        "observed_byte_size": len(artifact_bytes),
+                        "verified_at": completed.isoformat(),
+                        "evidence_ref": f"processing:{execution_id}",
+                    },
+                },
+            )
+            registry.finish_processing_execution_in_transaction(
+                connection,
+                execution_id,
+                status=status,
+                stage_outcomes=processed["stages"],
+                evidence_refs=[evidence_ref],
+                result=processed,
+                completed_at=completed,
+            )
+    except Exception:
+        destination.unlink(missing_ok=True)
+        registry.finish_processing_execution(
+            connection_factory,
+            execution_id,
+            status="failed",
+            stage_outcomes={"persistence": {"outcome": "failed"}},
+            evidence_refs=[],
+            result={"error_category": "PersistenceFailure"},
+            completed_at=datetime.now(UTC),
+        )
+        raise
+    return {
+        "execution_id": execution_id,
+        "asset_id": asset.id,
+        "status": status,
+        "integrity": processed["integrity"],
+        "measurement_scope": [item["scope"] for item in processed["quality_assessments"]],
+        "evidence_artifacts": [evidence_ref],
+        "result": processed,
+    }
+
+
+def retrieve_processing_execution(
+    registry: AssetRegistry, connection_factory: Callable[[], Connection], identity: UUID
+) -> Mapping[str, Any]:
+    with connection_factory() as connection:
+        result = registry.get_processing_execution(connection, identity)
+    if result is None:
+        raise RegistryError(f"Unknown processing execution {identity}")
+    return result

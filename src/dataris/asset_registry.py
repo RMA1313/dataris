@@ -22,6 +22,7 @@ from dataris.registry import (
     asset_locations,
     assets,
     distributions,
+    processing_executions,
     registry_identities,
     storage_roots,
 )
@@ -235,6 +236,143 @@ class AssetRegistry:
             .one_or_none()
         )
         return None if row is None else _acquisition_record(row)
+
+    def create_processing_execution(
+        self, connection: Connection, document: Mapping[str, Any]
+    ) -> None:
+        identity = UUID(str(document["execution_id"]))
+        _claim_identity(connection, identity, "processing_execution")
+        connection.execute(
+            processing_executions.insert().values(
+                id=identity,
+                asset_id=UUID(str(document["asset_id"])),
+                configuration_identity=document["configuration_identity"],
+                fingerprint=document["fingerprint"],
+                status=document["status"],
+                stage_outcomes=dict(document["stage_outcomes"]),
+                evidence_refs=list(document["evidence_refs"]),
+                result=dict(document["result"]),
+                started_at=document["started_at"],
+                completed_at=document["completed_at"],
+            )
+        )
+
+    def start_processing_execution(
+        self,
+        connection_factory: Any,
+        *,
+        execution_id: UUID,
+        asset_id: UUID,
+        configuration_identity: str,
+        fingerprint: str,
+        started_at: Any,
+    ) -> None:
+        with connection_factory() as connection, connection.begin():
+            _claim_identity(connection, execution_id, "processing_execution")
+            connection.execute(
+                processing_executions.insert().values(
+                    id=execution_id,
+                    asset_id=asset_id,
+                    configuration_identity=configuration_identity,
+                    fingerprint=fingerprint,
+                    status="running",
+                    stage_outcomes={},
+                    evidence_refs=[],
+                    result={},
+                    started_at=started_at,
+                    completed_at=started_at,
+                )
+            )
+
+    def finish_processing_execution(
+        self,
+        connection_factory: Any,
+        execution_id: UUID,
+        *,
+        status: str,
+        stage_outcomes: Mapping[str, Any],
+        evidence_refs: list[Mapping[str, Any]],
+        result: Mapping[str, Any],
+        completed_at: Any,
+    ) -> None:
+        if status not in {"succeeded", "failed"}:
+            raise RegistryValidationError("Invalid processing execution status")
+        with connection_factory() as connection, connection.begin():
+            self.finish_processing_execution_in_transaction(
+                connection,
+                execution_id,
+                status=status,
+                stage_outcomes=stage_outcomes,
+                evidence_refs=evidence_refs,
+                result=result,
+                completed_at=completed_at,
+            )
+
+    def finish_processing_execution_in_transaction(
+        self,
+        connection: Connection,
+        execution_id: UUID,
+        *,
+        status: str,
+        stage_outcomes: Mapping[str, Any],
+        evidence_refs: list[Mapping[str, Any]],
+        result: Mapping[str, Any],
+        completed_at: Any,
+    ) -> None:
+        if status not in {"succeeded", "failed"}:
+            raise RegistryValidationError("Invalid processing execution status")
+        updated = connection.execute(
+            update(processing_executions)
+            .where(
+                processing_executions.c.id == execution_id,
+                processing_executions.c.status == "running",
+            )
+            .values(
+                status=status,
+                stage_outcomes=dict(stage_outcomes),
+                evidence_refs=list(evidence_refs),
+                result=dict(result),
+                completed_at=completed_at,
+            )
+        )
+        if updated.rowcount != 1:
+            raise RegistryError("Processing execution is not running")
+
+    def get_processing_execution(
+        self, connection: Connection, identity: UUID
+    ) -> Mapping[str, Any] | None:
+        row = (
+            connection.execute(
+                select(processing_executions).where(processing_executions.c.id == identity)
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return None if row is None else dict(row)
+
+    def find_reusable_processing_execution(
+        self,
+        connection: Connection,
+        *,
+        asset_id: UUID,
+        fingerprint: str,
+        configuration_identity: str,
+    ) -> Mapping[str, Any] | None:
+        rows = connection.execute(
+            select(processing_executions)
+            .where(
+                processing_executions.c.asset_id == asset_id,
+                processing_executions.c.fingerprint == fingerprint,
+                processing_executions.c.configuration_identity == configuration_identity,
+                processing_executions.c.status == "succeeded",
+            )
+            .order_by(processing_executions.c.completed_at.desc())
+        ).mappings()
+        for row in rows:
+            refs = row["evidence_refs"]
+            if refs and all(ref.get("integrity_status") == "verified" for ref in refs):
+                return dict(row)
+        return None
 
     def get_api_checkpoint(
         self, connection: Connection, source_id: UUID, dataset_id: UUID, scope_key: str

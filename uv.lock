@@ -356,6 +356,14 @@ dependencies = [
     { name = "sqlalchemy" },
 ]
 
+[package.optional-dependencies]
+columnar = [
+    { name = "pyarrow" },
+]
+excel = [
+    { name = "openpyxl" },
+]
+
 [package.dev-dependencies]
 test = [
     { name = "bagit" },
@@ -379,12 +387,15 @@ requires-dist = [
     { name = "alembic", specifier = "==1.16.5" },
     { name = "httpx", specifier = "==0.29.0" },
     { name = "jsonschema", specifier = "==4.25.1" },
+    { name = "openpyxl", marker = "extra == 'excel'", specifier = "==3.1.5" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
+    { name = "pyarrow", marker = "extra == 'columnar'", specifier = "==23.0.1" },
     { name = "pyyaml", specifier = "==6.0.3" },
     { name = "referencing", specifier = "==0.37.0" },
     { name = "scrapy", specifier = "==2.14.1" },
     { name = "sqlalchemy", specifier = "==2.0.48" },
 ]
+provides-extras = ["excel", "columnar"]
 
 [package.metadata.requires-dev]
 test = [
