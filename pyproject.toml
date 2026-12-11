@@ -20,6 +20,9 @@ dataris = "dataris.cli:main"
 requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
+[tool.hatch.env]
+extra-vars = { HATCH_BUILD_CACHE = ".cache/hatch" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/dataris"]
 
@@ -54,7 +57,14 @@ test = [
 testpaths = ["tests", "schemas"]
 addopts = "-ra"
 pythonpath = ["."]
+cache_dir = ".cache/pytest"
 markers = ["postgres: requires an explicitly configured PostgreSQL integration database"]
+
+[tool.hypothesis]
+database = ".cache/hypothesis"
+
+[tool.mypy]
+cache_dir = ".cache/mypy"
 
 [tool.coverage.run]
 branch = true
@@ -68,6 +78,7 @@ show_missing = true
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+cache-dir = ".cache/ruff"
 include = ["src/dataris/**/*.py", "schemas/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 extend-exclude = ["schemas/metadata-fixtures"]
 

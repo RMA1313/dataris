@@ -7,8 +7,9 @@ venv/
 env/
 
 # Test and tool caches
-.pytest_cache/
-.ruff_cache/
+.cache/
+.hypothesis/
+.mypy_cache/
 .coverage
 .coverage.*
 htmlcov/
@@ -22,6 +23,7 @@ dist/
 .local-certificates/
 .wheel-verify/
 .audit-verify/
+.venv.broken/
 .audit-requirements.txt
 
 # Temporary files
