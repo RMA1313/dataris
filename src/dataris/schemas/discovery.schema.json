@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/discovery.schema.json",
+  "title": "Dataris file discovery evidence",
+  "description": "Versioned, read-only evidence from one bounded local-file inspection.",
+  "type": "object",
+  "required": ["contract_version", "input", "detected_format", "structures", "inspection", "outcome", "warnings", "tools"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "input": {
+      "type": "object",
+      "required": ["name", "byte_size", "sha256"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "byte_size": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "additionalProperties": false
+    },
+    "detected_format": {"type": ["string", "null"]},
+    "structures": {"type": "array", "items": {"$ref": "#/$defs/structure"}},
+    "container": {"type": "object"},
+    "inspection": {
+      "type": "object",
+      "required": ["limits", "sample_size", "read_only"],
+      "properties": {
+        "limits": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "sample_size": {"type": "integer", "minimum": 1},
+        "read_only": {"const": true},
+        "outcome": {"enum": ["complete", "partial", "incomplete", "failed", "unsupported"]}
+      },
+      "additionalProperties": true
+    },
+    "outcome": {"enum": ["complete", "partial", "incomplete", "failed", "unsupported"]},
+    "warnings": {"type": "array", "items": {"$ref": "#/$defs/message"}},
+    "errors": {"type": "array", "items": {"$ref": "#/$defs/message"}},
+    "tools": {"type": "object", "properties": {"dataris": {"type": ["string", "null"]}}, "additionalProperties": {"type": ["string", "null"]}}
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "required": ["kind", "message"],
+      "properties": {"kind": {"type": "string", "minLength": 1}, "message": {"type": "string"}},
+      "additionalProperties": false
+    },
+    "count": {
+      "type": "object",
+      "required": ["value", "status"],
+      "properties": {"value": {"type": ["integer", "null"], "minimum": 0}, "status": {"enum": ["exact", "declared", "sampled", "unavailable"]}},
+      "additionalProperties": false
+    },
+    "field": {
+      "type": "object",
+      "required": ["name", "position"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "position": {"type": "integer", "minimum": 0},
+        "authority": {"enum": ["declared", "observed"]},
+        "declared_type": {"type": "string"},
+        "observed_types": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "nullability": {"type": "string"},
+        "missing": {"type": "object"},
+        "distinct": {"type": "object"},
+        "duplicate_observations": {"type": "integer", "minimum": 0},
+        "representative_values": {"type": "array"},
+        "string_length": {"type": "object"},
+        "numeric": {"type": "object"}
+      },
+      "additionalProperties": true
+    },
+    "structure": {
+      "type": "object",
+      "required": ["name", "kind"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["table", "records", "worksheet", "container"]},
+        "capability": {"type": "string"},
+        "delimiter": {"type": "string"},
+        "encoding": {"type": "string"},
+        "header": {"type": "boolean"},
+        "row_count": {"$ref": "#/$defs/count"},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/field"}},
+        "profile": {
+          "type": "object",
+          "properties": {
+            "sampled_rows": {"type": "integer", "minimum": 0},
+            "sampling": {"type": "string"},
+            "sampling_method": {"type": "string"},
+            "scope": {"enum": ["complete", "prefix_sample", "inventory_only"]},
+            "representative": {"type": "boolean"}
+          },
+          "additionalProperties": true
+        },
+        "entries": {"type": "array", "items": {"type": "object"}}
+      },
+      "additionalProperties": true
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"outcome": {"const": "unsupported"}}, "required": ["outcome"]}, "then": {"properties": {"structures": {"maxItems": 0}}}},
+    {"if": {"properties": {"outcome": {"const": "partial"}}, "required": ["outcome"]}, "then": {"properties": {"inspection": {"properties": {"outcome": {"const": "partial"}}}}}},
+    {"if": {"properties": {"outcome": {"const": "incomplete"}}, "required": ["outcome"]}, "then": {"properties": {"inspection": {"properties": {"outcome": {"const": "incomplete"}}}}}},
+    {"if": {"properties": {"outcome": {"const": "failed"}}, "required": ["outcome"]}, "then": {"properties": {"inspection": {"properties": {"outcome": {"const": "failed"}}}}}}
+  ],
+  "unevaluatedProperties": false
+}

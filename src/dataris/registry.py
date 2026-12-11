@@ -422,7 +422,7 @@ acquisitions = Table(
         ForeignKey("datasets.id", ondelete="RESTRICT"),
         nullable=False,
     ),
-    Column("distribution_id", Uuid(as_uuid=True), nullable=False),
+    Column("distribution_id", Uuid(as_uuid=True)),
     Column(
         "storage_id",
         Uuid(as_uuid=True),
@@ -447,6 +447,25 @@ acquisitions = Table(
     CheckConstraint("status IN ('running', 'succeeded', 'failed')", name="ck_acquisitions_status"),
     CheckConstraint("byte_size IS NULL OR byte_size >= 0", name="ck_acquisitions_byte_size"),
     CheckConstraint("sha256 IS NULL OR sha256 ~ '^[a-f0-9]{64}$'", name="ck_acquisitions_sha256"),
+)
+api_checkpoints = Table(
+    "api_checkpoints",
+    registry_metadata,
+    Column(
+        "source_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "dataset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("datasets.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("scope_key", String(512), primary_key=True),
+    Column("cursor", String(2048)),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 project_sources = Table(
     "project_sources",

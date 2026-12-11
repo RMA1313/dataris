@@ -14,7 +14,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M01 | Repository & Runtime | done |
 | M02 | Source & Dataset Registry | done |
 | M03 | Storage & Asset Management | done |
-| M04 | Acquisition Toolkit | not started |
+| M04 | Acquisition Toolkit | in progress |
 | M05 | Bronze Pipeline | not started |
 | M06 | Continuous Delivery | not started |
 | M07 | Airflow Integration | not started |
@@ -80,9 +80,19 @@ M03-T03 completes exclusive same-filesystem asset publication, verified recovery
 
 M03-T04 completes finalized asset lookup by canonical identity and observed SHA-256, preserving distinct logical identities for identical content; read-only location reconciliation with explicit metadata application; and additional verified locations. Missing-file assessments preserve `ENOENT` so reconciliation reports missing paths correctly. M03-T05 completes JSON storage CLI operations and a bounded pilot using a temporary copy of the synthetic observations fixture; the source fixture remains unchanged. FULL verification passed: 179 offline tests and 36 PostgreSQL tests passed, with one Windows symlink-capability skip in each suite. Lock, Ruff, format, and Pyright checks passed. Coverage measured 35% offline, 73% with PostgreSQL integration, and 78% combined. No dependencies or migrations were added; M03 is complete.
 
+## M04 — Acquisition Toolkit
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| T01 | Direct File Acquisition | done |
+| T02 | API & Incremental Acquisition | in progress |
+| T03 | Web Acquisition | not started |
+
 M04-T01 completes direct HTTP(S) file acquisition from registered distributions into registered local storage, with streaming, bounded retries/timeouts, checksum and size validation, sanitized attempt provenance, verified reuse, and existing atomic asset finalization. The acquisition record is in revision `0006_direct_acquisition`; accepted revision `0005_assets_storage` remains unchanged. PostgreSQL 17 checks pass for upgrade to 0005, upgrade to head, repeated upgrades, single-head state, preserved data, and metadata drift. Focused local-server coverage passes for streaming, interrupted response restart, transient retry, HTTP failure, checksum/size mismatches, streaming size limits, verified reuse, and failed attempts without false finalization. HTTPX 0.29.0 is locked with `Requires-Python >=3.10`; the Python 3.12 environment, lock check, scoped Ruff/format, and Pyright checks pass. Four affected PostgreSQL nodes passed; storage tests passed (11 passed, one Windows symlink-capability skip).
 
 The AGROVOC Core pilot ran through `storage acquire` on 2026-12-11. Acquisition `903130d6-a250-40fd-b389-9654b2a1a09b` produced finalized, fully verified asset `3a9d7bf4-3c32-4b7d-85ab-78644bf66b3d`, 74,261,416 bytes, observed SHA-256 `7d332a5255c267a37ee133f123857fc8f8c16fc61f177ddd193e62d5bfc8c34a`; CLI provenance records HTTP 200, ZIP media type, ETag, Last-Modified, and the registered FAO source/distribution/storage IDs. The archive's single RDF member passed ZIP CRC validation. Repeat acquisition `e0b9a2e6-0597-4310-bba7-96cd455551ac` reused the same verified asset and location. Publisher release identity, publisher checksum, and redistribution permission remain unknown. API and incremental acquisition remain the next task.
+
+The API acquisition decision is to retain HTTPX for the response boundary. dlt is actively maintained, Apache-2.0 licensed, and supports the project's Python 3.12 runtime. Its REST source handles declarative endpoints, pagination, authentication, and incremental record loading, but its extract/load pipeline is designed to infer and normalize records for destinations; that does not provide the byte-preserving HTTP response artifact needed by Dataris's existing asset finalization. Avoid adding dlt until a downstream normalized load is an active requirement. Eurostat is the preferred small public pilot: its official API is free and supports filtered subsets, while the publisher says the database contains only the latest version and has no historical versioning. Repeated complete query snapshots therefore must not be described as incremental extraction.
 
 ## M00 — Engineering Foundation
 

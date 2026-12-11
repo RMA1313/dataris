@@ -17,6 +17,7 @@ from dataris.registry import (
     RegistryError,
     RegistryValidationError,
     acquisitions,
+    api_checkpoints,
     asset_distributions,
     asset_locations,
     assets,
@@ -142,7 +143,7 @@ class AssetRegistry:
         identity: UUID,
         source_id: UUID,
         dataset_id: UUID,
-        distribution_id: UUID,
+        distribution_id: UUID | None,
         storage_id: UUID,
         requested_url: str,
         started_at: Any,
@@ -209,6 +210,46 @@ class AssetRegistry:
             .one_or_none()
         )
         return None if row is None else _acquisition_record(row)
+
+    def get_api_checkpoint(
+        self, connection: Connection, source_id: UUID, dataset_id: UUID, scope_key: str
+    ) -> str | None:
+        return connection.execute(
+            select(api_checkpoints.c.cursor).where(
+                api_checkpoints.c.source_id == source_id,
+                api_checkpoints.c.dataset_id == dataset_id,
+                api_checkpoints.c.scope_key == scope_key,
+            )
+        ).scalar_one_or_none()
+
+    def set_api_checkpoint(
+        self,
+        connection: Connection,
+        *,
+        source_id: UUID,
+        dataset_id: UUID,
+        scope_key: str,
+        cursor: str | None,
+        expected_cursor: str | None,
+    ) -> None:
+        from sqlalchemy.dialects.postgresql import insert
+
+        statement = (
+            insert(api_checkpoints)
+            .values(source_id=source_id, dataset_id=dataset_id, scope_key=scope_key, cursor=cursor)
+            .on_conflict_do_update(
+                index_elements=[
+                    api_checkpoints.c.source_id,
+                    api_checkpoints.c.dataset_id,
+                    api_checkpoints.c.scope_key,
+                ],
+                set_={"cursor": cursor, "updated_at": func.now()},
+                where=api_checkpoints.c.cursor == expected_cursor,
+            )
+        )
+        result = connection.execute(statement)
+        if result.rowcount != 1:
+            raise RegistryError("API checkpoint changed during acquisition; retry safely")
 
     def get_storage_root(self, connection: Connection, identity: UUID) -> StorageRootRecord | None:
         row = (

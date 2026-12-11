@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import UUID
 
 from dataris.acquisition import acquire_distribution
+from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
 from dataris.configuration import ConfigurationError, load_yaml
 from dataris.database import (
@@ -140,6 +141,13 @@ def create_parser() -> argparse.ArgumentParser:
     )
     acquisition.add_argument("acquisition_id", type=UUID)
     add_json_option(acquisition)
+    api = storage_commands.add_parser("acquire-api", help="acquire original API response pages")
+    api.add_argument("source_id", type=UUID)
+    api.add_argument("dataset_id", type=UUID)
+    api.add_argument("--storage-id", required=True, type=UUID)
+    api.add_argument("--query", required=True, type=Path)
+    api.add_argument("--max-pages", type=int, default=100)
+    add_json_option(api)
     return parser
 
 
@@ -301,6 +309,17 @@ def _storage_command(arguments) -> int:
                 distribution_id=arguments.distribution_id,
                 storage_id=arguments.storage_id,
                 max_bytes=arguments.max_bytes,
+            )
+        elif action == "acquire-api":
+            query = _load_document(arguments.query)
+            payload = acquire_api(
+                registry,
+                engine.connect,
+                source_id=arguments.source_id,
+                dataset_id=arguments.dataset_id,
+                storage_id=arguments.storage_id,
+                query=query,
+                max_pages=arguments.max_pages,
             )
         elif action == "acquisition":
             with engine.connect() as connection:
