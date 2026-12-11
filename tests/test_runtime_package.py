@@ -1,5 +1,6 @@
 """Tests for package import and command behavior."""
 
+import json
 import subprocess
 import sys
 
@@ -23,6 +24,49 @@ def test_help_exits_successfully() -> None:
     )
     assert result.returncode == 0
     assert "usage: dataris" in result.stdout
+
+
+def test_registry_commands_are_available_in_subprocess() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "dataris.cli", "registry", "--help"],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert all(command in result.stdout for command in ("plan", "apply", "list", "show", "resolve"))
+
+
+def test_validate_json_reports_success(tmp_path) -> None:
+    document = {
+        "contract_version": "1.0",
+        "id": "550e8400-e29b-41d4-a716-4466554400a2",
+        "kind": "project",
+        "name": "Supply",
+        "processing_target": "Bronze",
+        "enabled": True,
+    }
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dataris.cli",
+            "validate",
+            "--kind",
+            "project",
+            "--file",
+            str(path),
+            "--json",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout) == {"valid": True, "kind": "project", "schema": None}
+    assert result.stderr == ""
 
 
 def test_version_reports_distribution_metadata(

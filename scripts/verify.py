@@ -1,0 +1,261 @@
+"""Run reproducible offline and PostgreSQL verification with owned resources."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
+
+ROOT = Path(__file__).resolve().parents[1]
+OWNER_LABEL = "org.dataris.verify.execution"
+
+
+def remove_owned_container(docker: str, container_id: str, execution_id: str) -> bool:
+    inspected = subprocess.run(
+        [
+            docker,
+            "inspect",
+            "--format",
+            f'{{{{ index .Config.Labels "{OWNER_LABEL}" }}}}',
+            container_id,
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inspected.returncode or inspected.stdout.strip() != execution_id:
+        return False
+    removed = subprocess.run(
+        [docker, "rm", "--force", container_id],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if removed.returncode:
+        print("Could not clean up an owned PostgreSQL container.", file=sys.stderr)
+        return False
+    return True
+
+
+def run(command: list[str], *, env: dict[str, str] | None = None) -> int:
+    try:
+        return subprocess.run(command, cwd=ROOT, env=env, check=False, timeout=900).returncode
+    except subprocess.TimeoutExpired:
+        print("Verification command exceeded its 15 minute timeout.", file=sys.stderr)
+        return 124
+
+
+def docker_database(execution_id: str) -> tuple[str, str, str]:
+    docker = shutil.which("docker")
+    if docker is None:
+        raise RuntimeError("Docker is required when DATARIS_TEST_DSN is unset")
+    name = f"dataris-verify-{uuid.uuid4().hex[:16]}"
+    password = secrets.token_urlsafe(32)
+    command = [
+        docker,
+        "run",
+        "--detach",
+        "--rm",
+        "--name",
+        name,
+        "--label",
+        f"{OWNER_LABEL}={execution_id}",
+        "--publish",
+        "127.0.0.1::5432",
+        "--env",
+        f"POSTGRES_USER=dataris_verify_{uuid.uuid4().hex[:8]}",
+        "--env",
+        "POSTGRES_DB=dataris_verify",
+        "--env",
+        f"POSTGRES_PASSWORD={password}",
+        "--tmpfs",
+        "/var/lib/postgresql/data",
+        "postgres:17.12-bookworm",
+    ]
+    user = command[command.index("--env") + 1].split("=", 1)[1]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+    if result.returncode:
+        candidates = subprocess.run(
+            [docker, "ps", "-aq", "--filter", f"label={OWNER_LABEL}={execution_id}"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if candidates.returncode == 0:
+            for candidate in candidates.stdout.splitlines():
+                remove_owned_container(docker, candidate, execution_id)
+        raise RuntimeError("Could not start owned PostgreSQL 17 container")
+    container_id = result.stdout.strip()
+    try:
+        published = subprocess.run(
+            [docker, "port", container_id, "5432/tcp"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        ).stdout.strip()
+        port = int(published.rsplit(":", 1)[1])
+        dsn = f"postgresql+psycopg://{user}:{password}@127.0.0.1:{port}/dataris_verify"
+        deadline = time.monotonic() + 90
+        engine = create_engine(dsn, connect_args={"connect_timeout": 2})
+        while time.monotonic() < deadline:
+            try:
+                with engine.connect() as connection:
+                    connection.execute(text("SELECT 1"))
+                engine.dispose()
+                return docker, container_id, dsn
+            except SQLAlchemyError:
+                pass
+            time.sleep(1)
+        engine.dispose()
+        raise RuntimeError("Owned PostgreSQL did not become ready within 90 seconds")
+    except Exception:
+        remove_owned_container(docker, container_id, execution_id)
+        raise
+
+
+def postgres_environment(dsn: str) -> dict[str, str]:
+    environment = os.environ.copy()
+    environment["DATARIS_TEST_DSN"] = dsn
+    environment["DATARIS_RUN_POSTGRES_TESTS"] = "1"
+    return environment
+
+
+def require_postgres_17(dsn: str) -> None:
+    engine = None
+    try:
+        engine = create_engine(dsn, connect_args={"connect_timeout": 5})
+        with engine.connect() as connection:
+            version_number = int(connection.execute(text("SHOW server_version_num")).scalar_one())
+        if version_number // 10000 != 17:
+            raise RuntimeError("DATARIS_TEST_DSN must point to PostgreSQL 17")
+    except RuntimeError:
+        raise
+    except Exception:
+        raise RuntimeError("DATARIS_TEST_DSN is not an accessible PostgreSQL 17 database") from None
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+def pytest_run(
+    marker: str,
+    *,
+    env: dict[str, str] | None = None,
+    coverage: str | None = None,
+    require_no_skips: bool = False,
+) -> int:
+    selected = (env or os.environ).copy()
+    if coverage:
+        selected["COVERAGE_FILE"] = str(ROOT / coverage)
+        command = [sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q", "-m", marker]
+    else:
+        command = [sys.executable, "-m", "pytest", "-q", "-m", marker]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=ROOT,
+            env=selected,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired:
+        print("PostgreSQL test run exceeded its 15 minute timeout.", file=sys.stderr)
+        return 124
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr)
+    if require_no_skips and re.search(r"\b\d+ skipped\b", result.stdout):
+        print("Mandatory PostgreSQL verification skipped a marked test.", file=sys.stderr)
+        return 1
+    if coverage and result.returncode == 0:
+        report = run(
+            [sys.executable, "-m", "coverage", "report", "--data-file", selected["COVERAGE_FILE"]],
+            env=selected,
+        )
+        if report:
+            return report
+    return result.returncode
+
+
+def integration() -> int:
+    docker = None
+    container = None
+    dsn = os.environ.get("DATARIS_TEST_DSN")
+    execution_id = os.environ["DATARIS_VERIFY_RUN_ID"]
+    try:
+        if not dsn:
+            docker, container, dsn = docker_database(execution_id)
+        require_postgres_17(dsn)
+        environment = postgres_environment(dsn)
+        environment["DATARIS_VERIFY_RUN_ID"] = execution_id
+        coverage_path = os.environ.get("DATARIS_VERIFY_COVERAGE")
+        return pytest_run(
+            "postgres", env=environment, coverage=coverage_path, require_no_skips=True
+        )
+    except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
+        print(f"PostgreSQL verification setup failed: {error}", file=sys.stderr)
+        return 2
+    except subprocess.TimeoutExpired:
+        print("PostgreSQL verification exceeded its timeout.", file=sys.stderr)
+        return 124
+    finally:
+        if docker and container:
+            remove_owned_container(docker, container, execution_id)
+
+
+def engineering() -> int:
+    execution_id = uuid.uuid4().hex
+    os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
+    for command in (
+        ["uv", "lock", "--check"],
+        ["uv", "run", "--locked", "--group", "test", "ruff", "check", "."],
+        ["uv", "run", "--locked", "--group", "test", "ruff", "format", "--check", "."],
+        ["uv", "run", "--locked", "--group", "test", "pyright"],
+    ):
+        if run(command):
+            return 1
+    offline_coverage = f".coverage.offline.{execution_id}"
+    integration_coverage = f".coverage.integration.{execution_id}"
+    if pytest_run("not postgres", coverage=offline_coverage):
+        return 1
+    os.environ["DATARIS_VERIFY_COVERAGE"] = integration_coverage
+    os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
+    if integration():
+        return 1
+    for artifact in (offline_coverage, integration_coverage):
+        if run([sys.executable, "-m", "coverage", "report", "--data-file", artifact]):
+            return 1
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("offline", "integration", "full"))
+    mode = parser.parse_args().mode
+    os.environ["DATARIS_VERIFY_RUN_ID"] = uuid.uuid4().hex
+    if mode == "offline":
+        return pytest_run("not postgres")
+    if mode == "integration":
+        return integration()
+    return engineering()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

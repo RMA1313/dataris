@@ -70,8 +70,25 @@ def run_migrations_online() -> None:
             with context.begin_transaction():
                 context.run_migrations()
     except Exception as error:
+        original = getattr(error, "orig", error)
+        diagnostic = str(original).lower()
+        category = next(
+            (
+                label
+                for marker, label in (
+                    ("connection refused", "connection_refused"),
+                    ("timeout", "connection_timeout"),
+                    ("server closed", "server_disconnected"),
+                    ("does not exist", "missing_database_object"),
+                    ("already exists", "duplicate_database_object"),
+                    ("permission denied", "permission_denied"),
+                )
+                if marker in diagnostic
+            ),
+            "database_operation",
+        )
         logging.getLogger("dataris.migrations").error(
-            "Migration operation failed (%s)", type(error).__name__
+            "Migration operation failed (%s, %s)", type(original).__name__, category
         )
         raise RuntimeError("Migration failed; inspect target and revision status") from None
     finally:

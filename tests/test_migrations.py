@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
@@ -23,49 +23,90 @@ from dataris.database import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from pathlib import Path
 
 
+class _IsolatedPostgres(tuple):
+    """Tuple-compatible fixture value that never prints its credential-bearing DSN."""
+
+    def __new__(cls, dsn: str, password: str):
+        return super().__new__(cls, (dsn, password))
+
+    def __repr__(self) -> str:
+        return "IsolatedPostgres(<credentials redacted>)"
+
+
+_VERIFY_OWNER_LABEL = "org.dataris.verify.execution"
+
+
+def _owns_docker_resource(docker: str, resource_type: str, identifier: str) -> bool:
+    execution_id = os.environ.get("DATARIS_VERIFY_RUN_ID")
+    if not execution_id:
+        return False
+    labels_path = ".Config.Labels" if resource_type == "container" else ".Labels"
+    inspected = subprocess.run(
+        [
+            docker,
+            resource_type,
+            "inspect",
+            "--format",
+            f'{{{{ index {labels_path} "{_VERIFY_OWNER_LABEL}" }}}}',
+            identifier,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return inspected.returncode == 0 and inspected.stdout.strip() == execution_id
+
+
+def _remove_owned_docker_resource(docker: str, resource_type: str, identifier: str) -> None:
+    if not _owns_docker_resource(docker, resource_type, identifier):
+        return
+    removal_command = [docker, resource_type, "rm"]
+    if resource_type == "container":
+        removal_command.append("--force")
+    removal_command.append(identifier)
+    removed = subprocess.run(
+        removal_command,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if removed.returncode:
+        pytest.fail(f"Could not clean up owned Docker {resource_type}")
+
+
+def _remove_execution_docker_resources(docker: str, resource_type: str) -> None:
+    execution_id = os.environ.get("DATARIS_VERIFY_RUN_ID")
+    if not execution_id:
+        return
+    listing = "ps" if resource_type == "container" else "ls"
+    command = [docker, resource_type, listing, "-q"]
+    if resource_type == "container":
+        command.insert(3, "-a")
+    command.extend(["--filter", f"label={_VERIFY_OWNER_LABEL}={execution_id}"])
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    if result.returncode:
+        return
+    for identifier in result.stdout.splitlines():
+        _remove_owned_docker_resource(docker, resource_type, identifier)
+
+
 @pytest.fixture
-def isolated_postgres() -> Iterator[tuple[str, str, str, str]]:
-    """Start an ephemeral PostgreSQL 17 container for isolated migration checks."""
-    if not os.environ.get("DATARIS_RUN_POSTGRES_TESTS"):
-        pytest.skip("set DATARIS_RUN_POSTGRES_TESTS=1 to start isolated PostgreSQL")
-    docker = shutil.which("docker")
-    if docker is None:
-        pytest.skip("Docker is required for isolated PostgreSQL verification")
-    password = secrets.token_urlsafe(32)
-    certificate_volume: str | None = None
-    container, port = _start_postgres(docker, password)
-    dsn = f"postgresql+psycopg://dataris_test:{password}@127.0.0.1:{port}/dataris_test"
-    for _ in range(60):
-        result = subprocess.run(
-            [docker, "exec", container, "pg_isready", "-U", "dataris_test", "-d", "dataris_test"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode == 0:
-            break
-        time.sleep(1)
-    else:
-        pytest.fail("Isolated PostgreSQL did not become ready")
-    try:
-        yield dsn, password, container, docker
-    finally:
-        subprocess.run([docker, "stop", container], check=False, capture_output=True, text=True)
-        if certificate_volume is not None:
-            subprocess.run(
-                [docker, "volume", "rm", certificate_volume],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-
-
-def _migration_command() -> list[str]:
-    return [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
+def isolated_postgres() -> tuple[str, str]:
+    """Use the verification-owned database; direct pytest skips without its DSN."""
+    configured_dsn = os.environ.get("DATARIS_TEST_DSN")
+    if not configured_dsn:
+        pytest.skip("requires DATARIS_TEST_DSN; use scripts/verify.py integration")
+    database_url = make_url(configured_dsn)
+    if (
+        database_url.password is None
+        or database_url.username is None
+        or database_url.database is None
+    ):
+        pytest.fail("DATARIS_TEST_DSN must provide isolated database credentials")
+    return _IsolatedPostgres(configured_dsn, database_url.password)
 
 
 def _isolated_migration_command(script_directory: Path) -> list[str]:
@@ -78,19 +119,77 @@ def _isolated_migration_command(script_directory: Path) -> list[str]:
     ]
 
 
-def _migration_environment(tmp_path: Path, password: str, port: int) -> dict[str, str]:
+def _schema_signature(connection: Any, schema: str) -> tuple[Any, ...]:
+    inspector = inspect(connection)
+    signature = []
+    for table in sorted(inspector.get_table_names(schema=schema)):
+        columns = tuple(
+            (item["name"], str(item["type"]), item["nullable"], item["default"])
+            for item in inspector.get_columns(table, schema=schema)
+        )
+        primary_key = inspector.get_pk_constraint(table, schema=schema).get("constrained_columns")
+        foreign_keys = tuple(
+            sorted(
+                (
+                    tuple(item["constrained_columns"]),
+                    item["referred_table"],
+                    tuple(item["referred_columns"]),
+                    tuple(sorted((item.get("options") or {}).items())),
+                )
+                for item in inspector.get_foreign_keys(table, schema=schema)
+            )
+        )
+        unique_constraints = tuple(
+            sorted(
+                tuple(item["column_names"])
+                for item in inspector.get_unique_constraints(table, schema=schema)
+            )
+        )
+        checks = tuple(
+            sorted(
+                item["sqltext"] for item in inspector.get_check_constraints(table, schema=schema)
+            )
+        )
+        indexes = tuple(
+            sorted(
+                (tuple(item["column_names"]), item["unique"])
+                for item in inspector.get_indexes(table, schema=schema)
+            )
+        )
+        signature.append(
+            (
+                table,
+                columns,
+                tuple(primary_key or ()),
+                foreign_keys,
+                unique_constraints,
+                checks,
+                indexes,
+            )
+        )
+    return tuple(signature)
+
+
+def _migration_environment(tmp_path: Path, dsn: str, schema: str = "public") -> dict[str, str]:
+    database_url = make_url(dsn)
+    password = database_url.password
+    if password is None or database_url.username is None or database_url.database is None:
+        pytest.fail("DATARIS_TEST_DSN must provide isolated database credentials")
     configuration = tmp_path / "database.yml"
     configuration.write_text(
-        "database:\n  host: 127.0.0.1\n"
-        f"  port: {port}\n  database: dataris_test\n"
-        "  username: dataris_test\n  password_secret: DATARIS_TEST_PASSWORD\n"
-        "  sslmode: disable\n",
+        "database:\n"
+        f"  host: {database_url.host}\n"
+        f"  port: {database_url.port or 5432}\n"
+        f"  database: {database_url.database}\n"
+        f"  username: {database_url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
         encoding="utf-8",
     )
     environment = os.environ.copy()
     environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
     environment["DATARIS_TEST_PASSWORD"] = password
-    environment["DATARIS_DATABASE_SCHEMA"] = "public"
+    environment["DATARIS_DATABASE_SCHEMA"] = schema
+    environment["PGOPTIONS"] = f"-c search_path={schema}"
     return environment
 
 
@@ -114,86 +213,6 @@ def _write_certificate_database_configuration(
     return environment
 
 
-def _start_postgres(
-    docker: str,
-    password: str,
-    *,
-    certificate_directory: Path | None = None,
-) -> tuple[str, int]:
-    command = [
-        docker,
-        "run",
-        "--rm",
-        "--detach",
-        "--publish",
-        "127.0.0.1::5432",
-        "--env",
-        "POSTGRES_PASSWORD=" + password,
-        "--env",
-        "POSTGRES_USER=dataris_test",
-        "--env",
-        "POSTGRES_DB=dataris_test",
-    ]
-    certificate_volume: str | None = None
-    if certificate_directory is None:
-        command.append("postgres:17.12-bookworm")
-    else:
-        certificate_volume = f"dataris-test-certificates-{os.getpid()}"
-        subprocess.run(
-            [docker, "volume", "create", certificate_volume],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        subprocess.run(
-            [
-                docker,
-                "run",
-                "--rm",
-                "--volume",
-                f"{certificate_directory.resolve()}:/source:ro",
-                "--volume",
-                f"{certificate_volume}:/target",
-                "python:3.12.13-slim-bookworm",
-                "/bin/bash",
-                "-c",
-                (
-                    "cp /source/ca.crt /source/server.crt /source/server.key /target/ && "
-                    "chown 999:999 /target/server.crt /target/server.key && "
-                    "chmod 600 /target/server.key && "
-                    "chmod 644 /target/server.crt /target/ca.crt"
-                ),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        command.extend(
-            [
-                "--volume",
-                f"{certificate_volume}:/tls:ro",
-                "postgres:17.12-bookworm",
-                "-c",
-                "ssl=on",
-                "-c",
-                "ssl_cert_file=/tls/server.crt",
-                "-c",
-                "ssl_key_file=/tls/server.key",
-            ]
-        )
-    result = subprocess.run(command, check=True, capture_output=True, text=True)
-    container = result.stdout.strip()
-    port_result = subprocess.run(
-        [docker, "port", container, "5432/tcp"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    port_match = re.search(r":(\d+)$", port_result.stdout.strip())
-    assert port_match is not None
-    return container, int(port_match.group(1))
-
-
 @pytest.mark.postgres
 @pytest.mark.skipif(not os.environ.get("DATARIS_TEST_DSN"), reason="requires isolated PostgreSQL")
 def test_migrations_against_postgres(tmp_path: Path) -> None:
@@ -203,6 +222,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
     if password is None:
         pytest.fail("DATARIS_TEST_DSN must include credentials for the isolated test database")
     engine = create_engine(dsn)
+    schema: str | None = None
+    empty_schema: str | None = None
     try:
         schema = f"migration_test_{uuid.uuid4().hex}"
         with engine.begin() as connection:
@@ -262,8 +283,6 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "project_sources",
                 "project_datasets",
             }
-        with engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{empty_schema}" CASCADE'))
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         for arguments in (
             ["upgrade", "0002_core_registry"],
@@ -381,10 +400,16 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 {"schema": schema},
             ).scalar_one()
             assert rows == 14
+        with engine.connect() as connection:
+            assert _schema_signature(connection, empty_schema) == _schema_signature(
+                connection, schema
+            )
         assert engine.pool.checkedout() == 0
     finally:
         with engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            for owned_schema in (schema, empty_schema):
+                if owned_schema is not None:
+                    connection.execute(text(f'DROP SCHEMA IF EXISTS "{owned_schema}" CASCADE'))
         engine.dispose()
 
 
@@ -441,14 +466,14 @@ def test_postgres_unreachable_endpoint_obeys_connect_timeout() -> None:
 
 @pytest.mark.postgres
 def test_postgres_failed_migration_rolls_back_and_recovers(
-    isolated_postgres: tuple[str, str, str, str], tmp_path: Path
+    isolated_postgres: tuple[str, str], tmp_path: Path
 ) -> None:
-    dsn, password, _, _ = isolated_postgres
-    port_match = re.search(r":(\d+)/", dsn)
-    assert port_match is not None
-    port = int(port_match.group(1))
-    environment = _migration_environment(tmp_path, password, port)
+    dsn, _ = isolated_postgres
+    schema = f"migration_failure_{uuid.uuid4().hex}"
+    environment = _migration_environment(tmp_path, dsn, schema)
     engine = create_engine(dsn)
+    with engine.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     versions = tmp_path / "versions"
     versions.mkdir()
     (versions / "0001_failure_probe.py").write_text(
@@ -492,7 +517,7 @@ def test_postgres_failed_migration_rolls_back_and_recovers(
         )
         assert failed.returncode != 0
         with engine.connect() as connection:
-            tables = inspect(connection).get_table_names()
+            tables = inspect(connection).get_table_names(schema=schema)
             assert "migration_rollback_probe" not in tables
             assert "dataris_alembic_version" not in tables
         (environment_script / "versions" / "0001_failure_probe.py").unlink()
@@ -505,14 +530,16 @@ def test_postgres_failed_migration_rolls_back_and_recovers(
         )
         assert recovered.returncode == 0, recovered.stdout + recovered.stderr
         with engine.connect() as connection:
-            assert "migration_recovery_probe" in inspect(connection).get_table_names()
+            assert "migration_recovery_probe" in inspect(connection).get_table_names(schema=schema)
             assert (
                 connection.execute(
-                    text("SELECT version_num FROM dataris_alembic_version")
+                    text(f'SELECT version_num FROM "{schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
                 == "0002_recovery_probe"
             )
     finally:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         engine.dispose()
 
 
@@ -551,49 +578,98 @@ def test_postgres_tls_verify_full_accepts_trusted_and_rejects_invalid(
                 "-CAkey /tls/ca.key -CAcreateserial -days 1 "
                 "-extfile /tls/server.ext -out /tls/server.crt && "
                 "chmod 600 /tls/server.key"
+                " && rm -f /tls/ca.key /tls/ca.srl /tls/server.csr /tls/server.ext"
             ),
         ],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
         pytest.fail("Test certificate generation failed")
-    password = "synthetic-isolated-postgres-password"
-    certificate_volume = f"dataris-test-tls-{os.getpid()}"
-    subprocess.run(
-        [docker, "volume", "create", certificate_volume],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    subprocess.run(
-        [
+    password = secrets.token_urlsafe(32)
+    execution_id = os.environ.get("DATARIS_VERIFY_RUN_ID") or uuid.uuid4().hex
+    os.environ.setdefault("DATARIS_VERIFY_RUN_ID", execution_id)
+    certificate_volume = f"dataris-test-tls-{execution_id}"
+    try:
+        subprocess.run(
+            [
+                docker,
+                "volume",
+                "create",
+                "--label",
+                f"{_VERIFY_OWNER_LABEL}={execution_id}",
+                certificate_volume,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except Exception:
+        _remove_execution_docker_resources(docker, "volume")
+        raise
+    if not _owns_docker_resource(docker, "volume", certificate_volume):
+        pytest.fail("The TLS certificate volume is not owned by this verification execution")
+    try:
+        subprocess.run(
+            [
+                docker,
+                "run",
+                "--rm",
+                "--volume",
+                f"{certificate_directory.resolve()}:/source:ro",
+                "--volume",
+                f"{certificate_volume}:/target",
+                "python:3.12.13-slim-bookworm",
+                "/bin/bash",
+                "-c",
+                (
+                    "cp /source/ca.crt /source/server.crt /source/server.key /target/ && "
+                    "chown 999:999 /target/server.crt /target/server.key && "
+                    "chmod 600 /target/server.key && chmod 644 /target/server.crt"
+                ),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except Exception:
+        _remove_owned_docker_resource(docker, "volume", certificate_volume)
+        raise
+    try:
+        _verify_postgres_tls_connection(
             docker,
-            "run",
-            "--rm",
-            "--volume",
-            f"{certificate_directory.resolve()}:/source:ro",
-            "--volume",
-            f"{certificate_volume}:/target",
-            "python:3.12.13-slim-bookworm",
-            "/bin/bash",
-            "-c",
-            (
-                "cp /source/ca.crt /source/server.crt /source/server.key /target/ && "
-                "chown 999:999 /target/server.crt /target/server.key && "
-                "chmod 600 /target/server.key && chmod 644 /target/server.crt"
-            ),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+            certificate_volume,
+            certificate_directory,
+            ca_certificate,
+            server_certificate,
+            password,
+            tmp_path,
+        )
+    except Exception:
+        _remove_execution_docker_resources(docker, "container")
+        raise
+    finally:
+        _remove_owned_docker_resource(docker, "volume", certificate_volume)
+
+
+def _verify_postgres_tls_connection(
+    docker: str,
+    certificate_volume: str,
+    certificate_directory: Path,
+    ca_certificate: Path,
+    server_certificate: Path,
+    password: str,
+    tmp_path: Path,
+) -> None:
+    (certificate_directory / "server.key").unlink(missing_ok=True)
     command = [
         docker,
         "run",
         "--rm",
         "--detach",
+        "--label",
+        f"{_VERIFY_OWNER_LABEL}={os.environ['DATARIS_VERIFY_RUN_ID']}",
         "--publish",
         "127.0.0.1::5432",
         "--env",
@@ -612,93 +688,94 @@ def test_postgres_tls_verify_full_accepts_trusted_and_rejects_invalid(
         "-c",
         "ssl_key_file=/tls/server.key",
     ]
-    result = subprocess.run(command, check=True, capture_output=True, text=True)
-    container = result.stdout.strip()
-    port_result = subprocess.run(
-        [docker, "port", container, "5432/tcp"], check=True, capture_output=True, text=True
-    )
-    port_match = re.search(r":(\d+)$", port_result.stdout.strip())
-    assert port_match is not None
-    port = int(port_match.group(1))
-    for _ in range(60):
-        ready = subprocess.run(
-            [docker, "exec", container, "pg_isready", "-U", "dataris_test", "-d", "dataris_test"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if ready.returncode == 0:
-            break
-        time.sleep(1)
-    else:
-        subprocess.run([docker, "stop", container], check=False, capture_output=True, text=True)
-        subprocess.run(
-            [docker, "volume", "rm", certificate_volume],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        pytest.fail("TLS PostgreSQL did not become ready")
-    environment = _write_certificate_database_configuration(
-        tmp_path, password, port, ca_certificate
-    )
-    trusted_settings = DatabaseSettings.from_mapping(
-        {
-            "host": "localhost",
-            "port": port,
-            "database": "dataris_test",
-            "username": "dataris_test",
-            "password_secret": "DATARIS_TEST_PASSWORD",
-            "sslmode": "verify-full",
-            "sslrootcert": str(ca_certificate),
-            "connect_timeout": 1,
-        }
-    )
-    wrong_hostname = DatabaseSettings.from_mapping(
-        {
-            "host": "127.0.0.1",
-            "port": port,
-            "database": "dataris_test",
-            "username": "dataris_test",
-            "password_secret": "DATARIS_TEST_PASSWORD",
-            "sslmode": "verify-full",
-            "sslrootcert": str(ca_certificate),
-            "connect_timeout": 1,
-        }
-    )
-    untrusted_settings = DatabaseSettings.from_mapping(
-        {
-            "host": "localhost",
-            "port": port,
-            "database": "dataris_test",
-            "username": "dataris_test",
-            "password_secret": "DATARIS_TEST_PASSWORD",
-            "sslmode": "verify-full",
-            "sslrootcert": str(server_certificate),
-            "connect_timeout": 1,
-        }
-    )
-    engines = [
-        create_postgres_engine(trusted_settings, environ=environment),
-        create_postgres_engine(wrong_hostname, environ=environment),
-        create_postgres_engine(untrusted_settings, environ=environment),
-    ]
+    container: str | None = None
     try:
-        try:
-            check_connection(engines[0])
-        except DatabaseConnectionError:
-            pytest.fail("Trusted verify-full connection failed")
-        with pytest.raises(DatabaseConnectionError):
-            check_connection(engines[1])
-        with pytest.raises(DatabaseConnectionError):
-            check_connection(engines[2])
-    finally:
-        for engine in engines:
-            dispose_engine(engine)
-        subprocess.run([docker, "stop", container], check=False, capture_output=True, text=True)
-        subprocess.run(
-            [docker, "volume", "rm", certificate_volume],
-            check=False,
-            capture_output=True,
-            text=True,
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        container = result.stdout.strip()
+        port_result = subprocess.run(
+            [docker, "port", container, "5432/tcp"], check=True, capture_output=True, text=True
         )
+        port_match = re.search(r":(\d+)$", port_result.stdout.strip())
+        if port_match is None:
+            raise RuntimeError("TLS PostgreSQL container did not publish a port")
+        port = int(port_match.group(1))
+        for _ in range(60):
+            ready = subprocess.run(
+                [
+                    docker,
+                    "exec",
+                    container,
+                    "pg_isready",
+                    "-U",
+                    "dataris_test",
+                    "-d",
+                    "dataris_test",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("TLS PostgreSQL did not become ready")
+        environment = _write_certificate_database_configuration(
+            tmp_path, password, port, ca_certificate
+        )
+        trusted_settings = DatabaseSettings.from_mapping(
+            {
+                "host": "localhost",
+                "port": port,
+                "database": "dataris_test",
+                "username": "dataris_test",
+                "password_secret": "DATARIS_TEST_PASSWORD",
+                "sslmode": "verify-full",
+                "sslrootcert": str(ca_certificate),
+                "connect_timeout": 1,
+            }
+        )
+        wrong_hostname = DatabaseSettings.from_mapping(
+            {
+                "host": "127.0.0.1",
+                "port": port,
+                "database": "dataris_test",
+                "username": "dataris_test",
+                "password_secret": "DATARIS_TEST_PASSWORD",
+                "sslmode": "verify-full",
+                "sslrootcert": str(ca_certificate),
+                "connect_timeout": 1,
+            }
+        )
+        untrusted_settings = DatabaseSettings.from_mapping(
+            {
+                "host": "localhost",
+                "port": port,
+                "database": "dataris_test",
+                "username": "dataris_test",
+                "password_secret": "DATARIS_TEST_PASSWORD",
+                "sslmode": "verify-full",
+                "sslrootcert": str(server_certificate),
+                "connect_timeout": 1,
+            }
+        )
+        engines = [
+            create_postgres_engine(trusted_settings, environ=environment),
+            create_postgres_engine(wrong_hostname, environ=environment),
+            create_postgres_engine(untrusted_settings, environ=environment),
+        ]
+        try:
+            try:
+                check_connection(engines[0])
+            except DatabaseConnectionError:
+                pytest.fail("Trusted verify-full connection failed")
+            with pytest.raises(DatabaseConnectionError):
+                check_connection(engines[1])
+            with pytest.raises(DatabaseConnectionError):
+                check_connection(engines[2])
+        finally:
+            for engine in engines:
+                dispose_engine(engine)
+    finally:
+        if container:
+            _remove_owned_docker_resource(docker, "container", container)

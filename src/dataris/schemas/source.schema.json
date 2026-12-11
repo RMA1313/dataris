@@ -2,8 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dataris.invalid/schemas/source.schema.json",
   "title": "Dataris source configuration",
-  "description": "Version-controlled source acquisition intent. Runtime state and acquisition history are stored separately.",
-  "allOf": [{"$ref": "identity.schema.json#/$defs/identity_envelope"}],
+  "description": "Version-controlled source acquisition intent. Disabled catalog references may be recorded before collector selection. Runtime state and acquisition history are stored separately.",
+  "allOf": [
+    {"$ref": "identity.schema.json#/$defs/identity_envelope"},
+    {"if": {"properties": {"enabled": {"const": true}}, "required": ["enabled"]}, "then": {"required": ["collector"]}},
+    {"not": {"required": ["collector", "collector_discovery_hint"]}}
+  ],
   "type": "object",
   "properties": {
     "kind": {"const": "source"},
@@ -26,7 +30,7 @@
     "restrictions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
     "enabled": {"type": "boolean"}
   },
-  "required": ["contract_version", "id", "kind", "name", "access_locations", "access_method", "collector", "refresh", "acquisition_strategy", "enabled"],
+  "required": ["contract_version", "id", "kind", "name", "access_locations", "access_method", "refresh", "acquisition_strategy", "enabled"],
   "$defs": {
     "dataset_reference": {
       "type": "object",

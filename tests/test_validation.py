@@ -14,6 +14,7 @@ from dataris.validation import (
 )
 
 IDENTITY = "https://dataris.invalid/schemas/identity.schema.json"
+SOURCE = "https://dataris.invalid/schemas/source.schema.json"
 
 
 def test_loads_packaged_authoritative_contracts() -> None:
@@ -27,6 +28,29 @@ def test_loads_packaged_authoritative_contracts() -> None:
             "kind": "dataset",
         },
     )
+
+
+def test_disabled_catalog_reference_can_defer_collector_selection() -> None:
+    source = {
+        "contract_version": "1.0",
+        "id": "01890f3e-7b2c-7abc-8def-0123456789c1",
+        "kind": "source",
+        "name": "Official portal reference",
+        "access_locations": ["https://example.org/catalog"],
+        "access_method": "web",
+        "collector_discovery_hint": {
+            "name": "Source-specific collector",
+            "version_constraint": "not-selected",
+        },
+        "refresh": {"policy": "manual"},
+        "acquisition_strategy": "full",
+        "enabled": False,
+    }
+    validator = SchemaRegistry()
+    validator.validate(SOURCE, source)
+    source["enabled"] = True
+    with pytest.raises(InstanceValidationError):
+        validator.validate(SOURCE, source)
 
 
 def test_reports_safe_actionable_validation_path() -> None:

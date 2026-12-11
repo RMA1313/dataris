@@ -66,7 +66,7 @@ show_missing = true
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-include = ["src/dataris/**/*.py", "schemas/**/*.py", "tests/**/*.py"]
+include = ["src/dataris/**/*.py", "schemas/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 extend-exclude = ["schemas/metadata-fixtures"]
 
 [tool.ruff.lint]
@@ -75,9 +75,10 @@ select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "ISC", "N", "PGH", "PIE", "PT",
 [tool.ruff.lint.per-file-ignores]
 "schemas/test_*.py" = ["S101", "PT006", "PT018", "DTZ001"]
 "tests/test_*.py" = ["S101", "PT006", "PT012", "PT018", "DTZ001", "S105", "S603"]
+"scripts/verify.py" = ["S603"]
 "schemas/experiments/*.py" = ["S101", "PT018"]
 
 [tool.pyright]
 pythonVersion = "3.12"
-include = ["src/dataris/**/*.py", "schemas/processing_identity.py", "schemas/conftest.py"]
+include = ["src/dataris/**/*.py", "schemas/processing_identity.py", "schemas/conftest.py", "scripts/verify.py"]
 typeCheckingMode = "standard"

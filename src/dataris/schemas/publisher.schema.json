@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/publisher.schema.json",
+  "title": "Dataris publisher record",
+  "allOf": [{"$ref": "identity.schema.json#/$defs/identity_envelope"}],
+  "type": "object",
+  "properties": {"kind": {"const": "publisher"}, "name": {"type": "string", "minLength": 1, "pattern": "\\S"}, "description": {"type": "string"}},
+  "unevaluatedProperties": false
+}

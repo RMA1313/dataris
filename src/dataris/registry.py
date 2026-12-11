@@ -47,10 +47,10 @@ _PROJECT_REFERENCE_FIELDS: tuple[tuple[ProjectEntityKind, str], ...] = (
     ("dataset", "datasets"),
 )
 ENTITY_CONTRACTS: dict[EntityKind, str] = {
-    "publisher": "https://dataris.invalid/schemas/identity.schema.json",
+    "publisher": "https://dataris.invalid/schemas/publisher.schema.json",
     "source": "https://dataris.invalid/schemas/source.schema.json",
     "collector": "https://dataris.invalid/schemas/collector.schema.json",
-    "dataset": "https://dataris.invalid/schemas/identity.schema.json",
+    "dataset": "https://dataris.invalid/schemas/dataset.schema.json",
     "project": "https://dataris.invalid/schemas/project.schema.json",
 }
 _MAX_PAGE_SIZE = 200

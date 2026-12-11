@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/registry-configuration.schema.json",
+  "title": "Dataris registry onboarding configuration",
+  "description": "A dependency ordered set of canonical entities to register. Entity documents use their existing authoritative contracts.",
+  "type": "object",
+  "required": ["contract_version", "kind"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "kind": {"const": "registry_configuration"},
+    "publishers": {"type": "array", "items": {"$ref": "publisher.schema.json"}},
+    "collectors": {"type": "array", "items": {"$ref": "collector.schema.json"}},
+    "datasets": {"type": "array", "items": {"$ref": "dataset.schema.json"}},
+    "sources": {"type": "array", "items": {"$ref": "source.schema.json"}},
+    "releases": {"type": "array", "items": {"type": "object", "required": ["id", "dataset_id", "version"], "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "dataset_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "version": {"type": ["string", "null"]}, "published_at": {"type": ["string", "null"], "format": "date-time"}, "metadata": {"type": "object"}, "supersedes_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "external_ids": {"$ref": "identity.schema.json#/$defs/external_identifiers"}}, "additionalProperties": false}},
+    "distributions": {"type": "array", "items": {"type": "object", "required": ["id", "dataset_id", "access_url"], "properties": {"id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "dataset_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "release_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "source_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"}, "access_url": {"type": "string", "format": "uri"}, "format": {"type": "string"}, "media_type": {"type": "string"}, "metadata": {"type": "object"}, "external_ids": {"$ref": "identity.schema.json#/$defs/external_identifiers"}}, "additionalProperties": false}},
+    "projects": {"type": "array", "items": {"$ref": "project.schema.json"}}
+  },
+  "additionalProperties": false
+}

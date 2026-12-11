@@ -33,6 +33,26 @@ Migrations use Alembic 1.16.5 with the packaged script directory `dataris/migrat
 
 The typed registry API is `dataris.registry.Registry`. Callers pass a SQLAlchemy `Connection`, normally from `dataris.database.transaction`, so registration and its relationships share the caller's transaction. `register` accepts the existing identity, source, or collector schema documents; datasets, publishers, and collectors use the current identity envelope, with applicable descriptive metadata supplied through `original_metadata`. It supports idempotent canonical registration, explicitly verified external IDs, lookup, bounded listing, and descriptive updates. Observed external IDs are retained but are not resolvable until marked verified. Scheme and value uniquely identify an external ID. Source dataset links are many-to-many; source collectors are versioned links. Releases use publisher versions only when supplied, otherwise the version must be explicitly unknown; snapshots record observation time and remain preserved; distributions are distinct identities whose access endpoints can be updated while dataset/release/source associations remain stable. `register_project`, `get_project`, and project association methods persist validated project configuration separately from shared source and dataset identities. Project settings and associations belong to one project; references to access or usage policies do not constitute authorization. `preview_project_reconciliation` validates and reports intended changes without writing; `apply_project_reconciliation` applies its plan inside a savepoint within the caller's transaction, adds current references and disables associations removed from configuration without deleting association history or canonical entities. Only explicit UUIDs or verified external identifiers resolve; descriptive candidates remain unresolved. Source configuration preserves safe contract fields and environment references; resolved credentials are rejected. Synthetic integration examples are tests only and are not production source registrations.
 
+### Registry CLI
+
+The CLI supports backward-compatible project reconciliation and declarative multi-entity onboarding. Bundles use `kind: registry_configuration` and the existing publisher, collector, dataset, source, release, distribution, and project contracts. Dependencies register in publisher/collector/dataset/source/release/distribution/project order. References resolve only by canonical UUID or verified external identifier. A name is descriptive and is never resolved automatically. Validate without a database, then preview and explicitly apply:
+
+```powershell
+dataris validate --kind project --file .\project.yml --json
+dataris registry --database-config .\database.yml plan --file .\project.yml --json
+dataris registry --database-config .\database.yml apply --file .\project.yml --json
+dataris validate --kind registry --file .\config\sources\supply-registry.yml --json
+dataris registry --database-config .\database.yml plan --file .\config\sources\supply-registry.yml --json
+dataris registry --database-config .\database.yml apply --file .\config\sources\supply-registry.yml --json
+dataris registry --database-config .\database.yml list dataset --limit 50 --json
+dataris registry --database-config .\database.yml show dataset 550e8400-e29b-41d4-a716-446655440011 --json
+dataris registry --database-config .\database.yml resolve dataset --external-id https://example.org/id=123 --json
+```
+
+`plan` is read-only; `apply` revalidates registry state and applies a complete bundle inside a transaction/savepoint. Any unresolved reference or conflict prevents writes or rolls back the entire bundle. Repeated application is idempotent. Listing is bounded to 200 rows per request. External identifier resolution matches only identifiers already verified in the registry. The maintained Supply example registers portal references and unknown publisher release versions; it declares no direct distributions or redistribution permissions. Since acquisition implementation is out of scope, all four sources are disabled and retain a collector discovery hint without a fabricated collector descriptor.
+
+The source records use official references: [FAO AIMS documents AGROVOC access and language-specific CC BY IGO 3.0 licensing](https://aims.fao.org/standards/agrovoc/access-agrovoc); [Eurostat documents FIGARO tables and their publication context](https://ec.europa.eu/eurostat/en/web/esa-supply-use-input-tables/information-data); [UN Comtrade documents its portal and public API limits](https://comtrade.un.org/en/api-docs); and [CONAB identifies its Brazilian grain harvest service](https://antigo.conab.gov.br/institucional/normativos/politicas-planos-e-cartas/item/download/28551_cd0428d3df1f99eab6b28bd53ae0d765). Those references establish portals and dataset families; they do not identify a specific pinned release or authorize redistribution. No direct distribution records are included.
+
 ## Configuration and secrets
 
 `dataris.configuration.load_yaml(path)` reads one UTF-8 YAML document from the explicit path (relative paths use the caller's current directory), with a 1 MiB limit, safe-tag restrictions, duplicate-key rejection, and a mapping root by default. It parses documents; it does not validate them against domain JSON Schemas. PyYAML's YAML 1.1 implicit typing applies, so quote values such as `yes`, `no`, and date-like strings when they must remain strings.
@@ -50,7 +70,15 @@ uv run --locked --group test ruff format --check .
 uv run --locked --group test pyright
 ```
 
-Real PostgreSQL integration tests are marked `postgres` and require `DATARIS_TEST_DSN` pointing to an isolated PostgreSQL 17 test database. Run them with `uv run --locked --group test pytest -q -m postgres`; tests create and remove uniquely named schemas. When a DSN is unavailable, the existing migration/TLS fixture can launch its own disposable database with `DATARIS_RUN_POSTGRES_TESTS=1`, but tests skipped for lack of a DSN are not acceptance evidence for persistence changes. For full integration acceptance, start a dedicated disposable PostgreSQL 17 container, generate a temporary password, set `DATARIS_TEST_DSN` and `DATARIS_RUN_POSTGRES_TESTS=1`, run `uv run --locked --group test pytest -q`, and remove only that container afterward. The TLS cases also require Docker.
+Use the standard verification entry point from the repository root:
+
+```powershell
+uv run --locked --group test python scripts/verify.py offline
+uv run --locked --group test python scripts/verify.py integration
+uv run --locked --group test python scripts/verify.py full
+```
+
+`offline` runs all infrastructure-independent tests. `integration` requires PostgreSQL; it uses `DATARIS_TEST_DSN` when supplied, otherwise it creates a uniquely named disposable PostgreSQL 17 container with an ephemeral port and generated credential, waits up to 90 seconds, injects the DSN only into the test process, and removes only that container. Missing Docker, failed setup, or skipped marked tests fail the command. Existing TLS verification provisions its own uniquely named certificate volume and PostgreSQL container. Ordinary `uv run --locked --group test pytest -q` remains available and continues to skip infrastructure-dependent cases when no DSN is configured. `full` runs lock, Ruff, Pyright, offline coverage, and PostgreSQL integration coverage as separate reports; it deletes stale coverage files first and adds no arbitrary threshold. Coverage includes subprocess execution through coverage.py's subprocess patch. The final full run measured 39% offline and 71% with PostgreSQL integration. Alembic migration modules remain unmeasured because Alembic executes them in a separate process; migration acceptance is instead demonstrated by PostgreSQL schema comparison, preserved-data upgrades, repeated upgrades, drift checks, single-head verification, and failure/recovery tests. Reports cover measured executable paths only; packaged schema validation and configuration examples do not measure a collector or acquisition workflow.
 
 Reusable callables may use `ExecutionContext` and `operation_boundary` from `dataris.execution` to log operation start, successful completion, or sanitized failure with elapsed monotonic time. The context is explicit correlation metadata, not a persisted execution or provenance record. Callers must place only safe scalar values in its optional metadata; resolved secrets, authorization data, signed URLs, and input payloads must not be logged. The boundary preserves exception propagation. CLI expected failures map to process exit 1; domain outcomes and lifecycle acceptance remain separate.
 

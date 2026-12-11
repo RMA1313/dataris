@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -12,6 +14,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
+from dataris.configuration import load_yaml
 from dataris.registry import (
     IdentityConflictError,
     Registry,
@@ -24,14 +27,13 @@ from dataris.registry import (
     project_datasets,
     registry_identities,
     registry_metadata_for_schema,
+    source_collectors,
     source_datasets,
 )
 
 pytestmark = pytest.mark.postgres
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from sqlalchemy.engine import Connection
 
 
@@ -861,4 +863,305 @@ def test_dataset_version_registry_preserves_releases_snapshots_and_distributions
         engine.dispose()
         with base_engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_registry_cli_reconciles_source_bundle_transactionally(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    database_url = base_engine.url
+    assert database_url.password is not None
+    configuration = tmp_path / "database.yml"
+    configuration.write_text(
+        "database:\n"
+        f"  host: {database_url.host}\n"
+        f"  port: {database_url.port or 5432}\n"
+        f"  database: {database_url.database}\n"
+        f"  username: {database_url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["DATARIS_TEST_PASSWORD"] = database_url.password
+    environment["PGOPTIONS"] = f"-c search_path={schema}"
+
+    def cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "dataris.cli", *arguments],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    bundle = load_yaml(Path("config/sources/supply-registry.yml"))
+    verified_dataset_reference = {
+        "scheme": "https://catalog.example.test/datasets",
+        "value": "figaro-supply",
+    }
+    bundle["datasets"][1]["external_ids"] = [verified_dataset_reference]
+    test_collector_id = "01890f3e-7b2c-7abc-8def-0123456789a5"
+    bundle["collectors"] = [
+        {
+            "contract_version": "1.0",
+            "id": test_collector_id,
+            "kind": "collector",
+            "name": "synthetic-registry-test-collector",
+            "version": "test:1",
+            "acquisition_methods": ["web"],
+            "capabilities": ["full"],
+            "entry_point": "test_collectors.web:collect",
+            "config_schema": "synthetic-http-config.schema.json",
+            "input_boundary": "Synthetic source configuration.",
+            "output_boundary": "Synthetic test artifacts.",
+            "preservation": {"source_artifacts": True, "acquisition_evidence": True},
+        }
+    ]
+    bundle["sources"][0]["collector"] = {"id": test_collector_id, "version": "test:1"}
+    bundle["sources"][0].pop("collector_discovery_hint")
+    bundle_path = tmp_path / "registry.json"
+
+    def write_bundle(document: object) -> None:
+        bundle_path.write_text(json.dumps(document), encoding="utf-8")
+
+    write_bundle(bundle)
+    prefix = ("registry", "--database-config", str(configuration))
+    schema_identifier = engine.dialect.identifier_preparer.quote(schema)
+    try:
+        assert cli("validate", "--kind", "registry", "--file", str(bundle_path)).returncode == 0
+        planned = cli(*prefix, "plan", "--file", str(bundle_path), "--json")
+        assert planned.returncode == 0, planned.stderr
+        assert all(item["outcome"] == "created" for item in json.loads(planned.stdout))
+        applied = cli(*prefix, "apply", "--file", str(bundle_path), "--json")
+        assert applied.returncode == 0, applied.stderr
+        with engine.begin() as connection:
+            connection.execute(
+                external_identifiers.update()
+                .where(
+                    external_identifiers.c.scheme == verified_dataset_reference["scheme"],
+                    external_identifiers.c.value == verified_dataset_reference["value"],
+                )
+                .values(verified=True)
+            )
+        bundle["projects"].append(
+            {
+                "contract_version": "1.0",
+                "id": "01890f3e-7b2c-7abc-8def-0123456789e2",
+                "kind": "project",
+                "name": "Supply independent validation",
+                "sources": [{"id": "01890f3e-7b2c-7abc-8def-0123456789c2"}],
+                "datasets": [{"external_ids": [verified_dataset_reference]}],
+                "processing_target": "Bronze",
+                "enabled": True,
+            }
+        )
+        write_bundle(bundle)
+        second_plan = cli(*prefix, "plan", "--file", str(bundle_path), "--json")
+        assert second_plan.returncode == 0, second_plan.stderr
+        assert any(
+            item["identity"] == "01890f3e-7b2c-7abc-8def-0123456789e2"
+            and item["outcome"] == "created"
+            for item in json.loads(second_plan.stdout)
+        )
+        second_apply = cli(*prefix, "apply", "--file", str(bundle_path), "--json")
+        assert second_apply.returncode == 0, second_apply.stderr
+        repeated = cli(*prefix, "apply", "--file", str(bundle_path), "--json")
+        assert repeated.returncode == 0, repeated.stderr
+        assert all(item["outcome"] == "unchanged" for item in json.loads(repeated.stdout))
+        listed = cli(*prefix, "list", "dataset", "--json")
+        assert listed.returncode == 0
+        assert len(json.loads(listed.stdout)) == 4
+        listed_collectors = cli(*prefix, "list", "collector", "--json")
+        assert listed_collectors.returncode == 0
+        assert len(json.loads(listed_collectors.stdout)) == 1
+        with engine.connect() as connection:
+            assert connection.execute(
+                select(source_collectors.c.collector_id).where(
+                    source_collectors.c.collector_id == UUID(test_collector_id)
+                )
+            ).all() == [(UUID(test_collector_id),)]
+        shown = cli(*prefix, "show", "source", "01890f3e-7b2c-7abc-8def-0123456789c2", "--json")
+        assert (
+            shown.returncode == 0 and json.loads(shown.stdout)["name"] == "Eurostat FIGARO portal"
+        )
+        resolved = cli(
+            *prefix, "resolve", "dataset", "--id", "01890f3e-7b2c-7abc-8def-0123456789b2", "--json"
+        )
+        assert resolved.returncode == 0 and json.loads(resolved.stdout)["outcome"] == "exact"
+        resolved_external = cli(
+            *prefix,
+            "resolve",
+            "dataset",
+            "--external-id",
+            "https://catalog.example.test/datasets=figaro-supply",
+            "--json",
+        )
+        assert resolved_external.returncode == 0
+        assert json.loads(resolved_external.stdout)["outcome"] == "exact"
+        with engine.connect() as connection:
+            assert (
+                len(
+                    connection.execute(
+                        select(project_datasets.c.project_id).where(
+                            project_datasets.c.dataset_id
+                            == UUID("01890f3e-7b2c-7abc-8def-0123456789b2")
+                        )
+                    ).all()
+                )
+                == 2
+            )
+            assert connection.execute(select(distributions.c.id)).all() == []
+            assert connection.execute(select(dataset_releases.c.version_known)).all() == [
+                (False,),
+                (False,),
+                (False,),
+                (False,),
+            ]
+
+        unresolved = dict(bundle)
+        unresolved["projects"] = [
+            dict(
+                bundle["projects"][0],
+                id="01890f3e-7b2c-7abc-8def-0123456789e3",
+                datasets=[{"id": "01890f3e-7b2c-7abc-8def-0123456789f1"}],
+            )
+        ]
+        write_bundle(unresolved)
+        preview = cli(*prefix, "plan", "--file", str(bundle_path), "--json")
+        assert preview.returncode == 1
+        assert any(item["outcome"] == "unresolved" for item in json.loads(preview.stdout))
+        rejected = cli(*prefix, "apply", "--file", str(bundle_path), "--json")
+        assert rejected.returncode == 1
+        assert (
+            "01890f3e-7b2c-7abc-8def-0123456789e3"
+            not in cli(*prefix, "list", "project", "--json").stdout
+        )
+
+        conflicting = load_yaml(Path("config/sources/supply-registry.yml"))
+        conflicting["datasets"][1]["external_ids"] = [
+            {"scheme": "https://catalog.example.test/datasets", "value": "same"}
+        ]
+        conflicting["datasets"][2]["external_ids"] = [
+            {"scheme": "https://catalog.example.test/datasets", "value": "same"}
+        ]
+        write_bundle(conflicting)
+        invalid = cli(*prefix, "plan", "--file", str(bundle_path), "--json")
+        assert invalid.returncode == 1
+        assert "same" not in invalid.stdout + invalid.stderr
+
+        failing = load_yaml(Path("config/sources/supply-registry.yml"))
+        failing["publishers"].append(
+            {
+                "contract_version": "1.0",
+                "id": "01890f3e-7b2c-7abc-8def-0123456789f2",
+                "kind": "publisher",
+                "name": "Rollback probe",
+            }
+        )
+        source = dict(failing["sources"][0])
+        source.update(
+            id="01890f3e-7b2c-7abc-8def-0123456789c5",
+            name="Trigger rollback source",
+        )
+        failing["sources"].append(source)
+        write_bundle(failing)
+        with base_engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"CREATE FUNCTION {schema_identifier}.reject_source_insert() "
+                    "RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                    "RAISE EXCEPTION 'synthetic persistence failure'; END $$"
+                )
+            )
+            connection.execute(
+                text(
+                    f"CREATE TRIGGER reject_source_insert BEFORE INSERT ON "
+                    f"{schema_identifier}.sources FOR EACH ROW EXECUTE FUNCTION "
+                    f"{schema_identifier}.reject_source_insert()"
+                )
+            )
+        failure = cli(*prefix, "apply", "--file", str(bundle_path), "--json")
+        assert failure.returncode == 1
+        assert "Rollback probe" not in cli(*prefix, "list", "publisher", "--json").stdout
+        assert database_url.password not in failure.stdout + failure.stderr
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(
+                text(f"DROP FUNCTION IF EXISTS {schema_identifier}.reject_source_insert() CASCADE")
+            )
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+def test_supply_source_bundle_cli_persists_verified_portal_records(tmp_path: Path) -> None:
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    database_url = base_engine.url
+    assert database_url.password is not None
+    configuration = tmp_path / "database.yml"
+    configuration.write_text(
+        "database:\n"
+        f"  host: {database_url.host}\n"
+        f"  port: {database_url.port or 5432}\n"
+        f"  database: {database_url.database}\n"
+        f"  username: {database_url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["DATARIS_TEST_PASSWORD"] = database_url.password
+    environment["PGOPTIONS"] = f"-c search_path={schema}"
+
+    def cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "dataris.cli", *arguments],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    source_bundle = "config/sources/supply-registry.yml"
+    prefix = ("registry", "--database-config", str(configuration))
+    try:
+        assert cli("validate", "--kind", "registry", "--file", source_bundle).returncode == 0
+        planned = cli(*prefix, "plan", "--file", source_bundle, "--json")
+        assert planned.returncode == 0, planned.stderr
+        assert all(item["outcome"] == "created" for item in json.loads(planned.stdout))
+        applied = cli(*prefix, "apply", "--file", source_bundle, "--json")
+        assert applied.returncode == 0, applied.stderr
+        repeated = cli(*prefix, "apply", "--file", source_bundle, "--json")
+        assert repeated.returncode == 0, repeated.stderr
+        assert all(item["outcome"] == "unchanged" for item in json.loads(repeated.stdout))
+        assert len(json.loads(cli(*prefix, "list", "source", "--json").stdout)) == 4
+        assert len(json.loads(cli(*prefix, "list", "dataset", "--json").stdout)) == 4
+        assert (
+            json.loads(
+                cli(
+                    *prefix,
+                    "show",
+                    "dataset",
+                    "01890f3e-7b2c-7abc-8def-0123456789b4",
+                    "--json",
+                ).stdout
+            )["name"]
+            == "CONAB historical grain crop statistics"
+        )
+        with engine.connect() as connection:
+            assert len(connection.execute(select(source_datasets.c.source_id)).all()) == 4
+            assert len(connection.execute(select(project_datasets.c.dataset_id)).all()) == 4
+            assert connection.execute(select(distributions.c.id)).all() == []
+            assert connection.execute(select(dataset_releases.c.version_known)).all() == [
+                (False,),
+                (False,),
+                (False,),
+                (False,),
+            ]
+            registry = Registry()
+            records = registry.list(connection, "source")
+            assert all(record.configuration["enabled"] is False for record in records)
+            assert all("collector" not in record.configuration for record in records)
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         base_engine.dispose()

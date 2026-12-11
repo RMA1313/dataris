@@ -1,0 +1,124 @@
+contract_version: '1.0'
+kind: registry_configuration
+publishers:
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789a1
+    kind: publisher
+    name: Food and Agriculture Organization of the United Nations
+    description: Publisher of AGROVOC.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789a2
+    kind: publisher
+    name: Eurostat
+    description: Statistical office of the European Union; publishes FIGARO tables.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789a3
+    kind: publisher
+    name: United Nations Statistics Division
+    description: Publisher of UN Comtrade.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789a4
+    kind: publisher
+    name: Companhia Nacional de Abastecimento
+    description: Brazilian national supply company; publishes grain crop information.
+collectors: []
+datasets:
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789b1
+    kind: dataset
+    name: FAO AGROVOC
+    description: Multilingual agricultural thesaurus; current version and a direct distribution are not pinned here.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789b2
+    kind: dataset
+    name: Eurostat FIGARO supply tables
+    description: EU inter-country supply, use and input-output tables; this registration identifies the supply table family.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789b3
+    kind: dataset
+    name: UN Comtrade merchandise trade statistics
+    description: International merchandise trade statistics; API access may have separate account and usage conditions.
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789b4
+    kind: dataset
+    name: CONAB historical grain crop statistics
+    description: Historical Brazilian grain crop information; exact table, release, and downloadable artifact are not selected.
+sources:
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789c1
+    kind: source
+    name: FAO AGROVOC portal
+    description: Official portal reference only; access conditions beyond the linked licensing statement and redistribution authorization are unknown.
+    access_locations: [https://aims.fao.org/standards/agrovoc/access-agrovoc]
+    access_method: web
+    publisher: {contract_version: '1.0', id: 01890f3e-7b2c-7abc-8def-0123456789a1, kind: publisher}
+    datasets: [{id: 01890f3e-7b2c-7abc-8def-0123456789b1}]
+    collector_discovery_hint: {name: Source-specific collector, version_constraint: not-selected}
+    refresh: {policy: manual}
+    acquisition_strategy: full
+    enabled: false
+    restrictions: ["AGROVOC language content carries CC BY IGO 3.0 according to FAO AIMS; other language contributions may have different rights. Access conditions for a specific distribution and redistribution authorization are unknown.", "Source-specific collector not selected; acquisition disabled."]
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789c2
+    kind: source
+    name: Eurostat FIGARO portal
+    description: Official FIGARO information and table portal; direct distributions are linked through CIRCABC and are not pinned here. Access conditions and redistribution authorization are unknown.
+    access_locations: [https://ec.europa.eu/eurostat/en/web/esa-supply-use-input-tables/database]
+    access_method: web
+    publisher: {contract_version: '1.0', id: 01890f3e-7b2c-7abc-8def-0123456789a2, kind: publisher}
+    datasets: [{id: 01890f3e-7b2c-7abc-8def-0123456789b2}]
+    collector_discovery_hint: {name: Source-specific collector, version_constraint: not-selected}
+    refresh: {policy: manual}
+    acquisition_strategy: full
+    enabled: false
+    restrictions: ["Source-specific collector not selected; acquisition disabled. Access conditions for a selected distribution and redistribution authorization are unknown."]
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789c3
+    kind: source
+    name: UN Comtrade portal
+    description: Official Comtrade portal reference; the exact table and downloadable/API distribution are not pinned here.
+    access_locations: [https://comtrade.un.org/en/trade-statistics, https://comtrade.un.org/en/api-docs]
+    access_method: api
+    publisher: {contract_version: '1.0', id: 01890f3e-7b2c-7abc-8def-0123456789a3, kind: publisher}
+    datasets: [{id: 01890f3e-7b2c-7abc-8def-0123456789b3}]
+    collector_discovery_hint: {name: Source-specific collector, version_constraint: not-selected}
+    refresh: {policy: manual}
+    acquisition_strategy: full
+    enabled: false
+    restrictions: ["Source-specific collector not selected; acquisition disabled. Access conditions for a selected distribution and redistribution authorization are unknown."]
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789c4
+    kind: source
+    name: CONAB historical grains portal
+    description: Official crop-information portal reference; exact historic series and download artifact remain to be selected. Access conditions and redistribution authorization are unknown.
+    access_locations: [https://www.conab.gov.br/info-agro/safras/graos]
+    access_method: web
+    publisher: {contract_version: '1.0', id: 01890f3e-7b2c-7abc-8def-0123456789a4, kind: publisher}
+    datasets: [{id: 01890f3e-7b2c-7abc-8def-0123456789b4}]
+    collector_discovery_hint: {name: Source-specific collector, version_constraint: not-selected}
+    refresh: {policy: manual}
+    acquisition_strategy: full
+    enabled: false
+    restrictions: ["Source-specific collector not selected; acquisition disabled. Access conditions for a selected distribution and redistribution authorization are unknown."]
+releases:
+  - {id: 01890f3e-7b2c-7abc-8def-0123456789d1, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b1, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
+  - {id: 01890f3e-7b2c-7abc-8def-0123456789d2, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b2, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
+  - {id: 01890f3e-7b2c-7abc-8def-0123456789d3, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b3, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
+  - {id: 01890f3e-7b2c-7abc-8def-0123456789d4, dataset_id: 01890f3e-7b2c-7abc-8def-0123456789b4, version: null, metadata: {limitation: Formal release not identified; publisher version unknown.}}
+projects:
+  - contract_version: '1.0'
+    id: 01890f3e-7b2c-7abc-8def-0123456789e1
+    kind: project
+    name: Supply
+    sources:
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789c1}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789c2}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789c3}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789c4}
+    datasets:
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789b1}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789b2}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789b3}
+      - {id: 01890f3e-7b2c-7abc-8def-0123456789b4}
+    processing_target: Bronze
+    enabled: true

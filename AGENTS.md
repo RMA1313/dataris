@@ -20,6 +20,7 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 - Do not let routine administrative issues, missing task IDs, or minor documentation inconsistencies block authorized engineering work.
 - Do not silently change material architectural decisions or approved roadmap boundaries.
 - Do not require repeated approval for routine engineering decisions.
+- Restrict destructive operations to explicitly authorized targets or resources demonstrably owned by the current execution. Naming conventions alone do not establish ownership. Never perform broad cleanup to resolve isolated failures.
 
 ## Security
 
@@ -31,6 +32,9 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 
 - Use `uv` for Python environment and dependency management, pytest for tests, Ruff for linting/formatting, and GitLab CI/CD when implementation is introduced. Pin supported tool and runtime constraints in project configuration at that time.
 - Keep local checks reproducible through the `test` dependency group: `uv lock --check`, `uv run --locked --group test pytest -q`, `uv run --locked --group test ruff check .`, `uv run --locked --group test ruff format --check .`, `uv run --locked --group test pyright`. Coverage uses coverage.py with pytest: run `uv run --locked --group test coverage run -m pytest -q` and `uv run --locked --group test coverage report`; report executable first-party code separately from schema and fixture validation, and do not impose a threshold without evidence. Type-check first-party modules in configured scope; do not extend policy to vendored or poorly typed third-party code without justification.
+- Determine required contracts, dependencies, and integration paths before implementation. Use `python scripts/verify.py offline`, `python scripts/verify.py integration`, or `python scripts/verify.py full` as appropriate; database-dependent changes use the standardized entry point.
+- Required integration tests must execute successfully before task acceptance. Test real entry points through their persistence boundaries. Historical migrations must remain deterministic and self-contained.
+- Recurring defects require root-cause correction and regression coverage. Do not report partially implemented capabilities as complete.
 - Add focused tests for changed behavior, including incremental boundaries, idempotency, failure handling, and provenance where applicable. Tests must use synthetic or explicitly approved data.
 - For changes to PostgreSQL persistence, migrations, registry operations, or transaction behavior, actual PostgreSQL integration tests are mandatory before completion. If `DATARIS_TEST_DSN` is unavailable, use the established isolated disposable database workflow when Docker is available. Skipped infrastructure tests are not acceptance evidence.
 - Implementation tasks require bounded verification with real data when applicable, using approved data.
