@@ -17,7 +17,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M04 | Acquisition Toolkit | done |
 | M05 | Bronze Pipeline | done |
 | M06 | Continuous Delivery | done |
-| M07 | Airflow Integration | not started |
+| M07 | Airflow Integration | done |
 | M08 | Agent Development & CI/CD | not started |
 | M09 | Representative Source Pilots | not started |
 | M10 | Scale & Continuous Onboarding | not started |
@@ -120,6 +120,24 @@ Focused package, policy, recovery, CLI and native rclone PostgreSQL checks pass.
 
 The previously reported 267 passes and two skips are historical FULL evidence: 215 offline plus 52 PostgreSQL tests. That count was reproduced at current HEAD `c86147a` with the same supported Windows symlink limitations. A bare pytest run without `DATARIS_TEST_DSN` can skip PostgreSQL-marked tests; `scripts/verify.py full` provisions an owned PostgreSQL 17 container and treats unexpected skips as failures. The retained SCB operational pilot above completed after that historical acceptance review; it used the existing pilot PostgreSQL volume and managed storage. No Airflow work was started.
 
+
+## M07 — Operational Airflow Orchestration
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| T01 | Isolated Airflow deployment and configuration | done |
+| T02 | Reusable registered-dataset DAG | done |
+| T03 | Operational execution, recovery, and acceptance evidence | done |
+
+Apache Airflow 3.4.0 on Python 3.12 runs with LocalExecutor. The Compose deployment uses a separate PostgreSQL 17 metadata service and persistent volume, joins the retained pilot network, and mounts the existing pilot certificate and storage resources. The Dataris runtime dependencies remain isolated in the Airflow image's private virtual environment. No Celery, Redis, Kubernetes, distributed workers, or additional observability services were added. The deployment uses a one-slot `dataris_io` pool, one active DAG run, task timeout 1800 seconds, two retries with 60-second delay, loopback API binding, and manual scheduling by default.
+
+The reusable `dataris_registered_dataset` DAG resolves or acquires an asset, verifies integrity, processes Bronze data, blocks packaging unless execution succeeded and every configured quality result is explicitly passing, constructs/validates a package, delegates authorization and publication to Dataris, and retrieves the persisted publication. Delivery-only runs inspect a registered package and skip acquisition and processing. Airflow transports only identifiers and small status metadata in XCom. Dataris remains authoritative for evidence, integrity, quality, policy, and publication. This does not claim exactly-once execution.
+
+The retained SCB CSV exposed a generic explicit-header configuration gap: the processing wrapper did not forward its discovery section. `bronze-processing.schema.json` and the wrapper now accept/pass generic discovery options. With `header: true`, the observed `Region` field was evaluated across 290 records and its required-field quality assessment passed. The schema and rule remain configuration-driven; technical execution and quality acceptance remain separate outcomes.
+
+Actual run `manual__m07_operational_1` completed successfully. It reused asset `16bf3f8e-2cfe-47a0-af16-ab1ec73c7fc6`, recorded processing execution `9866a86a-1261-471f-88ba-4938330b0d8e` and evidence asset `117df628-4223-4436-9a82-1e162eae2975`, built package `e48b516a-162a-525b-8137-d10e18f28008` (fingerprint `3dd734e4a09695a01c62fa8aa7ada176c75765d3673c9ca015c59bc69b4f12d1`), and retrieved complete publication `f4c44feb-32f4-5e10-84ee-e88c829c9e46`. Package validation and full publication readback integrity verification passed. The authorization recovery run `manual__m07_airflow_authorization` first blocked out-of-scope publication `6d57b50e-6fce-54ff-ab72-2273c63df0ca` with policy authorization failure; Airflow retried the delivery task, then completed after the valid authorized subject configuration was restored; Dataris recognized the existing complete publication and returned `no_change` without another transfer. Its acquisition, integrity, and processing tasks were skipped, demonstrating delivery-only retry. The unauthorized attempt was durably blocked before transfer. The attempt is at-least-once and Dataris records publication attempts; Airflow does not promise exactly once.
+
+Focused integration verification passed 3 PostgreSQL-backed tests; offline focused checks passed 11 tests with 3 deselected. Ruff, formatting, and Pyright passed for changed core modules; DAG lint and formatting pass, the Compose configuration validates, and the running DAG has no import errors. Existing pilot database, storage, assets, and evidence were preserved. The source acquisition branch is configured but was not repeated because the registered asset was available. Logs are ephemeral, the pilot schedule is manual, and broader lifecycle acceptance is not inferred from the configured Bronze quality rule. M07 is complete; M08 remains not started.
 ## M00 — Engineering Foundation
 
 | Task | Outcome | Status |

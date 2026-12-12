@@ -102,6 +102,8 @@ def execute_registered_asset(
     source, before, _ = selected
     rules = [QualityRule(**rule) for rule in configuration["rules"]]
     limits = dict(configuration.get("limits", {}))
+    discovery_options = dict(configuration.get("discovery", {}))
+    discovery_options.setdefault("sample_size", limits.pop("sample_size", 1000))
     context = AssessmentContext(
         "asset",
         str(asset.id),
@@ -164,7 +166,7 @@ def execute_registered_asset(
             source,
             rules,
             context,
-            discovery_options={"sample_size": limits.pop("sample_size", 1000)},
+            discovery_options=discovery_options,
             execution_id=str(execution_id),
             **limits,
         )

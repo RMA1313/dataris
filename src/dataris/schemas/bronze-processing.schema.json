@@ -9,6 +9,7 @@
     "kind": {"const": "bronze_processing"},
     "policy_ref": {"type": "string", "minLength": 1},
     "policy_version": {"type": "string", "minLength": 1},
+    "discovery": {"type": "object", "properties": {"delimiter": {"type": ["string", "null"], "minLength": 1}, "sample_size": {"type": "integer", "minimum": 1}, "header": {"type": ["boolean", "null"]}, "declared_format": {"type": "string"}}, "additionalProperties": false},
     "rules": {"type": "array", "items": {"type": "object", "required": ["rule_ref", "kind"], "properties": {"rule_ref": {"type": "string", "minLength": 1}, "kind": {"type": "string", "minLength": 1}, "target": {"type": ["string", "null"]}, "parameters": {"type": "object"}, "version": {"type": "string", "minLength": 1}}, "additionalProperties": false}},
     "limits": {"type": "object", "properties": {"max_scan_rows": {"type": "integer", "minimum": 1}, "max_scan_bytes": {"type": "integer", "minimum": 1}, "max_violations": {"type": "integer", "minimum": 0}, "max_unique_values": {"type": "integer", "minimum": 0}, "sample_size": {"type": "integer", "minimum": 1}}, "additionalProperties": false}
   },

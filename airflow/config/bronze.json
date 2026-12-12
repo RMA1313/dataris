@@ -1,0 +1,23 @@
+{
+  "contract_version": "1.0",
+  "kind": "bronze_processing",
+  "policy_ref": "dataris:scb-tab638-bronze",
+  "policy_version": "1",
+  "rules": [
+    {
+      "rule_ref": "region-present",
+      "kind": "required",
+      "target": "Region",
+      "parameters": {"minimum_completeness": 1.0},
+      "version": "1"
+    }
+  ],
+  "discovery": {"header": true},
+  "limits": {
+    "max_scan_rows": 100000,
+    "sample_size": 500,
+    "max_violations": 20,
+    "max_scan_bytes": 10485760,
+    "max_unique_values": 100000
+  }
+}

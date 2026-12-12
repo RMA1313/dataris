@@ -27,6 +27,15 @@ def test_bronze_configuration_contract_is_packaged_and_validated() -> None:
     registry.validate(
         contract, {"contract_version": "1.0", "kind": "bronze_processing", "rules": []}
     )
+    registry.validate(
+        contract,
+        {
+            "contract_version": "1.0",
+            "kind": "bronze_processing",
+            "rules": [],
+            "discovery": {"header": True},
+        },
+    )
     with pytest.raises(InstanceValidationError):
         registry.validate(
             contract, {"contract_version": "0", "kind": "bronze_processing", "rules": []}
@@ -96,7 +105,10 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
         input_dir.mkdir()
         evidence_dir.mkdir()
         source = input_dir / "observations.csv"
-        source.write_text("id,value\n1,10\n2,20\n", encoding="utf-8")
+        source.write_text(
+            '"Region","BE0101N1 2024 1"\n"0114",25395\n"0115",17778\n',
+            encoding="utf-8",
+        )
         original_bytes = source.read_bytes()
         expected_hash = hashlib.sha256(original_bytes).hexdigest()
         registry = AssetRegistry()
@@ -130,7 +142,8 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
             "kind": "bronze_processing",
             "policy_ref": "dataris:bronze-test",
             "policy_version": "1",
-            "rules": [{"rule_ref": "id-required", "kind": "required", "target": "id"}],
+            "rules": [{"rule_ref": "region-required", "kind": "required", "target": "Region"}],
+            "discovery": {"header": True},
             "limits": {"max_scan_rows": 100, "max_scan_bytes": 10000},
         }
         result = execute_registered_asset(
@@ -145,6 +158,9 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
         assert result["evidence_artifacts"][0]["integrity_status"] == "verified"
         assert result["status"] == "succeeded"
         assert result["measurement_scope"][0]["population"] == "full"
+        assert result["result"]["discovery"]["structures"][0]["header"] is True
+        assert result["result"]["quality_assessments"][0]["result"] == "pass"
+        assert result["result"]["quality_assessments"][0]["scope"]["evaluated_count"] == 2
         retrieved = retrieve_processing_execution(registry, db.connect, result["execution_id"])
         assert retrieved["status"] == result["status"]
         assert retrieved["evidence_refs"] == result["evidence_artifacts"]
