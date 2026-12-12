@@ -1,0 +1,81 @@
+contract_version: '1.0'
+kind: registry_configuration
+publishers:
+  - contract_version: '1.0'
+    id: 6a43eee7-3e60-47fc-8c3c-05517a314da5
+    kind: publisher
+    name: NASA Goddard Institute for Space Studies
+datasets:
+  - contract_version: '1.0'
+    id: 703c1142-6fd2-4032-818e-ec5bf5991bc6
+    kind: dataset
+    name: GISTEMP v4 global-mean temperature anomalies
+    description: Monthly, seasonal, and annual global-mean land-ocean temperature anomalies relative to the 1951–1980 mean.
+sources:
+  - contract_version: '1.0'
+    id: cdc8c50a-28f6-4bc7-8c69-6e7936254f7e
+    kind: source
+    name: NASA GISS GISTEMP v4 data downloads
+    description: NASA Goddard Institute for Space Studies global-mean monthly temperature anomaly table.
+    publisher:
+      contract_version: '1.0'
+      id: 6a43eee7-3e60-47fc-8c3c-05517a314da5
+      kind: publisher
+    access_locations:
+      - https://data.giss.nasa.gov/gistemp/data_v4.html
+    access_method: direct_http
+    datasets:
+      - id: 703c1142-6fd2-4032-818e-ec5bf5991bc6
+    refresh:
+      policy: scheduled
+      schedule: '10 12 10 * *'
+      timezone: UTC
+    acquisition_strategy: snapshot
+    request_limits:
+      requests_per_hour: 6
+      burst: 1
+    execution_constraints:
+      timeout_seconds: 180
+      max_retries: 2
+      max_concurrency: 1
+    restrictions:
+      - Cite NASA GISS/GISTEMP and the cited GISTEMP v4 publication when reusing the data.
+    enabled: false
+releases:
+  - id: bb4e4dee-959a-4aed-a9bf-3dbc355b5662
+    dataset_id: 703c1142-6fd2-4032-818e-ec5bf5991bc6
+    version: GISTEMP-v4
+    published_at: null
+    metadata:
+      source_version: GISTEMP v4
+      release_date: null
+      version_evidence: https://data.giss.nasa.gov/gistemp/
+distributions:
+  - id: 1eb49af6-94fc-4039-b6b3-c2e3cdd02c31
+    dataset_id: 703c1142-6fd2-4032-818e-ec5bf5991bc6
+    release_id: bb4e4dee-959a-4aed-a9bf-3dbc355b5662
+    source_id: cdc8c50a-28f6-4bc7-8c69-6e7936254f7e
+    access_url: https://data.giss.nasa.gov/gistemp/tabledata_v4/GLB.Ts+dSST.csv
+    format: CSV
+    media_type: text/csv
+    metadata:
+      license: public-domain-us-government-work
+      license_evidence: https://science.nasa.gov/researchers/science-information-policy_faq/
+      access_evidence: https://data.giss.nasa.gov/gistemp/data_v4.html
+      citation_evidence: https://data.giss.nasa.gov/gistemp/
+      description: Global-mean monthly, seasonal, and annual L-OTI anomaly table, updated monthly.
+projects:
+  - contract_version: '1.0'
+    id: 3097bb62-6d1b-49a0-890f-4b3e5b99dd15
+    kind: project
+    name: Dataris NASA GISTEMP public-data pilot
+    processing_target: Bronze
+    enabled: true
+    sources:
+      - id: cdc8c50a-28f6-4bc7-8c69-6e7936254f7e
+    datasets:
+      - id: 703c1142-6fd2-4032-818e-ec5bf5991bc6
+    delivery_destinations:
+      - id: f3ad37ad-44ff-4169-95d5-8ec5fc0ea747
+        type: local_archive
+        uri: file:///var/lib/dataris/delivery/nasa-gistemp

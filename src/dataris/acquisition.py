@@ -84,7 +84,7 @@ def acquire_distribution(
         raise ValueError("Maximum download size must be non-negative")
     asset_id, location_id, acquisition_id = uuid4(), uuid4(), uuid4()
     filename = PurePosixPath(parsed.path).name or f"{distribution_id}.bin"
-    relative_path = f"{distribution_id}/{filename}"
+    relative_path = f"{distribution_id}/{asset_id}/{filename}"
     started = datetime.now(UTC)
     source_reference = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
     with connection_factory() as connection, connection.begin():
@@ -308,6 +308,7 @@ def acquire_distribution(
                 "acquisition_id": acquisition_id,
                 "asset_id": reusable_asset.id,
                 "location_id": reusable_location.id,
+                "dataset_id": distribution["dataset_id"],
                 "byte_size": size,
                 "sha256": digest.hexdigest(),
                 "source_id": source["id"],
@@ -333,6 +334,7 @@ def acquire_distribution(
             "acquisition_id": acquisition_id,
             "asset_id": asset_id,
             "location_id": location_id,
+            "dataset_id": distribution["dataset_id"],
             "byte_size": result.observed_byte_size,
             "sha256": result.observed_sha256,
             "source_id": source["id"],

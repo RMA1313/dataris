@@ -8,7 +8,10 @@
   "evidence_storage_id": "277241f7-17fa-478a-ba8f-181e88ef87e7",
   "destination_id": "1bf239c2-47b0-4a35-af64-df59562279ef",
   "delivery_only": false,
-  "acquisition": null,
+  "acquisition": {
+    "distribution_id": "f5aa1c45-2374-4bd1-8a03-037517781aa0",
+    "storage_id": "324e22eb-774b-4cba-99e2-a35bde1ff13c"
+  },
   "retry_limit": 2,
   "retry_delay_seconds": 60,
   "task_timeout_seconds": 1800,

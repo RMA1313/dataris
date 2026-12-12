@@ -1,0 +1,69 @@
+stages: [validate, integration, package, airflow]
+variables:
+  UV_CACHE_DIR: .uv-cache
+  POSTGRES_DB: dataris_test
+  POSTGRES_USER: dataris_test
+  POSTGRES_PASSWORD: dataris_test
+cache:
+  key:
+    files: [uv.lock]
+  paths: [.uv-cache/]
+default:
+  image: python:3.12-slim
+  before_script:
+    - pip install uv
+    - uv sync --locked --group test
+lock:
+  stage: validate
+  script: [uv lock --check]
+static:
+  stage: validate
+  script:
+    - uv run --locked --group test ruff check .
+    - uv run --locked --group test ruff format --check .
+    - uv run --locked --group test pyright
+schemas_and_offline:
+  stage: validate
+  script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates curl unzip
+    - curl --fail --silent --show-error --location https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip --output /tmp/rclone.zip
+    - echo '76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  /tmp/rclone.zip' | sha256sum --check --status
+    - unzip -p /tmp/rclone.zip rclone-v1.76.1-linux-amd64/rclone > /usr/local/bin/rclone && chmod 755 /usr/local/bin/rclone
+    - DATARIS_RCLONE=/usr/local/bin/rclone uv run --locked --group test python scripts/verify.py offline
+postgres:
+  stage: integration
+  services:
+    - name: postgres:17.12-bookworm
+      alias: postgres
+  variables:
+    DATARIS_TEST_DSN: postgresql+psycopg://dataris_test:dataris_test@postgres:5432/dataris_test
+    DATARIS_RUN_POSTGRES_TESTS: '1'
+    DATARIS_VERIFY_RUN_ID: gitlab
+  script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates curl unzip
+    - curl --fail --silent --show-error --location https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip --output /tmp/rclone.zip
+    - echo '76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  /tmp/rclone.zip' | sha256sum --check --status
+    - unzip -p /tmp/rclone.zip rclone-v1.76.1-linux-amd64/rclone > /usr/local/bin/rclone && chmod 755 /usr/local/bin/rclone
+    - DATARIS_RCLONE=/usr/local/bin/rclone uv run --locked --group test python scripts/verify.py integration
+package:
+  stage: package
+  script:
+    - uv build
+    - uv run --no-project --with dist/dataris-0.1.0-py3-none-any.whl python -c "import dataris; from dataris.cli import create_parser; create_parser()"
+airflow_dag:
+  stage: airflow
+  script:
+    - uv run --locked --group test python -m pip install 'apache-airflow==3.4.0' --constraint 'https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt'
+    - DATARIS_WORKFLOW_CONFIG="$CI_PROJECT_DIR/airflow/config/workflow.json" AIRFLOW__CORE__DAGS_FOLDER="$CI_PROJECT_DIR/airflow/dags" airflow dags list-import-errors --local --output json
+  rules:
+    - changes: [airflow/**/*]
+full:
+  stage: package
+  script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends ca-certificates curl unzip
+    - curl --fail --silent --show-error --location https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-linux-amd64.zip --output /tmp/rclone.zip
+    - echo '76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31  /tmp/rclone.zip' | sha256sum --check --status
+    - unzip -p /tmp/rclone.zip rclone-v1.76.1-linux-amd64/rclone > /usr/local/bin/rclone && chmod 755 /usr/local/bin/rclone
+    - DATARIS_RCLONE=/usr/local/bin/rclone uv run --locked --group test python scripts/verify.py full
+  rules:
+    - if: '$CI_COMMIT_TAG'

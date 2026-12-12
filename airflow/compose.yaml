@@ -39,6 +39,7 @@ services:
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
       AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in airflow/.env}
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_MAX_ACQUISITION_BYTES: ${DATARIS_MAX_ACQUISITION_BYTES:-100000000}
       DATARIS_WORKFLOW_DB_PASSWORD: ${DATARIS_WORKFLOW_DB_PASSWORD:?Set DATARIS_WORKFLOW_DB_PASSWORD in airflow/.env}
       DATARIS_BRONZE_CONFIG: /opt/airflow/config/bronze.json
       DATARIS_SUBJECT_CONFIG: /opt/airflow/config/subject.json
@@ -48,9 +49,9 @@ services:
         condition: service_healthy
     volumes:
       - ./dags:/opt/airflow/dags:ro
-      - ./config:/opt/airflow/config:ro
+      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
       - ./config/database.yml:/run/config/database.yml:ro
-      - ${DATARIS_PILOT_STORAGE_ROOT:?Set DATARIS_PILOT_STORAGE_ROOT in airflow/.env}:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
@@ -67,9 +68,9 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./dags:/opt/airflow/dags:ro
-      - ./config:/opt/airflow/config:ro
+      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
       - ./config/database.yml:/run/config/database.yml:ro
-      - ${DATARIS_PILOT_STORAGE_ROOT:?Set DATARIS_PILOT_STORAGE_ROOT in airflow/.env}:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
@@ -88,9 +89,9 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./dags:/opt/airflow/dags:ro
-      - ./config:/opt/airflow/config:ro
+      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
       - ./config/database.yml:/run/config/database.yml:ro
-      - ${DATARIS_PILOT_STORAGE_ROOT:?Set DATARIS_PILOT_STORAGE_ROOT in airflow/.env}:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
@@ -107,9 +108,9 @@ services:
         condition: service_completed_successfully
     volumes:
       - ./dags:/opt/airflow/dags:ro
-      - ./config:/opt/airflow/config:ro
+      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
       - ./config/database.yml:/run/config/database.yml:ro
-      - ${DATARIS_PILOT_STORAGE_ROOT:?Set DATARIS_PILOT_STORAGE_ROOT in airflow/.env}:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow

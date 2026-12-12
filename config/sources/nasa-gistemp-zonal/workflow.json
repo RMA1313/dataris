@@ -1,0 +1,19 @@
+{
+  "dag_id": "dataris_registered_dataset",
+  "schedule": null,
+  "project_id": "3cc97b3b-5de1-4652-92d2-996ac42e514e",
+  "dataset_id": "80cf730d-41f9-4c9e-af7e-dc1e72f9462f",
+  "evidence_storage_id": "277241f7-17fa-478a-ba8f-181e88ef87e7",
+  "destination_id": "391ecdc5-aa9d-455c-9fda-2591a0c42d94",
+  "delivery_only": false,
+  "acquisition": {
+    "distribution_id": "63650477-687e-4fa7-9a8b-fbe03eaed3af",
+    "storage_id": "324e22eb-774b-4cba-99e2-a35bde1ff13c",
+    "max_bytes": 2097152
+  },
+  "retry_limit": 2,
+  "retry_delay_seconds": 60,
+  "task_timeout_seconds": 1800,
+  "pool": "dataris_io",
+  "pool_slots": 1
+}

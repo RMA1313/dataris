@@ -1,0 +1,84 @@
+contract_version: '1.0'
+kind: registry_configuration
+publishers:
+  - contract_version: '1.0'
+    id: 6a43eee7-3e60-47fc-8c3c-05517a314da5
+    kind: publisher
+    name: NASA Goddard Institute for Space Studies
+datasets:
+  - contract_version: '1.0'
+    id: 80cf730d-41f9-4c9e-af7e-dc1e72f9462f
+    kind: dataset
+    name: GISTEMP v4 zonal annual temperature anomalies
+    description: Annual land-ocean temperature anomalies by latitude zone relative to the 1951–1980 mean, through the latest complete year.
+sources:
+  - contract_version: '1.0'
+    id: a22a857f-62c2-4f0a-94bc-e42a229d4026
+    kind: source
+    name: NASA GISS GISTEMP v4 zonal annual data
+    description: NASA Goddard Institute for Space Studies GISTEMP v4 zonal annual table source.
+    publisher:
+      contract_version: '1.0'
+      id: 6a43eee7-3e60-47fc-8c3c-05517a314da5
+      kind: publisher
+    access_locations:
+      - https://data.giss.nasa.gov/gistemp/data_v4.html
+    access_method: direct_http
+    datasets:
+      - id: 80cf730d-41f9-4c9e-af7e-dc1e72f9462f
+    refresh:
+      policy: scheduled
+      schedule: '10 12 10 * *'
+      timezone: UTC
+    acquisition_strategy: snapshot
+    request_limits:
+      requests_per_hour: 6
+      burst: 1
+    execution_constraints:
+      timeout_seconds: 180
+      max_retries: 2
+      max_concurrency: 1
+    restrictions:
+      - Cite NASA GISS/GISTEMP and the cited GISTEMP v4 publication when reusing the data.
+    enabled: false
+releases:
+  - id: 419ba21f-dd40-49ec-8991-ae7cab378031
+    dataset_id: 80cf730d-41f9-4c9e-af7e-dc1e72f9462f
+    version: GISTEMP-v4
+    published_at: null
+    metadata:
+      source_version: GISTEMP v4
+      release_date: null
+      version_evidence: https://data.giss.nasa.gov/gistemp/
+distributions:
+  - id: 63650477-687e-4fa7-9a8b-fbe03eaed3af
+    dataset_id: 80cf730d-41f9-4c9e-af7e-dc1e72f9462f
+    release_id: 419ba21f-dd40-49ec-8991-ae7cab378031
+    source_id: a22a857f-62c2-4f0a-94bc-e42a229d4026
+    access_url: https://data.giss.nasa.gov/gistemp/tabledata_v4/ZonAnn.Ts+dSST.csv
+    format: CSV
+    media_type: text/csv
+    metadata:
+      license: public-domain-us-government-work
+      license_evidence: https://science.nasa.gov/researchers/science-information-policy_faq/
+      access_evidence: https://data.giss.nasa.gov/gistemp/data_v4.html
+      citation_evidence: https://data.giss.nasa.gov/gistemp/
+      description: Zonal annual L-OTI anomaly table, updated through the latest complete year.
+projects:
+  - contract_version: '1.0'
+    id: 3cc97b3b-5de1-4652-92d2-996ac42e514e
+    kind: project
+    name: Dataris NASA GISTEMP zonal annual pilot
+    processing_target: Bronze
+    enabled: true
+    sources:
+      - id: a22a857f-62c2-4f0a-94bc-e42a229d4026
+    datasets:
+      - id: 80cf730d-41f9-4c9e-af7e-dc1e72f9462f
+    delivery_destinations:
+      - id: 391ecdc5-aa9d-455c-9fda-2591a0c42d94
+        type: local_archive
+        uri: file:///var/lib/dataris/delivery/nasa-gistemp-zonal
+
+
+

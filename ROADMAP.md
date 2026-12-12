@@ -18,8 +18,8 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M05 | Bronze Pipeline | done |
 | M06 | Continuous Delivery | done |
 | M07 | Airflow Integration | done |
-| M08 | Agent Development & CI/CD | not started |
-| M09 | Representative Source Pilots | not started |
+| M08 | Agent Development & CI/CD | done |
+| M09 | Representative Source Pilots | in progress |
 | M10 | Scale & Continuous Onboarding | not started |
 | M11 | Silver Engineering | not started |
 | M12 | Gold Engineering | not started |
@@ -138,6 +138,21 @@ The retained SCB CSV exposed a generic explicit-header configuration gap: the pr
 Actual run `manual__m07_operational_1` completed successfully. It reused asset `16bf3f8e-2cfe-47a0-af16-ab1ec73c7fc6`, recorded processing execution `9866a86a-1261-471f-88ba-4938330b0d8e` and evidence asset `117df628-4223-4436-9a82-1e162eae2975`, built package `e48b516a-162a-525b-8137-d10e18f28008` (fingerprint `3dd734e4a09695a01c62fa8aa7ada176c75765d3673c9ca015c59bc69b4f12d1`), and retrieved complete publication `f4c44feb-32f4-5e10-84ee-e88c829c9e46`. Package validation and full publication readback integrity verification passed. The authorization recovery run `manual__m07_airflow_authorization` first blocked out-of-scope publication `6d57b50e-6fce-54ff-ab72-2273c63df0ca` with policy authorization failure; Airflow retried the delivery task, then completed after the valid authorized subject configuration was restored; Dataris recognized the existing complete publication and returned `no_change` without another transfer. Its acquisition, integrity, and processing tasks were skipped, demonstrating delivery-only retry. The unauthorized attempt was durably blocked before transfer. The attempt is at-least-once and Dataris records publication attempts; Airflow does not promise exactly once.
 
 Focused integration verification passed 3 PostgreSQL-backed tests; offline focused checks passed 11 tests with 3 deselected. Ruff, formatting, and Pyright passed for changed core modules; DAG lint and formatting pass, the Compose configuration validates, and the running DAG has no import errors. Existing pilot database, storage, assets, and evidence were preserved. The source acquisition branch is configured but was not repeated because the registered asset was available. Logs are ephemeral, the pilot schedule is manual, and broader lifecycle acceptance is not inferred from the configured Bronze quality rule. M07 is complete; M08 remains not started.
+## M08 — Agent-Assisted Engineering & CI Integration
+
+| Outcome | Evidence | Status |
+| --- | --- | --- |
+| Reusable onboarding | Added a registry bundle template and `docs/source-onboarding.md`; onboarding reuses existing source/distribution contracts and validation/plan/apply CLI. | done |
+| CI integration | Added Linux GitLab jobs for lock/static/schema/offline, PostgreSQL integration, package runtime, Airflow DAG parsing, and tag FULL verification. Pipeline has not run on a GitLab runner. | done |
+| Airflow acquisition evidence | Inspected failures and found pilot mismatch: SCB distribution `f5aa1c45-2374-4bd1-8a03-037517781aa0` returned PC-Axis/octet-stream bytes while Bronze expected CSV `Region`. The failed runs remain recorded. Corrected the pilot storage mount and made the DAG consume upstream asset/evidence IDs. The successful new-source run `manual__m09_nasa_gistemp_zonal_retry` completed all tasks in 23.17 seconds. | done |
+| DAG dependency safety | Direct acquisition now returns `dataset_id`, stores content under distribution/asset-specific paths to preserve changed snapshots, and the DAG checks successful returned identifiers rather than `outcome` or stale configured asset references. Dynamic process asset and evidence IDs feed packaging. | done |
+| New public source demonstration | NASA GISTEMP v4 zonal annual dataset and its publisher/source/release/distribution/project were registered. Acquisition, full integrity verification, Bronze evidence, packaging, policy-scoped local publication, and publication retrieval completed. See `docs/source-onboarding.md` for authoritative source links and evidence IDs. | done |
+| CI validation | Local lock/static/schema/offline, PostgreSQL, package, DAG parsing, rclone, and secret-handling paths reviewed/executed as applicable. GitLab native lint and runner execution are unavailable in the retained environment and remain externally unverified. | done |
+
+The retained pilot's previous successful reuse and delivery-only runs were not repeated. The exact failed SCB mismatch was pilot configuration, not a generic Bronze CSV parsing defect; direct acquisition and Airflow identifier/path mismatches were generic and received focused corrections. NASA's monthly table had an incomplete-year `***` sentinel rejected during package validation; its failed acquisition/Bronze evidence and DAG records are retained, and the official complete-year zonal table was onboarded as a separate dataset. No custom collector or new dependency was introduced. No GitLab runner or native GitLab lint endpoint was available; runner execution is an external limitation, not reported as a pass. M08 acceptance criteria are satisfied; M09 operational assessment has started and remains in progress.
+
+M09 initial pilot evidence is recorded in `docs/source-onboarding.md`: successful run duration, limits, processing evidence, package, full publication readback, manual onboarding steps, and known quality/rights limitations. Recovery was by diagnosing source format/completeness and executing a new correctly scoped run; failed attempts remain preserved. Retry behavior did not solve a deterministic mismatch. Further representative source onboarding and resource trends remain outstanding.
+
 ## M00 — Engineering Foundation
 
 | Task | Outcome | Status |

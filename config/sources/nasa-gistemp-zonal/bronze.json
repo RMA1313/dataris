@@ -1,0 +1,29 @@
+{
+  "contract_version": "1.0",
+  "kind": "bronze_processing",
+  "policy_ref": "dataris:nasa-gistemp-zonal-bronze-v1",
+  "policy_version": "1",
+  "discovery": {
+    "header": true,
+    "skip_rows": 0,
+    "declared_format": "csv"
+  },
+  "rules": [
+    {
+      "rule_ref": "year-present",
+      "kind": "required",
+      "target": "Year",
+      "parameters": {
+        "minimum_completeness": 1.0
+      },
+      "version": "1"
+    }
+  ],
+  "limits": {
+    "max_scan_rows": 1000,
+    "sample_size": 250,
+    "max_violations": 20,
+    "max_scan_bytes": 2097152,
+    "max_unique_values": 1000
+  }
+}

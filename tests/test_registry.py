@@ -344,6 +344,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "limit",
             "interrupted",
             "declared_size",
+            "changing",
         )
     }
     root = tmp_path / "acquisition-root"
@@ -358,6 +359,11 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         def do_GET(self) -> None:
             name = self.path.lstrip("/")
             counts[name] = counts.get(name, 0) + 1
+            response_body = (
+                b"updated synthetic acquisition\n" * 384
+                if name == "changing" and counts[name] > 1
+                else content
+            )
             if name == "http":
                 self.send_error(404)
                 return
@@ -368,7 +374,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 return
             if name == "interrupted" and counts[name] == 1:
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Length", str(len(response_body)))
                 self.end_headers()
                 self.wfile.write(content[:128])
                 self.wfile.flush()
@@ -377,10 +383,10 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             if name != "limit":
-                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Length", str(len(response_body)))
             self.end_headers()
-            for offset in range(0, len(content), 4096):
-                self.wfile.write(content[offset : offset + 4096])
+            for offset in range(0, len(response_body), 4096):
+                self.wfile.write(response_body[offset : offset + 4096])
                 self.wfile.flush()
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -448,6 +454,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         )
         assert success["byte_size"] == len(content)
         assert success["sha256"] == hashlib.sha256(content).hexdigest()
+        assert success["dataset_id"] == dataset_id
         reused = acquire_distribution(
             registry,
             engine.connect,
@@ -456,7 +463,49 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         )
         assert reused["asset_id"] == success["asset_id"]
         assert reused["location_id"] == success["location_id"]
+        assert reused["dataset_id"] == dataset_id
         assert reused["reused"] is True
+        first_snapshot = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["changing"],
+            storage_id=storage_id,
+        )
+        changed_snapshot = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["changing"],
+            storage_id=storage_id,
+        )
+        repeated_snapshot = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["changing"],
+            storage_id=storage_id,
+        )
+        assert changed_snapshot["asset_id"] != first_snapshot["asset_id"]
+        assert changed_snapshot["location_id"] != first_snapshot["location_id"]
+        assert repeated_snapshot["asset_id"] == changed_snapshot["asset_id"]
+        assert repeated_snapshot["reused"] is True
+        with engine.connect() as connection:
+            first_location = next(
+                item
+                for item in registry.list_locations(
+                    connection, UUID(str(first_snapshot["asset_id"]))
+                )
+                if item.id == UUID(str(first_snapshot["location_id"]))
+            )
+            changed_location = next(
+                item
+                for item in registry.list_locations(
+                    connection, UUID(str(changed_snapshot["asset_id"]))
+                )
+                if item.id == UUID(str(changed_snapshot["location_id"]))
+            )
+        assert (root / first_location.relative_path).read_bytes() == content
+        assert (
+            root / changed_location.relative_path
+        ).read_bytes() == b"updated synthetic acquisition\n" * 384
         candidate_response = root / "candidate.response"
         candidate_response.write_bytes(content)
         selected = acquire_selected_candidate(
@@ -535,8 +584,8 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 11
-            assert sum(row["status"] == "succeeded" for row in attempts) == 5
+            assert len(attempts) == 14
+            assert sum(row["status"] == "succeeded" for row in attempts) == 8
             assert sum(row["status"] == "failed" for row in attempts) == 6
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}

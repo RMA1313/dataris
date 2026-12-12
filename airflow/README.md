@@ -2,7 +2,7 @@
 
 This single-host deployment uses Apache Airflow 3.4.0 with LocalExecutor and an isolated PostgreSQL 17 metadata database. Dataris remains a separately installed package inside the Airflow image's private virtual environment; the core package does not depend on Airflow.
 
-Copy `.env.example` to `.env` and provide generated Airflow secrets plus the retained pilot's storage root. The defaults refer to the retained pilot Compose network and certificate volume. Review `config/workflow.json`, `config/bronze.json`, and `config/subject.json` for the intended project and dataset. Do not commit `.env`.
+Copy `.env.example` to `.env` and provide generated Airflow secrets plus the retained pilot directory. Its `storage/` child is mounted at `/var/lib/dataris`, matching registered roots such as `preserved/` and `evidence/`; `packages/` is the package destination. Set `DATARIS_PILOT_CONFIG_ROOT` to the reviewed pilot configuration directory. The defaults refer to the retained pilot Compose network and certificate volume. Review workflow, Bronze, and subject configs before execution. Direct acquisition is capped by `DATARIS_MAX_ACQUISITION_BYTES` (100 MB by default). Do not commit `.env`.
 
 From the repository root, start the deployment with:
 

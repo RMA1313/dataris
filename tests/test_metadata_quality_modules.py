@@ -114,6 +114,28 @@ def test_bronze_complete_and_bounded_processing_evidence(tmp_path):
     assert path.read_bytes() == raw
 
 
+def test_bronze_skips_publisher_preamble_before_header_and_assessment(tmp_path):
+    path = tmp_path / "global-means.csv"
+    path.write_text(
+        "Land-Ocean: Global Means\nYear,Jan,Feb\n1880,-.19,-.25\n1881,-.20,-.15\n",
+        encoding="utf-8",
+    )
+    result = process_bronze(
+        path,
+        [QualityRule("rule://year-present", "required", "Year")],
+        _context(),
+        discovery_options={"header": True, "skip_rows": 1},
+    )
+    table = result["discovery"]["structures"][0]
+    assessment = result["quality_assessments"][0]
+    assert table["skipped_rows"] == 1
+    assert [field["name"] for field in table["fields"]] == ["Year", "Jan", "Feb"]
+    assert table["row_count"] == {"value": 2, "status": "exact"}
+    assert assessment["execution"] == "succeeded"
+    assert assessment["result"] == "pass"
+    assert assessment["scope"]["evaluated_count"] == 2
+
+
 def test_bronze_malformed_and_unsupported_inputs_report_stage_outcomes(tmp_path):
     malformed = tmp_path / "broken.csv"
     malformed.write_text('a,b\n"broken,2\n', encoding="utf-8")

@@ -88,20 +88,17 @@ def process_asset(**context: Any) -> dict[str, Any]:
     )
     payload = result.get("result", {})
     assessments = payload.get("quality_assessments", [])
-    if (
-        result.get("status") != "succeeded"
-        or not assessments
-        or any(
-            item.get("execution") != "succeeded" or item.get("result") != "pass"
-            for item in assessments
-        )
+    if result.get("status") != "succeeded" or any(
+        item.get("execution") != "succeeded" or item.get("result") != "pass" for item in assessments
     ):
         raise AirflowException("Processing succeeded without explicit passing quality evidence")
     evidence = result.get("evidence_artifacts", [])
+    if not evidence:
+        raise AirflowException("Processing succeeded without a registered evidence asset")
     return {
         "execution_id": str(result["execution_id"]),
         "asset_id": asset_id,
-        "evidence_asset_id": str(evidence[0]["asset_id"]) if evidence else None,
+        "evidence_asset_ids": [str(item["asset_id"]) for item in evidence],
     }
 
 
@@ -110,6 +107,10 @@ def build_package(**context: Any) -> dict[str, Any]:
     if _delivery_only(context):
         package = context["ti"].xcom_pull(task_ids="resolve_package")
         return package
+    processed = context["ti"].xcom_pull(task_ids="process")
+    if not processed or not processed.get("asset_id") or not processed.get("evidence_asset_ids"):
+        raise AirflowException("Packaging requires the processed asset and registered evidence IDs")
+    asset_ids = [processed["asset_id"], *processed["evidence_asset_ids"]]
     result = _run_cli(
         "package",
         "--database-config",
@@ -119,10 +120,7 @@ def build_package(**context: Any) -> dict[str, Any]:
         config["project_id"],
         "--subject",
         os.environ["DATARIS_SUBJECT_CONFIG"],
-        "--asset-id",
-        context["ti"].xcom_pull(task_ids="process").get("asset_id", config["asset_id"]),
-        "--asset-id",
-        context["ti"].xcom_pull(task_ids="process").get("evidence_asset_id") or config["asset_id"],
+        *[argument for asset_id in asset_ids for argument in ("--asset-id", asset_id)],
         "--destination-root",
         os.environ["DATARIS_PACKAGE_ROOT"],
     )
@@ -155,11 +153,18 @@ def resolve_asset(**_: Any) -> dict[str, Any]:
         acquisition["distribution_id"],
         "--storage-id",
         acquisition["storage_id"],
+        "--max-bytes",
+        str(acquisition.get("max_bytes", os.environ.get("DATARIS_MAX_ACQUISITION_BYTES", "100000000"))),
     )
+    if not all(result.get(key) for key in ("asset_id", "location_id", "acquisition_id")):
+        raise AirflowException("Acquisition returned incomplete asset identifiers")
+    if str(result.get("dataset_id")) != str(config["dataset_id"]):
+        raise AirflowException("Acquired dataset does not match the configured pilot dataset")
     return {
         "asset_id": str(result["asset_id"]),
         "location_id": str(result["location_id"]),
         "acquisition_id": str(result["acquisition_id"]),
+        "dataset_id": str(result["dataset_id"]),
     }
 
 
@@ -247,5 +252,5 @@ with DAG(
     branch >> [resolve, resolve_asset_task]
     resolve >> package
     resolve_asset_task >> verify >> process >> package
-    package.trigger_rule = TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS
+    package.trigger_rule = TriggerRule.NONE_FAILED
     package >> publication >> retrieve

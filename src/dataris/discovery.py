@@ -98,6 +98,7 @@ def discover(
     delimiter: str | None = None,
     sample_size: int | None = None,
     header: bool | None = None,
+    skip_rows: int = 0,
     limits: dict[str, int] | None = None,
     declared_format: str | None = None,
     max_bytes: int | None = None,
@@ -108,6 +109,8 @@ def discover(
     config = {**DEFAULT_LIMITS, **(limits or {})}
     if any(value < 1 for value in config.values()):
         raise ValueError("inspection limits must be positive")
+    if isinstance(skip_rows, bool) or not isinstance(skip_rows, int) or not 0 <= skip_rows <= 100:
+        raise ValueError("delimited row skip limit must be between 0 and 100")
     if sample_size is not None:
         config["sample_size"] = sample_size
     if max_bytes is not None:
@@ -144,7 +147,7 @@ def discover(
         return result
     try:
         if fmt in {"csv", "tsv"}:
-            table = _delimited(source, fmt, delimiter, header, config)
+            table = _delimited(source, fmt, delimiter, header, skip_rows, config)
             result["structures"].append(table)
             result["outcome"] = "complete" if table["row_count"]["status"] == "exact" else "partial"
         elif fmt in {"json", "jsonl"}:
@@ -237,7 +240,12 @@ def discover(
 
 
 def _delimited(
-    path: Path, fmt: str, delimiter: str | None, header: bool | None, limits: dict[str, int]
+    path: Path,
+    fmt: str,
+    delimiter: str | None,
+    header: bool | None,
+    skip_rows: int,
+    limits: dict[str, int],
 ) -> dict[str, Any]:
     encoding = "utf-8-sig"
     chosen = delimiter or ("\t" if fmt == "tsv" else None)
@@ -250,6 +258,9 @@ def _delimited(
             stream.seek(0)
         csv.field_size_limit(limits["max_record_bytes"])
         reader = csv.reader(stream, delimiter=chosen, strict=True)
+        for _ in range(skip_rows):
+            if next(reader, None) is None:
+                raise ValueError("Skipped rows exceed the delimited file length")
         first = next(reader, [])
         inferred_header = header if header is not None else _looks_like_header(first)
         names = first if inferred_header else [f"column_{i + 1}" for i in range(len(first))]
@@ -278,6 +289,7 @@ def _delimited(
         "delimiter": chosen,
         "encoding": encoding,
         "header": inferred_header,
+        "skipped_rows": skip_rows,
         "row_count": {"value": total_rows, "status": "exact"},
         "fields": fields,
         "profile": {

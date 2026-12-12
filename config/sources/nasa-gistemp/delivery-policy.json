@@ -1,0 +1,24 @@
+{
+  "contract_version": "1.0",
+  "kind": "delivery_policy",
+  "policy_id": "f9f3d4db-f681-4d8f-b17f-78e3534a132e",
+  "project_ref": "3097bb62-6d1b-49a0-890f-4b3e5b99dd15",
+  "destination_ref": "f3ad37ad-44ff-4169-95d5-8ec5fc0ea747",
+  "authorization_ref": "urn:dataris-operator-authorization:local-nasa-gistemp-pilot-2026-12-12",
+  "scope": {
+    "datasets": ["703c1142-6fd2-4032-818e-ec5bf5991bc6"],
+    "resources": [],
+    "layers": ["Bronze"],
+    "versions": ["GISTEMP-v4"]
+  },
+  "acceptance_policy_ref": "dataris:nasa-gistemp-bronze-v1",
+  "redistribution_evidence_ref": "https://science.nasa.gov/researchers/science-information-policy_faq/",
+  "redistribution_decision": "permitted",
+  "refresh": "manual",
+  "integrity": "full_sha256",
+  "retention": {
+    "replacement": "immutable_versions",
+    "policy_ref": "urn:dataris-pilot:immutable-publications"
+  },
+  "conflict_policy": "verify_existing"
+}

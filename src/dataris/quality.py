@@ -491,6 +491,8 @@ def _iter_records(
             stream = path.open(encoding=table.get("encoding", "utf-8-sig"), newline="")
             try:
                 reader = csv.reader(stream, delimiter=table.get("delimiter", ","), strict=True)
+                for _ in range(table.get("skipped_rows", 0)):
+                    next(reader, None)
                 if table.get("header"):
                     next(reader, None)
                 for row in reader:
