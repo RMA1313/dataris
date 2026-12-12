@@ -1,0 +1,74 @@
+contract_version: '1.0'
+kind: registry_configuration
+publishers:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d391
+    kind: publisher
+    name: Office for National Statistics
+datasets:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d392
+    kind: dataset
+    name: Consumer Prices Index including owner occupiers' housing costs time-series dataset
+    description: Version 67, published 18 February 2026; preserved as the publisher's XLSX representation.
+sources:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d393
+    kind: source
+    name: ONS CPIH time-series dataset distribution
+    description: Direct XLSX download from the official ONS dataset version page.
+    publisher:
+      contract_version: '1.0'
+      id: 54ad66b4-f6a7-4f23-b18e-e8254a97d391
+      kind: publisher
+    access_locations:
+      - https://www.ons.gov.uk/datasets/cpih01/editions/time-series/versions/67
+    access_method: direct_http
+    datasets:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d392
+    refresh:
+      policy: manual
+    acquisition_strategy: snapshot
+    request_limits:
+      requests_per_hour: 6
+      burst: 1
+    execution_constraints:
+      timeout_seconds: 180
+      max_retries: 2
+      max_concurrency: 1
+    restrictions:
+      - Attribute the Office for National Statistics and identify any changes; ONS terms note copyright exceptions for some third-party content.
+    enabled: false
+releases:
+  - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d394
+    dataset_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d392
+    version: '67'
+    published_at: '2026-02-18T00:00:00Z'
+    metadata:
+      version_evidence: https://www.ons.gov.uk/datasets/cpih01/editions/time-series/versions
+distributions:
+  - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d395
+    dataset_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d392
+    release_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d394
+    source_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d393
+    access_url: https://download.ons.gov.uk/downloads/datasets/cpih01/editions/time-series/versions/67.xlsx
+    format: XLSX
+    media_type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+    metadata:
+      publisher_version: '67'
+      license: Open Government Licence v3.0
+      license_evidence: https://www.ons.gov.uk/help/terms-conditions
+      dataset_evidence: https://www.ons.gov.uk/datasets/cpih01/editions/time-series/versions/67
+      download_evidence: https://www.ons.gov.uk/datasets/cpih01/editions/time-series/versions
+      description: Consumer Prices Index including owner occupiers' housing costs, Excel representation.
+projects:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d396
+    kind: project
+    name: ONS CPIH spreadsheet preservation pilot
+    processing_target: Bronze
+    enabled: true
+    sources:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d393
+    datasets:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d392

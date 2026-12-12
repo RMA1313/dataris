@@ -213,6 +213,79 @@ def test_builds_stable_datapackage_bagit_and_preserves_source_bytes(package_asse
     assert repeated.fingerprint == result.fingerprint
 
 
+def test_raw_package_preserves_values_that_fail_inferred_resource_schema(package_assets, tmp_path):
+    engine, _, registry, _, _, source_root = package_assets
+    asset_id = uuid4()
+    location_id = uuid4()
+    original = (
+        b"Year,Jan,Dec\r\n"
+        + b"".join(f"{year},1.08,1.20\r\n".encode() for year in range(2000, 2020))
+        + b"2026,1.08,***\r\n"
+    )
+    source_path = source_root / "monthly.csv"
+    source_path.write_bytes(original)
+    digest = hashlib.sha256(original).hexdigest()
+    now = datetime.now(UTC).isoformat()
+    with engine.begin() as connection:
+        registry.register_asset(
+            connection,
+            {
+                "contract_version": "1.0",
+                "asset_id": str(asset_id),
+                "dataset_ref": str(PACKAGE_DATASET_ID),
+                "role": "original",
+                "original_filename": source_path.name,
+                "media_type": "text/csv",
+                "byte_size": len(original),
+                "integrity": {
+                    "status": "verified",
+                    "verification_scope": "full_content",
+                    "observed_sha256": digest,
+                    "observed_byte_size": len(original),
+                    "verified_at": now,
+                    "verification_evidence_ref": f"test://{asset_id}/verification",
+                },
+                "provenance_refs": [f"acquisition://{asset_id}"],
+                "relationships": [],
+                "state": "finalized",
+            },
+        )
+        registry.register_location(
+            connection,
+            {
+                "contract_version": "1.0",
+                "location_id": str(location_id),
+                "asset_ref": str(asset_id),
+                "storage_ref": "01890f3e-7b2c-7abc-8def-012345678901",
+                "relative_path": source_path.name,
+                "availability": "available",
+                "integrity_status": "verified",
+                "verification": {
+                    "verified_at": now,
+                    "evidence_ref": f"test://{location_id}/verification",
+                    "observed_sha256": digest,
+                    "observed_byte_size": len(original),
+                },
+            },
+        )
+
+    result = build_package(
+        registry,
+        engine.connect,
+        asset_ids=[asset_id],
+        destination_root=tmp_path / "raw-packages",
+    )
+
+    descriptor = json.loads((result.path / "datapackage.json").read_text(encoding="utf-8"))
+    payload = result.path / descriptor["resources"][0]["path"]
+    assert payload.read_bytes() == original
+    assert source_path.read_bytes() == original
+    assert validate_package(result.path, expected_fingerprint=result.fingerprint)["valid"] is True
+    from frictionless import Package
+
+    assert Package(str(result.path / "datapackage.json")).validate().valid is False
+
+
 def test_rejects_missing_source_asset(package_assets, tmp_path):
     engine, _, registry, asset_ids, _, source_root = package_assets
     with pytest.raises(PackageError, match="source integrity"):

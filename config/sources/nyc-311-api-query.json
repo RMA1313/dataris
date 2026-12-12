@@ -1,0 +1,16 @@
+{
+  "endpoint": "https://data.cityofnewyork.us/resource/erm2-nwe9.json",
+  "params": {
+    "$select": "unique_key,created_date,complaint_type",
+    "$where": "unique_key in ('47052913','47052991')",
+    "$order": "unique_key ASC"
+  },
+  "pagination": {
+    "type": "offset",
+    "offset_parameter": "$offset",
+    "limit_parameter": "$limit",
+    "page_size": 1,
+    "start_offset": 0
+  },
+  "strategy": "snapshot"
+}

@@ -248,10 +248,10 @@ def validate_package(path: Path, *, expected_fingerprint: str | None = None) -> 
     try:
         from frictionless import Package
 
-        report = Package(str(descriptor_path)).validate()
-        if not report.valid:
-            details = [error.to_descriptor() for task in report.tasks for error in task.errors]
-            raise PackageError(f"Frictionless Data Package validation failed: {details!r}")
+        # Validate the Data Package descriptor independently of resource contents.
+        # Resource schema conformity is a processing/quality outcome; raw packaging
+        # must preserve a valid source file even when its values fail that schema.
+        Package.from_descriptor(descriptor, basepath=str(package)).to_descriptor(validate=True)
     except PackageError:
         raise
     except Exception as error:

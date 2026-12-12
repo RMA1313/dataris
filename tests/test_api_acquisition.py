@@ -133,6 +133,16 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/paged":
+                page_number = int(self.path.split("page=", 1)[1].split("&", 1)[0])
+                rows = [] if page_number > 2 else [{"year": 2019 + page_number}]
+                body = json.dumps(rows).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path in {"/limited", "/cycle"}:
                 body = b'{"rows":[1],"cursor":"limit"}'
                 self.send_response(200)
@@ -243,6 +253,32 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 loc = registry.list_locations(connection, info["asset_id"])[0]
             assert (root / loc.relative_path).read_bytes() == body
 
+        paged = run(
+            {
+                "path": "/paged",
+                "params": {"period": "2020:2021"},
+                "pagination": {
+                    "type": "offset",
+                    "offset_parameter": "page",
+                    "limit_parameter": "per_page",
+                    "page_size": 1,
+                    "start_offset": 1,
+                },
+            }
+        )
+        assert [item["page"] for item in paged["pages"]] == [1, 2, 3]
+        assert counts["/paged"] == 3
+        paged_rows = []
+        for item in paged["pages"]:
+            with engine.connect() as connection:
+                location = registry.list_locations(connection, item["asset_id"])[0]
+            paged_rows.append(json.loads((root / location.relative_path).read_bytes()))
+        assert paged_rows == [
+            [{"year": 2020}],
+            [{"year": 2021}],
+            [],
+        ]
+
         with pytest.raises(ValueError, match="cycle"):
             run({"path": "/cycle", "pagination": {"type": "next_link"}})
         query = {
@@ -304,7 +340,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 .mappings()
                 .all()
             )
-            assert sum(row["status"] == "succeeded" for row in records) == 3
+            assert sum(row["status"] == "succeeded" for row in records) == 4
             assert any(row["status"] == "failed" for row in records)
             assert all(row["requested_url"].startswith(base_url) for row in records)
         # A snapshot request remains independent of the incremental checkpoint.

@@ -74,6 +74,13 @@ def acquire_api(
     page_size = pagination.get("page_size", 100)
     if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 10000:
         raise ValueError("Page size must be between 1 and 10000")
+    start_offset = pagination.get("start_offset", 0)
+    if (
+        isinstance(start_offset, bool)
+        or not isinstance(start_offset, int)
+        or not 0 <= start_offset <= 1_000_000_000
+    ):
+        raise ValueError("Pagination start offset must be a bounded nonnegative integer")
     cursor_rule = query.get("cursor")
     strategy = query.get("strategy", "snapshot")
     if strategy not in {"snapshot", "incremental"} or (
@@ -136,7 +143,7 @@ def acquire_api(
         )
     pages: list[dict[str, Any]] = []
     next_cursor = checkpoint
-    page_offset = 0
+    page_offset = start_offset
     current_url: str | httpx.URL = endpoint
     current_params = dict(params)
     has_next_link = False

@@ -1,0 +1,79 @@
+contract_version: '1.0'
+kind: registry_configuration
+publishers:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d420
+    kind: publisher
+    name: New York City Office of Technology and Innovation
+datasets:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d421
+    kind: dataset
+    name: NYC 311 filtered two-record API sample, August 2020
+    description: Two service requests selected by unique key with unique key, created date, and complaint type fields.
+sources:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d422
+    kind: source
+    name: NYC Open Data 311 Service Requests API
+    description: Socrata API for the official 311 Service Requests from 2020 to Present dataset.
+    publisher:
+      contract_version: '1.0'
+      id: 54ad66b4-f6a7-4f23-b18e-e8254a97d420
+      kind: publisher
+    access_locations:
+      - https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9
+      - https://dev.socrata.com/foundry/data.cityofnewyork.us/fhrw-4uyv
+      - https://cityofnewyork.github.io/opendatatsm/publicpolicies.html
+    access_method: api
+    datasets:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d421
+    refresh:
+      policy: manual
+    acquisition_strategy: snapshot
+    request_limits:
+      requests_per_hour: 60
+      burst: 1
+    execution_constraints:
+      timeout_seconds: 180
+      max_retries: 2
+      max_concurrency: 1
+    restrictions:
+      - The source dataset contains public request records; this pilot selects only unique_key, created_date, and complaint_type and does not publish them.
+      - NYC Open Data terms state public datasets are available without license or usage restrictions; no operational delivery authorization was configured.
+    enabled: false
+releases:
+  - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d423
+    dataset_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d421
+    version: null
+    published_at: null
+    metadata:
+      limitation: Dataset updates daily; no immutable publisher release identifier applies to this API slice.
+      dataset_id: erm2-nwe9
+      subset: unique keys 47052913 and 47052991, ordered by unique_key
+      evidence: https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9
+distributions:
+  - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d424
+    dataset_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d421
+    release_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d423
+    source_id: 54ad66b4-f6a7-4f23-b18e-e8254a97d422
+    access_url: https://data.cityofnewyork.us/resource/erm2-nwe9.json
+    format: JSON
+    media_type: application/json
+    metadata:
+      license: No usage restrictions stated for NYC Open Data public datasets
+      license_evidence: https://cityofnewyork.github.io/opendatatsm/publicpolicies.html
+      dataset_evidence: https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9
+      API_evidence: https://dev.socrata.com/foundry/data.cityofnewyork.us/fhrw-4uyv
+      description: API response pages for the explicitly selected fields and date range.
+projects:
+  - contract_version: '1.0'
+    id: 54ad66b4-f6a7-4f23-b18e-e8254a97d425
+    kind: project
+    name: NYC 311 bounded pagination pilot
+    processing_target: Bronze
+    enabled: true
+    sources:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d422
+    datasets:
+      - id: 54ad66b4-f6a7-4f23-b18e-e8254a97d421
