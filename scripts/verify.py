@@ -166,9 +166,22 @@ def pytest_run(
     selected = (env or os.environ).copy()
     if coverage:
         selected["COVERAGE_FILE"] = coverage
-        command = [sys.executable, "-m", "coverage", "run", "-m", "pytest", "-q", "-m", marker]
+        command = [
+            "uv",
+            "run",
+            "--locked",
+            "--group",
+            "test",
+            "coverage",
+            "run",
+            "-m",
+            "pytest",
+            "-q",
+            "-m",
+            marker,
+        ]
     else:
-        command = [sys.executable, "-m", "pytest", "-q", "-m", marker]
+        command = ["uv", "run", "--locked", "--group", "test", "pytest", "-q", "-m", marker]
     command.extend(pytest_args or [])
     output: list[str] = []
     try:
@@ -219,7 +232,17 @@ def pytest_run(
                 return 1
     if coverage and return_code == 0:
         report = run(
-            [sys.executable, "-m", "coverage", "report", "--data-file", selected["COVERAGE_FILE"]],
+            [
+                "uv",
+                "run",
+                "--locked",
+                "--group",
+                "test",
+                "coverage",
+                "report",
+                "--data-file",
+                selected["COVERAGE_FILE"],
+            ],
             env=selected,
         )
         if report:
@@ -316,8 +339,11 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
         combined_coverage = data_directory / ".coverage"
         if run(
             [
-                sys.executable,
-                "-m",
+                "uv",
+                "run",
+                "--locked",
+                "--group",
+                "test",
                 "coverage",
                 "combine",
                 "--data-file",
@@ -328,8 +354,11 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
             return 1
         if run(
             [
-                sys.executable,
-                "-m",
+                "uv",
+                "run",
+                "--locked",
+                "--group",
+                "test",
                 "coverage",
                 "report",
                 "--data-file",
@@ -340,8 +369,11 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
         coverage_json = data_directory / "coverage.json"
         if run(
             [
-                sys.executable,
-                "-m",
+                "uv",
+                "run",
+                "--locked",
+                "--group",
+                "test",
                 "coverage",
                 "json",
                 "--data-file",

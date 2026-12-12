@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from airflow.exceptions import AirflowException
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.sdk import DAG
 from airflow.task.trigger_rule import TriggerRule
@@ -35,18 +36,29 @@ def _run_cli(*arguments: str) -> dict[str, Any]:
     return result
 
 
+def _workflow_configuration(context: dict[str, Any]) -> dict[str, Any]:
+    return context.get("workflow_settings", settings)
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def _delivery_only(context: dict[str, Any]) -> bool:
     run_configuration = context.get("dag_run").conf or {}
-    return bool(
-        run_configuration.get("delivery_only", _configuration().get("delivery_only", False))
-    )
+    workflow = _workflow_configuration(context)
+    return bool(run_configuration.get("delivery_only", workflow.get("delivery_only", False)))
 
 
-def choose_path(**context: Any) -> str:
-    return "resolve_package" if _delivery_only(context) else "resolve_asset"
+def choose_path(workflow_settings: dict[str, Any], **context: Any) -> str:
+    context["workflow_settings"] = workflow_settings
+    if _delivery_only(context):
+        return "resolve_package"
+    return "resolve_asset"
 
 
-def verify_asset(**context: Any) -> dict[str, Any]:
+def verify_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
     resolved = context["ti"].xcom_pull(task_ids="resolve_asset")
     asset_id = resolved["asset_id"]
     location_id = resolved["location_id"]
@@ -69,8 +81,9 @@ def verify_asset(**context: Any) -> dict[str, Any]:
     return {"location_id": location_id, "status": result["integrity_status"]}
 
 
-def process_asset(**context: Any) -> dict[str, Any]:
-    config = _configuration()
+def process_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
     if _delivery_only(context):
         package_id = context["ti"].xcom_pull(task_ids="resolve_package")["package_id"]
         return {"package_id": package_id, "delivery_only": True}
@@ -82,14 +95,23 @@ def process_asset(**context: Any) -> dict[str, Any]:
         "run",
         asset_id,
         "--configuration",
-        os.environ["DATARIS_BRONZE_CONFIG"],
+        config.get("bronze_config", os.environ["DATARIS_BRONZE_CONFIG"]),
         "--evidence-storage-id",
         config["evidence_storage_id"],
     )
     payload = result.get("result", {})
+    bronze_configuration = _read_json(
+        config.get("bronze_config", os.environ["DATARIS_BRONZE_CONFIG"])
+    )
+    expected_rules = {rule["rule_ref"] for rule in bronze_configuration.get("rules", [])}
     assessments = payload.get("quality_assessments", [])
-    if result.get("status") != "succeeded" or any(
-        item.get("execution") != "succeeded" or item.get("result") != "pass" for item in assessments
+    if (
+        result.get("status") != "succeeded"
+        or any(
+            item.get("execution") != "succeeded" or item.get("result") != "pass"
+            for item in assessments
+        )
+        or {item.get("rule_ref") for item in assessments} != expected_rules
     ):
         raise AirflowException("Processing succeeded without explicit passing quality evidence")
     evidence = result.get("evidence_artifacts", [])
@@ -102,8 +124,11 @@ def process_asset(**context: Any) -> dict[str, Any]:
     }
 
 
-def build_package(**context: Any) -> dict[str, Any]:
-    config = _configuration()
+def build_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
+    if not config.get("destination_id"):
+        return {"package_id": None, "publication": "not_configured"}
     if _delivery_only(context):
         package = context["ti"].xcom_pull(task_ids="resolve_package")
         return package
@@ -119,7 +144,7 @@ def build_package(**context: Any) -> dict[str, Any]:
         "--project-id",
         config["project_id"],
         "--subject",
-        os.environ["DATARIS_SUBJECT_CONFIG"],
+        config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"]),
         *[argument for asset_id in asset_ids for argument in ("--asset-id", asset_id)],
         "--destination-root",
         os.environ["DATARIS_PACKAGE_ROOT"],
@@ -127,9 +152,15 @@ def build_package(**context: Any) -> dict[str, Any]:
     return {"package_id": str(result["package_id"]), "fingerprint": result["fingerprint"]}
 
 
-def resolve_package(**context: Any) -> dict[str, Any]:
+def resolve_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
     run_configuration = context.get("dag_run").conf or {}
-    package_id = run_configuration.get("package_id") or os.environ.get("DATARIS_PACKAGE_ID")
+    config = _workflow_configuration(context)
+    package_id = (
+        run_configuration.get("package_id")
+        or config.get("package_id")
+        or os.environ.get("DATARIS_PACKAGE_ID")
+    )
     if not package_id:
         raise AirflowException("Delivery-only runs require DATARIS_PACKAGE_ID")
     result = _run_cli(
@@ -140,8 +171,9 @@ def resolve_package(**context: Any) -> dict[str, Any]:
     return {"package_id": package_id}
 
 
-def resolve_asset(**_: Any) -> dict[str, Any]:
-    config = _configuration()
+def resolve_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
     acquisition = config.get("acquisition")
     if not acquisition:
         return {"asset_id": config["asset_id"], "location_id": config["location_id"]}
@@ -154,7 +186,11 @@ def resolve_asset(**_: Any) -> dict[str, Any]:
         "--storage-id",
         acquisition["storage_id"],
         "--max-bytes",
-        str(acquisition.get("max_bytes", os.environ.get("DATARIS_MAX_ACQUISITION_BYTES", "100000000"))),
+        str(
+            acquisition.get(
+                "max_bytes", os.environ.get("DATARIS_MAX_ACQUISITION_BYTES", "100000000")
+            )
+        ),
     )
     if not all(result.get(key) for key in ("asset_id", "location_id", "acquisition_id")):
         raise AirflowException("Acquisition returned incomplete asset identifiers")
@@ -168,8 +204,9 @@ def resolve_asset(**_: Any) -> dict[str, Any]:
     }
 
 
-def publish(**context: Any) -> dict[str, Any]:
-    config = _configuration()
+def publish(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
     package_id = context["ti"].xcom_pull(task_ids="package")["package_id"]
     result = _run_cli(
         "delivery",
@@ -179,15 +216,17 @@ def publish(**context: Any) -> dict[str, Any]:
         package_id,
         config["destination_id"],
         "--subject",
-        os.environ["DATARIS_SUBJECT_CONFIG"],
+        config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"]),
     )
     if result.get("outcome") not in {"succeeded", "no_change"}:
         raise AirflowException("Dataris did not confirm publication")
     return {"publication_id": str(result["publication_id"]), "outcome": result["outcome"]}
 
 
-def retrieve_publication(**context: Any) -> dict[str, Any]:
-    publication_id = context["ti"].xcom_pull(task_ids="publish")["publication_id"]
+def retrieve_publication(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    published = context["ti"].xcom_pull(task_ids="publish")
+    publication_id = published["publication_id"]
     result = _run_cli(
         "delivery",
         "--database-config",
@@ -202,55 +241,99 @@ def retrieve_publication(**context: Any) -> dict[str, Any]:
 
 
 settings = _configuration()
-with DAG(
-    dag_id=settings["dag_id"],
-    description="Acquire or resolve, verify, process, package and authorize Dataris assets",
-    schedule=settings.get("schedule"),
-    start_date=__import__("datetime").datetime(2026, 1, 1),
-    catchup=False,
-    max_active_runs=1,
-    default_args={
-        "retries": settings.get("retry_limit", 2),
-        "retry_delay": timedelta(seconds=settings.get("retry_delay_seconds", 60)),
-        "execution_timeout": timedelta(seconds=settings.get("task_timeout_seconds", 1800)),
-    },
-    tags=["dataris"],
-) as dag:
-    verify = PythonOperator(
-        task_id="verify_asset",
-        python_callable=verify_asset,
-        pool=settings.get("pool", "default_pool"),
-        pool_slots=settings.get("pool_slots", 1),
-    )
-    resolve_asset_task = PythonOperator(
-        task_id="resolve_asset",
-        python_callable=resolve_asset,
-        pool=settings.get("pool", "default_pool"),
-        pool_slots=settings.get("pool_slots", 1),
-    )
-    process = PythonOperator(
-        task_id="process",
-        python_callable=process_asset,
-        pool=settings.get("pool", "default_pool"),
-        pool_slots=settings.get("pool_slots", 1),
-    )
-    resolve = PythonOperator(task_id="resolve_package", python_callable=resolve_package)
-    package = PythonOperator(
-        task_id="package",
-        python_callable=build_package,
-        pool=settings.get("pool", "default_pool"),
-        pool_slots=settings.get("pool_slots", 1),
-    )
-    publication = PythonOperator(
-        task_id="publish",
-        python_callable=publish,
-        pool=settings.get("pool", "default_pool"),
-        pool_slots=settings.get("pool_slots", 1),
-    )
-    retrieve = PythonOperator(task_id="retrieve_publication", python_callable=retrieve_publication)
-    branch = BranchPythonOperator(task_id="select_workflow", python_callable=choose_path)
-    branch >> [resolve, resolve_asset_task]
-    resolve >> package
-    resolve_asset_task >> verify >> process >> package
-    package.trigger_rule = TriggerRule.NONE_FAILED
-    package >> publication >> retrieve
+
+
+def _build_dag(settings: dict[str, Any]) -> DAG:
+    with DAG(
+        dag_id=settings["dag_id"],
+        description="Acquire or resolve, verify, process, package and authorize Dataris assets",
+        schedule=settings.get("schedule"),
+        start_date=__import__("datetime").datetime(2026, 1, 1),
+        catchup=False,
+        max_active_runs=settings.get("max_active_runs", 1),
+        default_args={
+            "retries": settings.get("retry_limit", 2),
+            "retry_delay": timedelta(seconds=settings.get("retry_delay_seconds", 60)),
+            "execution_timeout": timedelta(seconds=settings.get("task_timeout_seconds", 1800)),
+        },
+        tags=["dataris"],
+    ) as workflow:
+        verify = PythonOperator(
+            task_id="verify_asset",
+            python_callable=verify_asset,
+            op_kwargs={"workflow_settings": settings},
+            pool=settings.get("pool", "default_pool"),
+            pool_slots=settings.get("pool_slots", 1),
+        )
+        resolve_asset_task = PythonOperator(
+            task_id="resolve_asset",
+            python_callable=resolve_asset,
+            op_kwargs={"workflow_settings": settings},
+            pool=settings.get("pool", "default_pool"),
+            pool_slots=settings.get("pool_slots", 1),
+        )
+        process = PythonOperator(
+            task_id="process",
+            python_callable=process_asset,
+            op_kwargs={"workflow_settings": settings},
+            pool=settings.get("pool", "default_pool"),
+            pool_slots=settings.get("pool_slots", 1),
+        )
+        resolve = PythonOperator(
+            task_id="resolve_package",
+            python_callable=resolve_package,
+            op_kwargs={"workflow_settings": settings},
+        )
+        process_terminal: PythonOperator | EmptyOperator
+        if settings.get("destination_id"):
+            process_terminal = PythonOperator(
+                task_id="package",
+                python_callable=build_package,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+        else:
+            process_terminal = EmptyOperator(task_id="processing_complete")
+        package: PythonOperator | EmptyOperator
+        if settings.get("destination_id"):
+            package = process_terminal
+        else:
+            package = EmptyOperator(task_id="package_skipped")
+        branch = BranchPythonOperator(
+            task_id="select_workflow",
+            python_callable=choose_path,
+            op_kwargs={"workflow_settings": settings},
+        )
+        if settings.get("destination_id"):
+            publication = PythonOperator(
+                task_id="publish",
+                python_callable=publish,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            retrieve = PythonOperator(
+                task_id="retrieve_publication",
+                python_callable=retrieve_publication,
+                op_kwargs={"workflow_settings": settings},
+            )
+        else:
+            publication = EmptyOperator(task_id="publish_skipped")
+            retrieve = EmptyOperator(task_id="retrieve_skipped")
+        branch >> [resolve, resolve_asset_task]
+        resolve >> package
+        resolve_asset_task >> verify >> process >> process_terminal
+        if settings.get("destination_id"):
+            package.trigger_rule = TriggerRule.NONE_FAILED
+        if settings.get("destination_id"):
+            package >> publication >> retrieve
+        else:
+            process_terminal >> publication >> retrieve
+    return workflow
+
+
+dag = _build_dag(settings)
+for workflow_settings in settings.get("workflows", []):
+    workflow_dag = _build_dag(workflow_settings)
+    globals()[workflow_settings["dag_id"]] = workflow_dag

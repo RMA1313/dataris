@@ -7,7 +7,7 @@ COPY --chown=airflow:root src /home/airflow/dataris-src/src
 RUN cd /home/airflow/dataris-src \
     && uv build --wheel --no-sources \
     && uv venv /home/airflow/.venvs/dataris \
-    && uv pip install --python /home/airflow/.venvs/dataris/bin/python dist/*.whl \
+    && uv pip install --python /home/airflow/.venvs/dataris/bin/python 'dataris[excel,columnar] @ file:///home/airflow/dataris-src/dist/dataris-0.1.0-py3-none-any.whl' \
     && rm -rf /home/airflow/dataris-src /home/airflow/.cache/uv
 USER root
 RUN useradd --uid 999 --gid 0 --home-dir /home/dataris --create-home --shell /bin/bash dataris \
