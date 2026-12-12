@@ -1,23 +1,32 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
-from uuid import uuid4
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import pyarrow.parquet as pq
 import pytest
 from sqlalchemy import create_engine, select, text, update
 
+from dataris.acceptance import evaluate_silver_acceptance, get_acceptance_decision
 from dataris.asset_registry import AssetRegistry
 from dataris.local_storage import register_existing_file
-from dataris.registry import Registry, RegistryError, processing_executions
-from dataris.registry import assets as registry_assets
+from dataris.registry import (
+    Registry,
+    RegistryError,
+    asset_locations,
+    layer_acceptance_decisions,
+    processing_executions,
+)
+from dataris.registry import (
+    assets as registry_assets,
+)
 from dataris.silver import align_reference, execute_silver, transform_csv
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from dataris.silver_quality import assess_registered_silver
 
 
 def _postgres_engine(tmp_path: Path):
@@ -110,7 +119,7 @@ def _registered_input(tmp_path: Path, engine):
         "kind": "silver_transformation",
         "columns": [{"source": "code", "name": "code", "type": "string"}],
     }
-    return assets, asset.id, output_storage_id, source, original, configuration
+    return assets, asset.id, source_storage_id, output_storage_id, source, original, configuration
 
 
 def config(**updates):
@@ -365,7 +374,7 @@ def test_boolean_mapping_and_configured_unicode_normalization(tmp_path: Path):
 def test_registered_silver_execution_reuses_output_and_retrieves_lineage(tmp_path: Path):
     engine, base_engine, schema = _postgres_engine(tmp_path)
     try:
-        assets, input_id, output_storage_id, source, original, configuration = _registered_input(
+        assets, input_id, _, output_storage_id, source, original, configuration = _registered_input(
             tmp_path, engine
         )
         first = execute_silver(
@@ -402,12 +411,79 @@ def test_registered_silver_execution_reuses_output_and_retrieves_lineage(tmp_pat
 
 
 @pytest.mark.postgres
+def test_registered_silver_quality_persists_assessment_evidence(tmp_path: Path):
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    try:
+        (
+            assets,
+            input_id,
+            source_storage_id,
+            output_storage_id,
+            source,
+            original,
+            transformation,
+        ) = _registered_input(tmp_path, engine)
+        duplicate_source = source.with_name("duplicate-input.csv")
+        duplicate_source.write_bytes(b"code\n00123\n00123\n")
+        with engine.connect() as connection:
+            original_asset = assets.get_asset(connection, input_id)
+        assert original_asset is not None and original_asset.dataset_id is not None
+        duplicate_asset, _, _, _ = register_existing_file(
+            assets,
+            engine.connect,
+            asset_id=uuid4(),
+            dataset_id=original_asset.dataset_id,
+            storage_id=source_storage_id,
+            source_path=duplicate_source,
+            relative_path="duplicate-input.csv",
+            provenance_ref="source-record://synthetic-silver-duplicate",
+        )
+        input_id = duplicate_asset.id
+        transformed = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=input_id,
+            output_storage_id=output_storage_id,
+            configuration=transformation,
+        )
+        quality = assess_registered_silver(
+            assets,
+            engine.connect,
+            asset_id=transformed["output_asset_id"],
+            evidence_storage_id=output_storage_id,
+            configuration={
+                "contract_version": "1.0",
+                "kind": "silver_quality",
+                "policy_ref": "synthetic-quality-policy",
+                "policy_version": "1",
+                "input_asset_id": str(input_id),
+                "input_record_count": 2,
+                "rules": [{"rule_ref": "unique-code", "kind": "unique", "target": "code"}],
+            },
+        )
+        assert quality["result"] == "fail"
+        assert quality["assessments"][0]["scope"]["evaluated_count"] == 2
+        assert quality["assessments"][0]["scope"]["violation_count"] == 1
+        with engine.connect() as connection:
+            evidence = assets.get_asset(connection, quality["assessment_asset_id"])
+            derived = assets.get_asset(connection, transformed["output_asset_id"])
+        assert evidence is not None and evidence.state == "finalized"
+        assert derived is not None
+        assert duplicate_source.read_bytes() == b"code\n00123\n00123\n"
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+@pytest.mark.postgres
 def test_registered_alignment_tracks_reference_lineage_and_invalidates_reuse(tmp_path: Path):
     import pyarrow as pa
 
     engine, base_engine, schema = _postgres_engine(tmp_path)
     try:
-        assets, input_id, output_storage_id, source, original, structural_configuration = (
+        assets, input_id, _, output_storage_id, source, original, structural_configuration = (
             _registered_input(tmp_path, engine)
         )
         with engine.begin() as connection:
@@ -673,7 +749,7 @@ def test_registered_two_stage_alignment_validates_intermediate_and_reuses_it(tmp
 
     engine, base_engine, schema = _postgres_engine(tmp_path)
     try:
-        assets, source_id, output_storage_id, source, original, structural_config = (
+        assets, source_id, _, output_storage_id, source, original, structural_config = (
             _registered_input(tmp_path, engine)
         )
         with engine.begin() as connection:
@@ -918,7 +994,7 @@ def test_registered_silver_failure_leaves_no_derived_asset_or_file(
 ):
     engine, base_engine, schema = _postgres_engine(tmp_path)
     try:
-        assets, input_id, output_storage_id, source, original, configuration = _registered_input(
+        assets, input_id, _, output_storage_id, source, original, configuration = _registered_input(
             tmp_path, engine
         )
         if failure == "database":
@@ -991,6 +1067,42 @@ def test_silver_cli_is_exposed():
         ]
     )
     assert parsed.silver_command == "run"
+
+
+def test_silver_quality_checks_arrow_schema_nulls_uniqueness_and_ranges(tmp_path: Path):
+    from dataris.quality import AssessmentContext, QualityRule
+    from dataris.silver_quality import _assess_table, _parquet_rule
+
+    table = __import__("pyarrow").table({"code": ["001", "001", None], "value": [1, 4, 12]})
+    context = AssessmentContext("asset", "00000000-0000-4000-8000-000000000001", "1", "test", "1")
+    unique = _assess_table(table, [QualityRule("unique-code", "unique", "code")], context, {})[0]
+    required = _assess_table(
+        table, [QualityRule("required-code", "required", "code")], context, {}
+    )[0]
+    bounded = _assess_table(
+        table,
+        [QualityRule("value-range", "numeric_range", "value", {"minimum": 0, "maximum": 10})],
+        context,
+        {},
+    )[0]
+    assert (unique["result"], unique["scope"]["violation_count"]) == ("fail", 1)
+    assert (required["result"], required["scope"]["violation_count"]) == ("fail", 1)
+    assert (bounded["result"], bounded["scope"]["violation_count"]) == ("fail", 1)
+
+    parquet = tmp_path / "schema.parquet"
+    pq.write_table(table, parquet)
+    with pq.ParquetFile(parquet) as source:
+        schema_rule = QualityRule("schema", "schema_conformity")
+        result, examples = _parquet_rule(
+            source,
+            source.schema_arrow,
+            schema_rule,
+            context,
+            3,
+            {"output_schema": {"fields": [{"name": "code", "type": "string", "nullable": False}]}},
+        )
+    assert result["result"] == "fail"
+    assert examples == [{"field": "code", "issue": "nullable_schema"}]
 
 
 def test_reference_alignment_preserves_identifiers_and_reports_duplicate_keys(tmp_path: Path):
@@ -1762,3 +1874,240 @@ def test_approximate_crosswalk_is_not_confirmed_identity(tmp_path: Path):
     table = pq.read_table(output)
     assert table.column("canonical").to_pylist() == [None]
     assert table.column("canonical_outcome").to_pylist() == ["unmatched"]
+
+
+@pytest.mark.postgres
+def test_silver_acceptance_persists_only_complete_matching_evidence(tmp_path: Path):
+    engine, raw_engine, schema = _postgres_engine(tmp_path)
+    try:
+        registry, asset_id, _, output_storage, _, _, configuration = _registered_input(
+            tmp_path, engine
+        )
+        source_id = asset_id
+        result = execute_silver(
+            registry,
+            engine.connect,
+            asset_id=source_id,
+            output_storage_id=output_storage,
+            configuration=configuration,
+        )
+        accepted_id = result["output_asset_id"]
+        quality = assess_registered_silver(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            evidence_storage_id=output_storage,
+            configuration={
+                "contract_version": "1.0",
+                "kind": "silver_quality",
+                "policy_ref": "urn:test:quality",
+                "policy_version": "1",
+                "input_asset_id": str(source_id),
+                "rules": [
+                    {
+                        "rule_ref": "code-is-string",
+                        "kind": "type",
+                        "target": "code",
+                        "parameters": {"type": "string"},
+                    }
+                ],
+            },
+        )
+        evidence_id = UUID(quality["assessment_asset_id"])
+        policy = {
+            "layer": "Silver",
+            "policy_ref": "urn:test:acceptance",
+            "policy_version": "1",
+            "scope": "project_fitness",
+            "project_ref": "30000000-0000-4000-8000-000000000001",
+            "required_quality_rules": ["code-is-string"],
+        }
+        decision = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy=policy,
+        )
+        assert decision["decision"] == "accepted", (
+            decision["reason"],
+            decision["evidence"]["quality_assessments"],
+        )
+        with engine.connect() as connection:
+            retrieved = get_acceptance_decision(connection, UUID(decision["acceptance_id"]))
+        assert retrieved == decision
+        assert (
+            evaluate_silver_acceptance(
+                registry,
+                engine.connect,
+                asset_id=accepted_id,
+                execution_id=result["execution_id"],
+                quality_evidence_id=evidence_id,
+                policy=policy,
+            )
+            == decision
+        )
+        blocked = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy={**policy, "policy_version": "2"},
+        )
+        assert blocked["decision"] == "accepted"
+        assert blocked["acceptance_id"] != decision["acceptance_id"]
+        moved = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy={**policy, "project_ref": "30000000-0000-4000-8000-000000000002"},
+        )
+        assert moved["decision"] == "accepted"
+        assert moved["acceptance_id"] not in {decision["acceptance_id"], blocked["acceptance_id"]}
+        assert moved["project_ref"] == "30000000-0000-4000-8000-000000000002"
+        changed_reference = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy={
+                **policy,
+                "reference_dependencies": ["asset:30000000-0000-4000-8000-000000000004"],
+            },
+        )
+        assert changed_reference["decision"] == "accepted"
+        assert changed_reference["fingerprint"] != decision["fingerprint"]
+        missing = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=None,
+            policy=policy,
+        )
+        assert missing["decision"] == "not_assessed"
+        mismatched_execution = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=UUID("30000000-0000-4000-8000-000000000003"),
+            quality_evidence_id=evidence_id,
+            policy=policy,
+        )
+        assert mismatched_execution["decision"] == "not_assessed"
+        with pytest.raises(ValueError, match="distinct"):
+            evaluate_silver_acceptance(
+                registry,
+                engine.connect,
+                asset_id=accepted_id,
+                execution_id=result["execution_id"],
+                quality_evidence_id=evidence_id,
+                policy={**policy, "required_quality_rules": ["code-is-string"] * 2},
+            )
+        with engine.connect() as connection:
+            rows = (
+                connection.execute(
+                    select(layer_acceptance_decisions.c.decision).where(
+                        layer_acceptance_decisions.c.asset_id == accepted_id
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert len(rows) == 6
+        path = tmp_path / "derived" / "silver-quality" / Path(quality["relative_path"]).name
+        path.write_bytes(path.read_bytes() + b" ")
+        failed = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy=policy,
+        )
+        assert failed["decision"] == "not_assessed"
+        assert "quality_evidence_missing" in failed["reason"]
+
+        quality_path = tmp_path / "derived" / "silver-quality" / Path(quality["relative_path"]).name
+        evidence_document = json.loads(quality_path.read_text(encoding="utf-8"))
+        evidence_document["assessments"][0]["result"] = "fail"
+        quality_path.write_text(json.dumps(evidence_document), encoding="utf-8")
+        fail_integrity = hashlib.sha256(quality_path.read_bytes()).hexdigest()
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == evidence_id)
+                .values(
+                    integrity={
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": fail_integrity,
+                        "observed_byte_size": quality_path.stat().st_size,
+                    }
+                )
+            )
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.asset_id == evidence_id)
+                .values(
+                    verification={"observed_sha256": fail_integrity},
+                    integrity_status="verified",
+                )
+            )
+        rejected = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy=policy,
+        )
+        assert rejected["decision"] == "rejected"
+        assert "quality_requirement_not_passing:code-is-string" in rejected["reason"]
+
+        evidence_document["assessments"][0]["result"] = "unknown"
+        evidence_document["assessments"][0]["execution"] = "skipped"
+        evidence_document["assessments"][0]["applicability"] = "not_applicable"
+        quality_path.write_text(json.dumps(evidence_document), encoding="utf-8")
+        unknown_integrity = hashlib.sha256(quality_path.read_bytes()).hexdigest()
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == evidence_id)
+                .values(
+                    integrity={
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": unknown_integrity,
+                        "observed_byte_size": quality_path.stat().st_size,
+                    }
+                )
+            )
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.asset_id == evidence_id)
+                .values(
+                    verification={"observed_sha256": unknown_integrity},
+                    integrity_status="verified",
+                )
+            )
+        undecided = evaluate_silver_acceptance(
+            registry,
+            engine.connect,
+            asset_id=accepted_id,
+            execution_id=result["execution_id"],
+            quality_evidence_id=evidence_id,
+            policy={**policy, "policy_version": "3"},
+        )
+        assert undecided["decision"] == "not_assessed"
+        assert "quality_requirement_insufficient:code-is-string" in undecided["reason"]
+    finally:
+        engine.dispose()
+        with raw_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        raw_engine.dispose()

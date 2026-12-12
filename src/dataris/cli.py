@@ -5,11 +5,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from dataris.acceptance import evaluate_silver_acceptance, get_acceptance_decision
 from dataris.acquisition import acquire_distribution
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
@@ -44,6 +46,7 @@ from dataris.reconciliation import (
 )
 from dataris.registry import EntityKind, Registry, RegistryError
 from dataris.silver import execute_silver
+from dataris.silver_quality import assess_registered_silver
 from dataris.transfer import RcloneTransfer, TransferError
 from dataris.validation import ContractError, SchemaRegistry
 from dataris.web_acquisition import (
@@ -188,6 +191,25 @@ def create_parser() -> argparse.ArgumentParser:
     silver_run.add_argument("--configuration", required=True, type=Path)
     silver_run.add_argument("--output-storage-id", required=True, type=UUID)
     add_json_option(silver_run)
+    silver_quality = silver_commands.add_parser("quality", help="assess registered Silver Parquet")
+    silver_quality.add_argument("asset_id", type=UUID)
+    silver_quality.add_argument("--configuration", required=True, type=Path)
+    silver_quality.add_argument("--evidence-storage-id", required=True, type=UUID)
+    add_json_option(silver_quality)
+    acceptance = commands.add_parser("acceptance", help="evaluate and retrieve layer acceptance")
+    acceptance.add_argument("--database-config", required=True, type=Path)
+    acceptance_commands = acceptance.add_subparsers(dest="acceptance_command", required=True)
+    evaluate = acceptance_commands.add_parser(
+        "evaluate", help="persist a Silver acceptance decision"
+    )
+    evaluate.add_argument("asset_id", type=UUID)
+    evaluate.add_argument("execution_id", type=UUID)
+    evaluate.add_argument("--quality-evidence-id", required=True, type=UUID)
+    evaluate.add_argument("--policy", required=True, type=Path)
+    add_json_option(evaluate)
+    acceptance_show = acceptance_commands.add_parser("show", help="retrieve persisted acceptance")
+    acceptance_show.add_argument("acceptance_id", type=UUID)
+    add_json_option(acceptance_show)
     package = commands.add_parser("package", help="construct and inspect immutable packages")
     package.add_argument("--database-config", required=True, type=Path)
     package_commands = package.add_subparsers(dest="package_command", required=True)
@@ -317,6 +339,8 @@ def main() -> int:
         return _bronze_command(arguments)
     if arguments.command == "silver":
         return _silver_command(arguments)
+    if arguments.command == "acceptance":
+        return _acceptance_command(arguments)
     if arguments.command == "package":
         return _package_command(arguments)
     if arguments.command == "delivery":
@@ -557,23 +581,74 @@ def _silver_command(arguments) -> int:
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
-        configuration = load_validated_yaml(
-            arguments.configuration,
-            "https://dataris.invalid/schemas/silver-transformation.schema.json",
-        )
-        payload = execute_silver(
-            AssetRegistry(),
-            engine.connect,
-            asset_id=arguments.asset_id,
-            output_storage_id=arguments.output_storage_id,
-            configuration=configuration,
-        )
+        registry = AssetRegistry()
+        if arguments.silver_command == "quality":
+            configuration = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/silver-quality.schema.json",
+            )
+            payload = assess_registered_silver(
+                registry,
+                engine.connect,
+                asset_id=arguments.asset_id,
+                evidence_storage_id=arguments.evidence_storage_id,
+                configuration=configuration,
+            )
+        else:
+            configuration = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/silver-transformation.schema.json",
+            )
+            payload = execute_silver(
+                registry,
+                engine.connect,
+                asset_id=arguments.asset_id,
+                output_storage_id=arguments.output_storage_id,
+                configuration=configuration,
+            )
         print(json.dumps(payload, default=_json_default, sort_keys=True))
-        return 0 if payload["status"] == "succeeded" else 1
+        if arguments.silver_command == "quality":
+            return 0 if payload.get("result") == "pass" else 2
+        return 0 if payload.get("status") == "succeeded" else 1
     except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
         logging.getLogger("dataris.cli").error("Silver operation failed; diagnostics sanitized")
         print(
             "Silver operation failed; review configuration, storage, asset, and database.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _acceptance_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        registry = AssetRegistry()
+        if arguments.acceptance_command == "evaluate":
+            with arguments.policy.open(encoding="utf-8") as stream:
+                policy = json.load(stream)
+            payload = evaluate_silver_acceptance(
+                registry,
+                engine.connect,
+                asset_id=arguments.asset_id,
+                execution_id=arguments.execution_id,
+                quality_evidence_id=arguments.quality_evidence_id,
+                policy=policy,
+            )
+        else:
+            with engine.connect() as connection:
+                payload = get_acceptance_decision(connection, arguments.acceptance_id)
+            if payload is None:
+                raise RegistryError("Unknown acceptance identity")
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0 if payload.get("decision") == "accepted" else 2
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Acceptance operation failed; diagnostics sanitized")
+        print(
+            "Acceptance operation failed; review policy, evidence, identifiers, and database.",
             file=sys.stderr,
         )
         return 1
@@ -698,20 +773,41 @@ def _delivery_command(arguments) -> int:
                 destination = Registry().get_delivery_destination(
                     connection, arguments.destination_id
                 )
+                acceptance = None
+                acceptance_reference = (
+                    subject.get("acceptance_ref") if isinstance(subject, dict) else None
+                )
+                if acceptance_reference:
+                    acceptance = get_acceptance_decision(connection, UUID(acceptance_reference))
             if package is None or destination is None:
                 raise RegistryError("Unknown package or destination")
             policy = dict(destination["redistribution_policy"])
             scope = policy.get("scope", {})
+            acceptance_allowed = (
+                isinstance(acceptance, dict)
+                and acceptance.get("decision") == "accepted"
+                and acceptance.get("layer") == subject.get("layer")
+                and acceptance.get("scope") == "project_fitness"
+                and acceptance.get("project_ref") == str(destination["project_id"])
+                and acceptance.get("subject", {}).get("id")
+                in {str(identity) for identity in package.get("asset_ids", [])}
+                and acceptance.get("policy_ref") == policy.get("acceptance_policy_ref")
+                and acceptance.get("policy_version") == policy.get("acceptance_policy_version")
+                and isinstance(acceptance.get("fingerprint"), str)
+                and re.fullmatch(r"[a-f0-9]{64}", acceptance["fingerprint"]) is not None
+            )
             policy_allowed = (
                 policy.get("redistribution_decision") == "permitted"
                 and bool(policy.get("redistribution_evidence_ref"))
                 and subject == dict(package["subject"])
+                and str(package.get("project_id")) == str(destination["project_id"])
                 and str(policy.get("project_ref")) == str(destination["project_id"])
                 and str(policy.get("destination_ref")) == str(arguments.destination_id)
                 and subject.get("kind") == "dataset"
                 and subject.get("id") in scope.get("datasets", [])
                 and subject.get("layer") in scope.get("layers", [])
                 and (not scope.get("versions") or subject.get("version") in scope["versions"])
+                and (subject.get("layer") != "Silver" or acceptance_allowed)
             )
             authorization = {
                 "redistribution_decision": policy.get("redistribution_decision"),

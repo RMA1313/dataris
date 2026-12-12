@@ -65,7 +65,9 @@ def run_migrations_online() -> None:
                 compare_type=True,
                 compare_server_default=True,
                 include_object=_include_object,
-                include_name=lambda name, type_, parent_names: type_ != "schema" or name == schema,
+                include_name=lambda name, type_, parent_names: (
+                    type_ != "schema" or name == schema or (schema == "public" and name is None)
+                ),
             )
             with context.begin_transaction():
                 context.run_migrations()

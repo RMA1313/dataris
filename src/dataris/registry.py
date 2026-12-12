@@ -590,6 +590,18 @@ processing_executions = Table(
         "fingerprint ~ '^[a-f0-9]{64}$'", name="ck_processing_executions_fingerprint_sha256"
     ),
 )
+layer_acceptance_decisions = Table(
+    "layer_acceptance_decisions",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column("fingerprint", String(64), nullable=False),
+    Column("decision", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("asset_id", "fingerprint", name="uq_layer_acceptance_fingerprint"),
+)
 Index(
     "ix_processing_executions_reuse",
     processing_executions.c.asset_id,
@@ -654,12 +666,13 @@ Index(
 
 def registry_metadata_for_schema(schema: str | None = None) -> MetaData:
     """Copy registry definitions into metadata for Alembic's configured schema."""
-    selected = MetaData(schema=schema)
+    selected_schema = None if schema == "public" else schema
+    selected = MetaData(schema=selected_schema)
     for table in registry_metadata.sorted_tables:
-        if schema is None:
+        if selected_schema is None:
             table.to_metadata(selected)
         else:
-            table.to_metadata(selected, schema=schema)
+            table.to_metadata(selected, schema=selected_schema)
     return selected
 
 

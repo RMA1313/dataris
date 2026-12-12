@@ -284,7 +284,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0009_operational_delivery"
+                == "0010_layer_acceptance"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -313,6 +313,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "delivery_destinations",
                 "delivery_publications",
                 "delivery_attempts",
+                "layer_acceptance_decisions",
             }
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         for arguments in (
@@ -377,7 +378,14 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0009_operational_delivery"
+            assert revision == "0010_layer_acceptance"
+            assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
+            assert any(
+                item["name"] == "uq_layer_acceptance_fingerprint"
+                for item in inspector.get_unique_constraints(
+                    "layer_acceptance_decisions", schema=schema
+                )
+            )
             assert (  # noqa: S608 - generated test schema identifier
                 connection.execute(
                     text(f'SELECT count(*) FROM "{schema}".datasets')  # noqa: S608
@@ -385,6 +393,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 == 1
             )
             inspector = inspect(connection)
+            assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
+            assert any(
+                item["name"] == "uq_layer_acceptance_fingerprint"
+                for item in inspector.get_unique_constraints(
+                    "layer_acceptance_decisions", schema=schema
+                )
+            )
             foreign_keys = {
                 (table, item["name"])
                 for table in inspector.get_table_names(schema=schema)
@@ -430,7 +445,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 25
+            assert rows == 26
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

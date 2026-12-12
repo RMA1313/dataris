@@ -176,6 +176,11 @@
         "acceptance_policy_ref": {
           "$ref": "#/$defs/reference"
         },
+        "acceptance_policy_version": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
+        },
         "redistribution_evidence_ref": {
           "$ref": "#/$defs/reference",
           "description": "Evidence that redistribution is permitted; unknown or absent permission blocks delivery at runtime."
@@ -236,6 +241,22 @@
           ]
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "properties": {
+                  "layers": {"contains": {"const": "Silver"}}
+                },
+                "required": ["layers"]
+              }
+            },
+            "required": ["scope"]
+          },
+          "then": {"required": ["acceptance_policy_version"]}
+        }
+      ],
       "additionalProperties": false
     },
     "publication": {

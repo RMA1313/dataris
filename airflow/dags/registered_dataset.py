@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,30 @@ def _run_cli(*arguments: str) -> dict[str, Any]:
         result = json.loads(process.stdout)
     except json.JSONDecodeError as error:
         raise AirflowException("Dataris returned invalid JSON") from error
+    return result
+
+
+def _run_quality_cli(*arguments: str) -> dict[str, Any]:
+    command = ["dataris", *arguments, "--json"]
+    process = subprocess.run(command, check=False, capture_output=True, text=True, timeout=1800)  # noqa: S603
+    try:
+        result = json.loads(process.stdout)
+    except json.JSONDecodeError as error:
+        raise AirflowException("Dataris quality command returned invalid JSON") from error
+    if process.returncode not in {0, 2}:
+        raise AirflowException("Dataris quality assessment could not be persisted")
+    return result
+
+
+def _run_acceptance_cli(*arguments: str) -> dict[str, Any]:
+    command = ["dataris", *arguments, "--json"]
+    process = subprocess.run(command, check=False, capture_output=True, text=True, timeout=1800)  # noqa: S603
+    try:
+        result = json.loads(process.stdout)
+    except json.JSONDecodeError as error:
+        raise AirflowException("Dataris acceptance command returned invalid JSON") from error
+    if process.returncode not in {0, 2}:
+        raise AirflowException("Dataris acceptance decision could not be persisted")
     return result
 
 
@@ -88,6 +113,32 @@ def process_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str
         package_id = context["ti"].xcom_pull(task_ids="resolve_package")["package_id"]
         return {"package_id": package_id, "delivery_only": True}
     asset_id = context["ti"].xcom_pull(task_ids="resolve_asset")["asset_id"]
+    silver_configuration = config.get("silver_config")
+    if silver_configuration:
+        silver = _read_json(silver_configuration)
+        result = _run_cli(
+            "silver",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "run",
+            asset_id,
+            "--configuration",
+            silver_configuration,
+            "--output-storage-id",
+            config["evidence_storage_id"],
+        )
+        payload = result.get("result", {})
+        if result.get("status") != "succeeded" or not result.get("output_asset_id"):
+            raise AirflowException("Silver transformation did not produce a registered asset")
+        evidence = result.get("evidence_artifacts", [])
+        return {
+            "execution_id": str(result["execution_id"]),
+            "asset_id": str(result["output_asset_id"]),
+            "source_asset_id": asset_id,
+            "evidence_asset_ids": [str(item["asset_id"]) for item in evidence],
+            "configuration_kind": silver["kind"],
+        }
+    bronze_config_path = config.get("bronze_config", os.environ["DATARIS_BRONZE_CONFIG"])
     result = _run_cli(
         "bronze",
         "--database-config",
@@ -95,14 +146,12 @@ def process_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str
         "run",
         asset_id,
         "--configuration",
-        config.get("bronze_config", os.environ["DATARIS_BRONZE_CONFIG"]),
+        bronze_config_path,
         "--evidence-storage-id",
         config["evidence_storage_id"],
     )
     payload = result.get("result", {})
-    bronze_configuration = _read_json(
-        config.get("bronze_config", os.environ["DATARIS_BRONZE_CONFIG"])
-    )
+    bronze_configuration = _read_json(bronze_config_path)
     expected_rules = {rule["rule_ref"] for rule in bronze_configuration.get("rules", [])}
     assessments = payload.get("quality_assessments", [])
     if (
@@ -124,6 +173,43 @@ def process_asset(workflow_settings: dict[str, Any], **context: Any) -> dict[str
     }
 
 
+def assess_silver_quality(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
+    if not config.get("silver_config"):
+        return {"result": "not_applicable"}
+    processed = context["ti"].xcom_pull(task_ids="process")
+    quality_config = config.get("silver_quality_config")
+    if not quality_config:
+        raise AirflowException("Silver workflow requires explicit quality configuration")
+    quality = _read_json(quality_config)
+    result = _run_quality_cli(
+        "silver",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "quality",
+        processed["asset_id"],
+        "--configuration",
+        quality_config,
+        "--evidence-storage-id",
+        config["evidence_storage_id"],
+    )
+    expected = {rule["rule_ref"] for rule in quality.get("rules", [])}
+    if quality.get("input_record_count") is not None:
+        expected.add("dataris:record-reconciliation")
+    assessments = result.get("assessments", [])
+    actual = {item.get("rule_ref") for item in assessments}
+    if not expected.issubset(actual):
+        raise AirflowException("Silver quality result is failing or unknown")
+    if any(not isinstance(item, dict) for item in assessments):
+        raise AirflowException("Silver quality evidence contains malformed assessments")
+    result["evidence_asset_ids"] = [result["assessment_asset_id"]]
+    result["input_asset_id"] = processed.get("source_asset_id")
+    result["transformation_execution_id"] = processed.get("execution_id")
+    result["transformation_evidence_asset_ids"] = processed.get("evidence_asset_ids", [])
+    return result
+
+
 def build_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
     context["workflow_settings"] = workflow_settings
     config = _workflow_configuration(context)
@@ -135,21 +221,78 @@ def build_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str
     processed = context["ti"].xcom_pull(task_ids="process")
     if not processed or not processed.get("asset_id") or not processed.get("evidence_asset_ids"):
         raise AirflowException("Packaging requires the processed asset and registered evidence IDs")
-    asset_ids = [processed["asset_id"], *processed["evidence_asset_ids"]]
-    result = _run_cli(
-        "package",
+    quality = context["ti"].xcom_pull(task_ids="assess_silver_quality")
+    acceptance = (
+        context["ti"].xcom_pull(task_ids="accept_silver") if config.get("silver_config") else None
+    )
+    if config.get("silver_config") and (not acceptance or acceptance.get("decision") != "accepted"):
+        raise AirflowException("Accepted Silver packaging requires an accepted persisted decision")
+    quality_evidence = quality.get("evidence_asset_ids", []) if quality else []
+    asset_ids = list(
+        dict.fromkeys(
+            [processed["asset_id"], *processed["evidence_asset_ids"], *quality_evidence]
+        )
+    )
+    subject_path = config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"])
+    temporary_directory = None
+    if acceptance:
+        subject = _read_json(subject_path)
+        subject.update(
+            {
+                "id": config["dataset_id"],
+                "version": f"sha256:{acceptance['subject']['version'].removeprefix('sha256:')}",
+                "layer": "Silver",
+                "acceptance_ref": acceptance["acceptance_id"],
+            }
+        )
+        temporary_directory = tempfile.TemporaryDirectory(prefix="dataris-silver-package-")
+        subject_path = str(Path(temporary_directory.name) / "subject.json")
+        Path(subject_path).write_text(json.dumps(subject), encoding="utf-8")
+    try:
+        result = _run_cli(
+            "package",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "build",
+            "--project-id",
+            config["project_id"],
+            "--subject",
+            subject_path,
+            *[argument for asset_id in asset_ids for argument in ("--asset-id", asset_id)],
+            "--destination-root",
+            os.environ["DATARIS_PACKAGE_ROOT"],
+        )
+    finally:
+        if temporary_directory:
+            temporary_directory.cleanup()
+    return {"package_id": str(result["package_id"]), "fingerprint": result["fingerprint"]}
+
+
+def accept_silver(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    context["workflow_settings"] = workflow_settings
+    config = _workflow_configuration(context)
+    processed = context["ti"].xcom_pull(task_ids="process")
+    quality = context["ti"].xcom_pull(task_ids="assess_silver_quality")
+    policy_path = config.get("silver_acceptance_policy")
+    if not policy_path or not quality or not quality.get("assessment_asset_id"):
+        raise AirflowException(
+            "Silver acceptance requires explicit policy and persisted quality evidence"
+        )
+    result = _run_acceptance_cli(
+        "acceptance",
         "--database-config",
         os.environ["DATARIS_DATABASE_CONFIG"],
-        "build",
-        "--project-id",
-        config["project_id"],
-        "--subject",
-        config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"]),
-        *[argument for asset_id in asset_ids for argument in ("--asset-id", asset_id)],
-        "--destination-root",
-        os.environ["DATARIS_PACKAGE_ROOT"],
+        "evaluate",
+        processed["asset_id"],
+        processed["execution_id"],
+        "--quality-evidence-id",
+        quality["assessment_asset_id"],
+        "--policy",
+        policy_path,
     )
-    return {"package_id": str(result["package_id"]), "fingerprint": result["fingerprint"]}
+    if result.get("decision") != "accepted":
+        raise AirflowException("Silver acceptance decision is blocked or rejected")
+    return result
 
 
 def resolve_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
@@ -208,16 +351,38 @@ def publish(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]
     context["workflow_settings"] = workflow_settings
     config = _workflow_configuration(context)
     package_id = context["ti"].xcom_pull(task_ids="package")["package_id"]
-    result = _run_cli(
-        "delivery",
-        "--database-config",
-        os.environ["DATARIS_DATABASE_CONFIG"],
-        "publish",
-        package_id,
-        config["destination_id"],
-        "--subject",
-        config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"]),
+    acceptance = (
+        context["ti"].xcom_pull(task_ids="accept_silver") if config.get("silver_config") else None
     )
+    subject_path = config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"])
+    temporary_directory = None
+    if acceptance:
+        subject = _read_json(subject_path)
+        subject.update(
+            {
+                "id": config["dataset_id"],
+                "version": f"sha256:{acceptance['subject']['version'].removeprefix('sha256:')}",
+                "layer": "Silver",
+                "acceptance_ref": acceptance["acceptance_id"],
+            }
+        )
+        temporary_directory = tempfile.TemporaryDirectory(prefix="dataris-silver-publish-")
+        subject_path = str(Path(temporary_directory.name) / "subject.json")
+        Path(subject_path).write_text(json.dumps(subject), encoding="utf-8")
+    try:
+        result = _run_cli(
+            "delivery",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "publish",
+            package_id,
+            config["destination_id"],
+            "--subject",
+            subject_path,
+        )
+    finally:
+        if temporary_directory:
+            temporary_directory.cleanup()
     if result.get("outcome") not in {"succeeded", "no_change"}:
         raise AirflowException("Dataris did not confirm publication")
     return {"publication_id": str(result["publication_id"]), "outcome": result["outcome"]}
@@ -279,13 +444,29 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
             pool=settings.get("pool", "default_pool"),
             pool_slots=settings.get("pool_slots", 1),
         )
+        quality_task = PythonOperator(
+            task_id="assess_silver_quality",
+            python_callable=assess_silver_quality,
+            op_kwargs={"workflow_settings": settings},
+            pool=settings.get("pool", "default_pool"),
+            pool_slots=settings.get("pool_slots", 1),
+        )
+        acceptance_task = PythonOperator(
+            task_id="accept_silver",
+            python_callable=accept_silver,
+            op_kwargs={"workflow_settings": settings},
+            pool=settings.get("pool", "default_pool"),
+            pool_slots=settings.get("pool_slots", 1),
+        )
         resolve = PythonOperator(
             task_id="resolve_package",
             python_callable=resolve_package,
             op_kwargs={"workflow_settings": settings},
         )
         process_terminal: PythonOperator | EmptyOperator
-        if settings.get("destination_id"):
+        if settings.get("destination_id") and (
+            settings.get("silver_config") or not settings.get("silver_quality_config")
+        ):
             process_terminal = PythonOperator(
                 task_id="package",
                 python_callable=build_package,
@@ -296,7 +477,9 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
         else:
             process_terminal = EmptyOperator(task_id="processing_complete")
         package: PythonOperator | EmptyOperator
-        if settings.get("destination_id"):
+        if settings.get("destination_id") and (
+            settings.get("silver_config") or not settings.get("silver_quality_config")
+        ):
             package = process_terminal
         else:
             package = EmptyOperator(task_id="package_skipped")
@@ -305,7 +488,9 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
             python_callable=choose_path,
             op_kwargs={"workflow_settings": settings},
         )
-        if settings.get("destination_id"):
+        if settings.get("destination_id") and (
+            not settings.get("silver_quality_config") or settings.get("silver_config")
+        ):
             publication = PythonOperator(
                 task_id="publish",
                 python_callable=publish,
@@ -319,17 +504,26 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
                 op_kwargs={"workflow_settings": settings},
             )
         else:
-            publication = EmptyOperator(task_id="publish_skipped")
-            retrieve = EmptyOperator(task_id="retrieve_skipped")
+            publication = EmptyOperator(
+                task_id="publish_skipped", trigger_rule=TriggerRule.ALL_SUCCESS
+            )
+            retrieve = EmptyOperator(
+                task_id="retrieve_skipped", trigger_rule=TriggerRule.ALL_SUCCESS
+            )
         branch >> [resolve, resolve_asset_task]
         resolve >> package
-        resolve_asset_task >> verify >> process >> process_terminal
-        if settings.get("destination_id"):
+        resolve_asset_task >> verify >> process
+        if not settings.get("silver_config"):
+            process >> process_terminal
+        if settings.get("destination_id") and (
+            not settings.get("silver_quality_config") or settings.get("silver_config")
+        ):
             package.trigger_rule = TriggerRule.NONE_FAILED
-        if settings.get("destination_id"):
             package >> publication >> retrieve
         else:
             process_terminal >> publication >> retrieve
+        if settings.get("silver_config"):
+            process >> quality_task >> acceptance_task >> process_terminal
     return workflow
 
 
