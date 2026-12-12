@@ -178,7 +178,9 @@ def create_parser() -> argparse.ArgumentParser:
     bronze_result = bronze_commands.add_parser("result", help="retrieve a processing execution")
     bronze_result.add_argument("execution_id", type=UUID)
     add_json_option(bronze_result)
-    silver = commands.add_parser("silver", help="standardize registered CSV assets to Parquet")
+    silver = commands.add_parser(
+        "silver", help="standardize registered CSVs and align through verified Silver artifacts"
+    )
     silver.add_argument("--database-config", required=True, type=Path)
     silver_commands = silver.add_subparsers(dest="silver_command", required=True)
     silver_run = silver_commands.add_parser("run", help="write a derived Parquet asset")

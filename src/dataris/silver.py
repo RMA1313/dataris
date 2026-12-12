@@ -28,6 +28,9 @@ if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry, StorageRootRecord
 
 _CONFIG = "https://dataris.invalid/schemas/silver-transformation.schema.json"
+_SOURCE_RECORD_ORDINAL = "__dataris_source_record_ordinal"
+_SOURCE_LINE_START = "__dataris_source_line_start"
+_SOURCE_LINE_END = "__dataris_source_line_end"
 
 
 def _convert(
@@ -129,10 +132,17 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
         raise ValueError("Only Parquet output is supported")
     before = inspect_file(source)
     rules = configuration["columns"]
+    reserved_source_fields = {
+        _SOURCE_RECORD_ORDINAL,
+        _SOURCE_LINE_START,
+        _SOURCE_LINE_END,
+    }
     units = (
         pint.UnitRegistry() if any("source_unit" in r.get("semantic", {}) for r in rules) else None
     )
-    if len({rule["name"] for rule in rules}) != len(rules):
+    if len({rule["name"] for rule in rules}) != len(rules) or reserved_source_fields.intersection(
+        rule["name"] for rule in rules
+    ):
         raise ValueError("Output column names must be unique")
     types = {
         "string": pa.string(),
@@ -152,6 +162,13 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
         else:
             dtype = types[kind]
         fields.append(pa.field(rule["name"], dtype, nullable=True))
+    fields.extend(
+        (
+            pa.field(_SOURCE_RECORD_ORDINAL, pa.int64(), nullable=False),
+            pa.field(_SOURCE_LINE_START, pa.int64(), nullable=False),
+            pa.field(_SOURCE_LINE_END, pa.int64(), nullable=False),
+        )
+    )
     schema = pa.schema(fields)
     output = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
     writer = None
@@ -173,8 +190,13 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
                 raise ValueError("Configured source columns are missing")
             batch_size = configuration.get("batch_size", 65536)
             batch: list[list[Any]] = []
+            previous_reader_line = reader.line_num
             for record in reader:
                 input_rows += 1
+                source_line_start = configuration.get("skip_rows", 0) + previous_reader_line + 1
+                source_line_end = configuration.get("skip_rows", 0) + reader.line_num
+                previous_reader_line = reader.line_num
+                source_record_ordinal = input_rows
                 values = []
                 try:
                     values = [_convert(record.get(rule["source"]), rule, units) for rule in rules]
@@ -210,7 +232,9 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
                         approximate += 1
                     if configuration.get("invalid_records", "fail") == "fail":
                         raise ValueError(
-                            f"Invalid record at CSV row {rows + rejected + 2}"
+                            "Invalid record at CSV data record "
+                            f"{source_record_ordinal} at physical line(s) "
+                            f"{source_line_start}-{source_line_end}"
                         ) from None
                     rejected += 1
                     continue
@@ -228,7 +252,14 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
                     if len(seen) >= configuration.get("duplicate_tracking_limit", 1000000):
                         raise ValueError("Duplicate tracking limit exceeded")
                     seen.add(key)
-                batch.append(values)
+                batch.append(
+                    [
+                        *values,
+                        source_record_ordinal,
+                        source_line_start,
+                        source_line_end,
+                    ]
+                )
                 if len(batch) >= batch_size:
                     table = pa.Table.from_pylist(
                         [dict(zip((f.name for f in fields), row, strict=True)) for row in batch],
@@ -282,6 +313,348 @@ def transform_csv(source: Path, destination: Path, configuration: dict[str, Any]
         raise
 
 
+def align_reference(
+    source: Path,
+    destination: Path,
+    configuration: dict[str, Any],
+    reference_tables: list[pa.Table],
+) -> dict[str, Any]:
+    """Apply configured deterministic rules against bounded registered reference tables."""
+    validation_configuration = dict(configuration)
+    validation_configuration["columns"] = []
+    validation_configuration["alignment"] = {
+        **configuration["alignment"],
+        "structural_asset_id": configuration["alignment"].get(
+            "structural_asset_id", "00000000-0000-4000-8000-000000000000"
+        ),
+    }
+    SchemaRegistry().validate(_CONFIG, validation_configuration)
+    alignment = configuration["alignment"]
+    limits = {
+        "unmatched": alignment.get("unmatched", "preserve"),
+        "ambiguous": alignment.get("ambiguous", "unresolved"),
+    }
+    # Arrow buffers provide a deterministic upper-bound input measure. Python's
+    # hash-table overhead is implementation-dependent and is not called a byte
+    # accurate index size in evidence.
+    index_bytes = sum(table.nbytes for table in reference_tables)
+    index_limit = alignment.get("max_index_bytes", 64 * 1024 * 1024)
+    if index_bytes > index_limit:
+        raise ValueError("Reference index capacity limit exceeded")
+    references = alignment["references"]
+    if len(reference_tables) != len(references):
+        raise ValueError("Reference table count does not match configuration")
+    indexes: list[dict[str, dict[tuple[str, ...], list[dict[str, Any]]]]] = []
+    reference_rows: list[list[dict[str, Any]]] = []
+    for specification, table in zip(references, reference_tables, strict=True):
+        rows = table.to_pylist()
+        reference_rows.append(rows)
+        index: dict[str, dict[tuple[str, ...], list[dict[str, Any]]]] = {
+            "identifier": {},
+            "label": {},
+            "alias": {},
+            "crosswalk": {},
+            "composite": {},
+        }
+        key_columns = specification.get("key_columns", [specification["id_column"]])
+        composite_column_sets = [
+            rule.get("reference_key_columns")
+            or specification.get("key_columns", [specification["id_column"]])
+            for rule in alignment["rules"]
+            if rule["reference_index"] == len(indexes) and rule["method"] == "composite"
+        ]
+        crosswalk_column_sets = [
+            rule.get("reference_key_columns")
+            or specification.get("key_columns", [specification["id_column"]])
+            for rule in alignment["rules"]
+            if rule["reference_index"] == len(indexes) and rule["method"] == "crosswalk"
+        ]
+        for row in rows:
+            if row.get("namespace", specification["namespace"]) != specification["namespace"]:
+                continue
+            required_reference_columns = {
+                specification["id_column"],
+                specification["label_column"],
+                *[
+                    column
+                    for columns in (*composite_column_sets, *crosswalk_column_sets)
+                    for column in columns
+                ],
+            }
+            required_reference_columns.update(
+                column
+                for column in (
+                    specification.get("aliases_column"),
+                    specification.get("scope_column"),
+                )
+                if column
+            )
+            if "key_columns" in specification:
+                required_reference_columns.update(key_columns)
+            if not required_reference_columns.issubset(row):
+                raise ValueError("Reference dataset is missing a configured column")
+            identifier = row.get(specification["id_column"])
+            if identifier is not None and str(identifier) != "":
+                index["identifier"].setdefault((str(identifier),), []).append(row)
+            for crosswalk_columns in crosswalk_column_sets:
+                crosswalk_key = tuple(str(row.get(column) or "") for column in crosswalk_columns)
+                if all(crosswalk_key):
+                    index["crosswalk"].setdefault(crosswalk_key, []).append(row)
+            for composite_columns in composite_column_sets:
+                composite_key = tuple(str(row.get(column) or "") for column in composite_columns)
+                if all(composite_key):
+                    index["composite"].setdefault(composite_key, []).append(row)
+            label = row.get(specification["label_column"])
+            if label is not None and str(label) != "":
+                index["label"].setdefault(
+                    (unicodedata.normalize("NFKC", str(label)).casefold(),), []
+                ).append(row)
+            aliases = row.get(specification.get("aliases_column", ""))
+            if aliases:
+                for alias in aliases if isinstance(aliases, list) else str(aliases).split("|"):
+                    index["alias"].setdefault(
+                        (unicodedata.normalize("NFKC", str(alias)).casefold(),), []
+                    ).append(row)
+        indexes.append(index)
+    before = inspect_file(source)
+    schema = pq.read_schema(source)
+    names = set(schema.names)
+    additions = []
+    for rule in alignment["rules"]:
+        for column in rule["source_columns"]:
+            if column not in names:
+                raise ValueError("Alignment source column is missing")
+        if rule["output_column"] in names:
+            raise ValueError("Alignment output column already exists")
+        additions.extend(
+            (
+                pa.field(rule["output_column"], pa.string()),
+                pa.field(
+                    rule.get("outcome_column", rule["output_column"] + "_outcome"), pa.string()
+                ),
+            )
+        )
+    for enrichment in alignment.get("enrichment_columns", []):
+        reference_number = enrichment["reference_index"]
+        if not 0 <= reference_number < len(references):
+            raise ValueError("Enrichment references an unknown dataset")
+        if enrichment["output_column"] in names:
+            raise ValueError("Enrichment output column already exists")
+        if enrichment["source_column"] not in reference_tables[reference_number].column_names:
+            raise ValueError("Enrichment source column is missing")
+        additions.append(pa.field(enrichment["output_column"], pa.string()))
+        names.add(enrichment["output_column"])
+    output_schema = pa.schema(list(schema) + additions)
+    output = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
+    writer = None
+    counts: dict[str, int] = {}
+    evidence: list[dict[str, Any]] = []
+    evidence_limit = alignment.get("max_evidence_rows", 10000)
+    evidence_omitted = 0
+    input_rows = 0
+    try:
+        parquet = pq.ParquetFile(source)
+        for batch in parquet.iter_batches(batch_size=configuration.get("batch_size", 65536)):
+            records = batch.to_pylist()
+            input_rows += len(records)
+            for record_offset, record in enumerate(records):
+                for rule in alignment["rules"]:
+                    reference_number = rule["reference_index"]
+                    if not 0 <= reference_number < len(references):
+                        raise ValueError("Alignment rule references an unknown dataset")
+                    specification = references[reference_number]
+                    method = rule["method"]
+                    source_value_list = [
+                        str(record.get(column) or "") for column in rule["source_columns"]
+                    ]
+                    has_source_values = all(source_value_list)
+                    source_values = tuple(source_value_list) if has_source_values else ()
+                    key = source_values
+                    if method in {"label", "alias"} and has_source_values:
+                        key = (unicodedata.normalize("NFKC", source_value_list[0]).casefold(),)
+                    if method in {"crosswalk", "composite"} and has_source_values:
+                        key_columns = rule.get("reference_key_columns") or specification.get(
+                            "key_columns", [specification["id_column"]]
+                        )
+                        if len(key_columns) != len(source_values):
+                            raise ValueError("Reference key column count does not match source key")
+                        key = source_values
+                    index_method = "composite" if method == "composite" else method
+                    candidates = indexes[reference_number][index_method].get(key, [])
+                    if method == "crosswalk":
+                        predicate_column = specification.get("mapping_predicate_column")
+                        if not predicate_column:
+                            raise ValueError(
+                                "Crosswalk matching requires an explicit predicate column"
+                            )
+                        candidates = [
+                            item
+                            for item in candidates
+                            if item.get(predicate_column) in {"exact", "equivalent"}
+                        ]
+                    if method in {"label", "alias"}:
+                        lookup_value = key[0] if key else ""
+                        candidates = [
+                            row
+                            for row in candidates
+                            if (
+                                method == "label"
+                                and unicodedata.normalize(
+                                    "NFKC", str(row.get(specification["label_column"]) or "")
+                                ).casefold()
+                                == lookup_value
+                            )
+                            or (
+                                method == "alias"
+                                and any(
+                                    unicodedata.normalize("NFKC", str(alias)).casefold()
+                                    == lookup_value
+                                    for alias in (
+                                        row.get(specification.get("aliases_column", "")) or []
+                                        if isinstance(
+                                            row.get(specification.get("aliases_column", "")), list
+                                        )
+                                        else str(
+                                            row.get(specification.get("aliases_column", "")) or ""
+                                        ).split("|")
+                                    )
+                                )
+                            )
+                        ]
+                    # Exact duplicate rows are one reference fact; distinct rows sharing a
+                    # key remain distinct candidates even when their canonical IDs agree.
+                    unique = {
+                        json.dumps(item, sort_keys=True, default=str): item for item in candidates
+                    }
+                    candidates = [unique[key] for key in sorted(unique)]
+                    scope = rule.get("scope", specification.get("scope"))
+                    if scope and specification.get("scope_column"):
+                        candidates = [
+                            item
+                            for item in candidates
+                            if item.get(specification["scope_column"]) == scope
+                        ]
+                    canonical_ids = {
+                        str(item.get(specification["id_column"])) for item in candidates
+                    }
+                    conflicting_identity = len(canonical_ids) > 1 and method in {
+                        "identifier",
+                        "crosswalk",
+                        "composite",
+                    }
+                    candidates = candidates[
+                        : rule.get("candidate_limit", alignment.get("max_candidates", 100))
+                    ]
+                    status = "ambiguous match" if conflicting_identity else "unmatched"
+                    matched = None
+                    if status == "ambiguous match":
+                        matched = None
+                    elif len(candidates) == 1:
+                        matched = candidates[0]
+                        status = (
+                            "exact match"
+                            if method in {"identifier", "crosswalk", "composite"}
+                            else "candidate match"
+                        )
+                    elif len(candidates) > 1:
+                        status = "ambiguous match"
+                    record[rule["output_column"]] = (
+                        matched.get(specification["id_column"])
+                        if matched is not None and status == "exact match"
+                        else None
+                    )
+                    record[rule.get("outcome_column", rule["output_column"] + "_outcome")] = status
+                    if matched is not None and status == "exact match":
+                        for enrichment in alignment.get("enrichment_columns", []):
+                            if enrichment["reference_index"] == reference_number:
+                                record[enrichment["output_column"]] = (
+                                    str(
+                                        matched.get(enrichment["source_column"])
+                                        if matched.get(enrichment["source_column"]) is not None
+                                        else ""
+                                    )
+                                    or None
+                                )
+                    counts[status] = counts.get(status, 0) + 1
+                    if (
+                        status in {"unmatched", "ambiguous match", "candidate match"}
+                        and len(evidence) < evidence_limit
+                    ):
+                        evidence_record = {
+                            "record_ordinal": input_rows - len(records) + record_offset + 1,
+                            "source_record_kind": "parquet_row",
+                            "rule_id": rule["rule_id"],
+                            "status": status,
+                            "source_values": list(source_values),
+                            "candidate_ids": [
+                                str(item.get(specification["id_column"]))
+                                for item in sorted(
+                                    candidates,
+                                    key=lambda candidate: str(
+                                        candidate.get(specification["id_column"])
+                                    ),
+                                )
+                            ],
+                        }
+                        if _SOURCE_RECORD_ORDINAL in record:
+                            evidence_record.update(
+                                {
+                                    "record_ordinal": record[_SOURCE_RECORD_ORDINAL],
+                                    "source_record_kind": "csv_data_record",
+                                    "source_line_start": record[_SOURCE_LINE_START],
+                                    "source_line_end": record[_SOURCE_LINE_END],
+                                }
+                            )
+                        evidence.append(evidence_record)
+                    elif status in {"unmatched", "ambiguous match", "candidate match"}:
+                        evidence_omitted += 1
+                    policy = (
+                        limits["ambiguous"]
+                        if status == "ambiguous match"
+                        else limits["unmatched"]
+                        if status == "unmatched"
+                        else "preserve"
+                    )
+                    if policy == "fail":
+                        raise ValueError("Reference alignment policy failed")
+                    if policy == "reject":
+                        record[rule["output_column"]] = None
+            table = pa.Table.from_pylist(records, schema=output_schema)
+            if writer is None:
+                writer = pq.ParquetWriter(output, output_schema, compression="zstd")
+            writer.write_table(table)
+        if writer is None:
+            writer = pq.ParquetWriter(output, output_schema, compression="zstd")
+        writer.close()
+        writer = None
+        if inspect_file(source).observed_sha256 != before.observed_sha256:
+            raise StorageAccessError("Source bytes changed during alignment")
+        after = inspect_file(output)
+        os.link(output, destination)
+        output.unlink()
+        return {
+            "input_sha256": before.observed_sha256,
+            "input_byte_size": before.observed_byte_size,
+            "output_sha256": after.observed_sha256,
+            "output_byte_size": after.observed_byte_size,
+            "input_rows": input_rows,
+            "output_rows": input_rows,
+            "alignment_counts": counts,
+            "alignment_evidence": evidence,
+            "alignment_evidence_omitted": evidence_omitted,
+            "reference_index_bytes": index_bytes,
+            "schema": [
+                {"name": field.name, "type": str(field.type), "nullable": field.nullable}
+                for field in output_schema
+            ],
+        }
+    except Exception:
+        if writer is not None:
+            writer.close()
+        output.unlink(missing_ok=True)
+        raise
+
+
 def execute_silver(
     registry: AssetRegistry,
     connection_factory: Any,
@@ -309,6 +682,11 @@ def execute_silver(
         or target.configuration.get("access", {}).get("read") != "allowed"
     ):
         raise RegistryError("Output storage root must permit verified derived output")
+    alignment = (
+        configuration.get("alignment")
+        if configuration.get("kind") == "silver_reference_alignment"
+        else None
+    )
     selected = None
     for location in locations:
         root: StorageRootRecord | None = roots[str(location.storage_id)]
@@ -329,6 +707,198 @@ def execute_silver(
             break
     if selected is None:
         raise StorageAccessError("No intact readable input location")
+    structural_context = None
+    alignment_source = selected
+    if alignment:
+        if asset.media_type != "text/csv":
+            raise RegistryError("Reference alignment requires the original registered CSV asset")
+        if asset.integrity.get("status") != "verified":
+            raise RegistryError("Reference alignment requires a fully verified original CSV asset")
+        structural_id = UUID(alignment["structural_asset_id"])
+        with connection_factory() as connection:
+            structural_asset = registry.get_asset(connection, structural_id)
+            structural_locations = registry.list_locations(connection, structural_id)
+        if (
+            structural_asset is None
+            or structural_asset.state != "finalized"
+            or structural_asset.role != "derived"
+            or structural_asset.media_type != "application/vnd.apache.parquet"
+            or structural_asset.dataset_id != asset.dataset_id
+            or structural_asset.integrity.get("status") != "verified"
+            or not structural_asset.integrity.get("observed_sha256")
+        ):
+            raise RegistryError(
+                "Structural Silver artifact is not a verified same-dataset Parquet asset"
+            )
+        if not all(
+            any(
+                relationship.get("type") == kind and relationship.get("asset_ref") == str(asset_id)
+                for relationship in structural_asset.relationships
+            )
+            for kind in ("parent", "input")
+        ):
+            raise RegistryError(
+                "Structural Silver artifact does not identify this source as parent and input"
+            )
+        execution_refs = [
+            reference.removeprefix("processing:")
+            for reference in structural_asset.provenance_refs
+            if reference.startswith("processing:")
+        ]
+        if len(execution_refs) != 1:
+            raise RegistryError(
+                "Structural Silver artifact has no unique processing execution lineage"
+            )
+        with connection_factory() as connection:
+            structural_execution = registry.get_processing_execution(
+                connection, UUID(execution_refs[0])
+            )
+        if (
+            structural_execution is None
+            or structural_execution["status"] != "succeeded"
+            or structural_execution["asset_id"] != asset_id
+            or structural_execution["result"].get("input_sha256")
+            != asset.integrity["observed_sha256"]
+            or structural_execution["result"].get("output_sha256")
+            != structural_asset.integrity["observed_sha256"]
+            or structural_execution["result"].get("output_byte_size") != structural_asset.byte_size
+        ):
+            raise RegistryError("Structural Silver processing evidence is inconsistent")
+        structural_configuration = structural_execution["result"].get("configuration")
+        structural_configuration_identity = (
+            hashlib.sha256(
+                json.dumps(structural_configuration, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            if isinstance(structural_configuration, dict)
+            else None
+        )
+        if (
+            not isinstance(structural_configuration, dict)
+            or structural_configuration.get("kind")
+            not in {"silver_transformation", "silver_semantic_transformation"}
+            or structural_execution["result"].get("configuration_identity")
+            != structural_configuration_identity
+        ):
+            raise RegistryError(
+                "Structural Silver configuration evidence is missing or inconsistent"
+            )
+        structural_fingerprint_payload = {
+            "operation": "silver-semantic-v3"
+            if structural_configuration.get("kind") == "silver_semantic_transformation"
+            else "silver-structural-v3",
+            "input_asset": str(asset_id),
+            "input_sha256": asset.integrity["observed_sha256"],
+            "references": structural_execution["result"].get("reference_assets", []),
+            "configuration": structural_configuration,
+            "pyarrow": structural_execution["result"].get("tool", {}).get("pyarrow"),
+        }
+        expected_structural_fingerprint = hashlib.sha256(
+            json.dumps(
+                structural_fingerprint_payload, sort_keys=True, separators=(",", ":")
+            ).encode()
+        ).hexdigest()
+        if (
+            structural_execution["fingerprint"] != expected_structural_fingerprint
+            or structural_execution["result"].get("fingerprint") != expected_structural_fingerprint
+        ):
+            raise RegistryError("Structural Silver fingerprint does not match its effective inputs")
+        with connection_factory() as connection:
+            structural_roots = {
+                str(location.storage_id): registry.get_storage_root(connection, location.storage_id)
+                for location in structural_locations
+            }
+        structural_path = None
+        for location in structural_locations:
+            root = structural_roots[str(location.storage_id)]
+            if (
+                root is None
+                or root.configuration.get("access", {}).get("read") != "allowed"
+                or location.availability != "available"
+                or location.integrity_status != "verified"
+            ):
+                continue
+            candidate = resolve_local_path(root, location.relative_path)
+            inspected = inspect_file(candidate)
+            if (
+                inspected.observed_sha256 == structural_asset.integrity["observed_sha256"]
+                and inspected.observed_byte_size == structural_asset.byte_size
+            ):
+                structural_path = candidate
+                break
+        if structural_path is None:
+            raise StorageAccessError("No intact registered structural Silver location")
+        structural_schema = pq.read_schema(structural_path)
+        source_identity_fields = {
+            _SOURCE_RECORD_ORDINAL: pa.int64(),
+            _SOURCE_LINE_START: pa.int64(),
+            _SOURCE_LINE_END: pa.int64(),
+        }
+        if any(
+            structural_schema.get_field_index(name) < 0
+            or structural_schema.field(name).type != field_type
+            for name, field_type in source_identity_fields.items()
+        ):
+            raise RegistryError("Structural Silver artifact lacks original CSV record identity")
+        alignment_source = structural_path
+        structural_context = {
+            "asset_id": str(structural_id),
+            "sha256": structural_asset.integrity["observed_sha256"],
+            "byte_size": structural_asset.byte_size,
+            "processing_execution_id": str(structural_execution["id"]),
+            "fingerprint": structural_execution["fingerprint"],
+            "configuration_identity": structural_configuration_identity,
+            "configuration": structural_configuration,
+        }
+    reference_contexts = []
+    reference_files: list[Path] = []
+    if alignment:
+        for reference in alignment["references"]:
+            reference_id = UUID(reference["asset_id"])
+            with connection_factory() as connection:
+                ref_asset = registry.get_asset(connection, reference_id)
+                ref_locations = registry.list_locations(connection, reference_id)
+                ref_roots = {
+                    str(loc.storage_id): registry.get_storage_root(connection, loc.storage_id)
+                    for loc in ref_locations
+                }
+            if (
+                ref_asset is None
+                or ref_asset.state != "finalized"
+                or ref_asset.media_type != "application/vnd.apache.parquet"
+                or ref_asset.integrity.get("status") != "verified"
+                or not ref_asset.integrity.get("observed_sha256")
+            ):
+                raise RegistryError("Reference dataset is not a finalized integrity-verified asset")
+            ref_path = None
+            for location in ref_locations:
+                root = ref_roots[str(location.storage_id)]
+                if (
+                    root is None
+                    or root.configuration.get("access", {}).get("read") != "allowed"
+                    or location.integrity_status != "verified"
+                ):
+                    continue
+                candidate = resolve_local_path(root, location.relative_path)
+                inspected = inspect_file(candidate)
+                if (
+                    inspected.observed_sha256 == ref_asset.integrity["observed_sha256"]
+                    and inspected.observed_byte_size == ref_asset.byte_size
+                ):
+                    ref_path = candidate
+                    break
+            if ref_path is None:
+                raise StorageAccessError("No intact readable reference location")
+            reference_files.append(ref_path)
+            reference_contexts.append(
+                {
+                    "asset_id": str(reference_id),
+                    "sha256": ref_asset.integrity["observed_sha256"],
+                    "byte_size": ref_asset.byte_size,
+                    "version": reference["version"],
+                    "namespace": reference["namespace"],
+                    "asset_version": ref_asset.metadata.get("version"),
+                }
+            )
     output_probe = resolve_local_path(
         target, f"silver/.write-probe-{uuid4().hex}", allow_missing=True
     )
@@ -342,11 +912,15 @@ def execute_silver(
         probe.unlink(missing_ok=True)
         raise StorageAccessError("Output storage root is not writable") from error
     fingerprint_payload = {
-        "operation": "silver-semantic-v2"
+        "operation": "silver-reference-alignment-v2"
+        if alignment
+        else "silver-semantic-v3"
         if configuration.get("kind") == "silver_semantic_transformation"
-        else "silver-structural-v2",
+        else "silver-structural-v3",
         "input_asset": str(asset_id),
         "input_sha256": asset.integrity["observed_sha256"],
+        **({"structural_asset": structural_context} if structural_context else {}),
+        "references": reference_contexts,
         "configuration": configuration,
         "pyarrow": pa.__version__,
     }
@@ -407,7 +981,24 @@ def execute_silver(
     evidence_tmp: Path | None = None
     committed = False
     try:
-        result = transform_csv(selected, temporary, configuration)
+        if alignment:
+            result = align_reference(
+                alignment_source,
+                temporary,
+                configuration,
+                [pq.read_table(path) for path in reference_files],
+            )
+            if structural_context is not None:
+                result.update(
+                    {
+                        "input_sha256": asset.integrity["observed_sha256"],
+                        "input_byte_size": asset.byte_size,
+                        "alignment_input_sha256": structural_context["sha256"],
+                        "alignment_input_byte_size": structural_context["byte_size"],
+                    }
+                )
+        else:
+            result = transform_csv(selected, temporary, configuration)
         if destination.exists():
             raise StorageAccessError(
                 "Immutable Silver destination already exists without reusable evidence"
@@ -416,8 +1007,14 @@ def execute_silver(
             {
                 "fingerprint": fingerprint,
                 "configuration": configuration,
+                "configuration_identity": config_identity,
                 "tool": {"dataris": "0.1.0", "pyarrow": pa.__version__},
                 "input_asset_id": str(asset_id),
+                "structural_asset": structural_context,
+                "structural_configuration_identity": (
+                    structural_context["configuration_identity"] if structural_context else None
+                ),
+                "reference_assets": reference_contexts,
             }
         )
         artifact_bytes = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
@@ -459,8 +1056,20 @@ def execute_silver(
                     },
                     "provenance_refs": [f"asset:{asset_id}", f"processing:{execution_id}"],
                     "relationships": [
-                        {"type": "parent", "asset_ref": str(asset_id)},
-                        {"type": "input", "asset_ref": str(asset_id)},
+                        {"type": "parent", "asset_ref": str(identity)}
+                        for identity in (
+                            [asset_id, UUID(structural_context["asset_id"])]
+                            if structural_context
+                            else [asset_id]
+                        )
+                    ]
+                    + [
+                        {"type": "input", "asset_ref": str(identity)}
+                        for identity in (
+                            [asset_id, UUID(structural_context["asset_id"])]
+                            if structural_context
+                            else [asset_id]
+                        )
                     ],
                     "state": "finalized",
                 },
@@ -511,7 +1120,14 @@ def execute_silver(
                         "verification_evidence_ref": f"processing:{execution_id}",
                     },
                     "provenance_refs": [f"asset:{asset_id}", f"processing:{execution_id}"],
-                    "relationships": [{"type": "parent", "asset_ref": str(asset_id)}],
+                    "relationships": [
+                        {"type": "parent", "asset_ref": str(identity)}
+                        for identity in (
+                            [asset_id, UUID(structural_context["asset_id"])]
+                            if structural_context
+                            else [asset_id]
+                        )
+                    ],
                     "state": "finalized",
                 },
             )

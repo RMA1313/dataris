@@ -8,13 +8,13 @@ from uuid import uuid4
 
 import pyarrow.parquet as pq
 import pytest
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, select, text, update
 
 from dataris.asset_registry import AssetRegistry
 from dataris.local_storage import register_existing_file
-from dataris.registry import Registry, processing_executions
+from dataris.registry import Registry, RegistryError, processing_executions
 from dataris.registry import assets as registry_assets
-from dataris.silver import execute_silver, transform_csv
+from dataris.silver import align_reference, execute_silver, transform_csv
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -402,6 +402,516 @@ def test_registered_silver_execution_reuses_output_and_retrieves_lineage(tmp_pat
 
 
 @pytest.mark.postgres
+def test_registered_alignment_tracks_reference_lineage_and_invalidates_reuse(tmp_path: Path):
+    import pyarrow as pa
+
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    try:
+        assets, input_id, output_storage_id, source, original, structural_configuration = (
+            _registered_input(tmp_path, engine)
+        )
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == input_id)
+                .values(media_type="text/csv")
+            )
+        structural = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=input_id,
+            output_storage_id=output_storage_id,
+            configuration=structural_configuration,
+        )
+        source_parquet = tmp_path / "source" / "input.parquet"
+        pa.parquet.write_table(pa.Table.from_pylist([{"code": "00123"}]), source_parquet)
+        source_parquet_id = uuid4()
+        with engine.begin() as connection:
+            input_asset = assets.get_asset(connection, input_id)
+            assert input_asset is not None and input_asset.dataset_id is not None
+            assets.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(source_parquet_id),
+                    "dataset_ref": str(input_asset.dataset_id),
+                    "role": "original",
+                    "original_filename": source_parquet.name,
+                    "media_type": "application/vnd.apache.parquet",
+                    "byte_size": source_parquet.stat().st_size,
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(source_parquet.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": source_parquet.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "verification_evidence_ref": "synthetic-source-verification",
+                    },
+                    "provenance_refs": ["source-record://synthetic-parquet-source"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            assets.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(uuid4()),
+                    "asset_ref": str(source_parquet_id),
+                    "storage_ref": str(assets.list_locations(connection, input_id)[0].storage_id),
+                    "relative_path": "input.parquet",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(source_parquet.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": source_parquet.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "evidence_ref": "synthetic-source-verification",
+                    },
+                },
+            )
+        reference_path = tmp_path / "reference.parquet"
+        registered_reference_path = tmp_path / "derived" / "reference.parquet"
+        pa.parquet.write_table(
+            pa.Table.from_pylist([{"identifier": "00123", "label": "Alpha", "aliases": []}]),
+            reference_path,
+        )
+        registered_reference_path.write_bytes(reference_path.read_bytes())
+        reference_id = uuid4()
+        with engine.begin() as connection:
+            assets.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(reference_id),
+                    "dataset_ref": str(assets.get_asset(connection, input_id).dataset_id),
+                    "role": "original",
+                    "original_filename": reference_path.name,
+                    "media_type": "application/vnd.apache.parquet",
+                    "byte_size": reference_path.stat().st_size,
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "verification_evidence_ref": "synthetic-reference-verification",
+                    },
+                    "provenance_refs": ["source-record://synthetic-reference"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            assets.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(uuid4()),
+                    "asset_ref": str(reference_id),
+                    "storage_ref": str(output_storage_id),
+                    "relative_path": "reference.parquet",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "evidence_ref": "synthetic-reference-verification",
+                    },
+                },
+            )
+        reference_configuration = {
+            "contract_version": "1.0",
+            "kind": "silver_reference_alignment",
+            "columns": [],
+            "alignment": {
+                "rule_id": "urn:rule:registered",
+                "authority": "urn:authority:test",
+                "provenance": "urn:reference:test",
+                "structural_asset_id": str(structural["output_asset_id"]),
+                "references": [
+                    {
+                        "asset_id": str(reference_id),
+                        "version": "1",
+                        "namespace": "urn:test",
+                        "id_column": "identifier",
+                        "label_column": "label",
+                        "aliases_column": "aliases",
+                    }
+                ],
+                "rules": [
+                    {
+                        "rule_id": "identifier",
+                        "method": "identifier",
+                        "source_columns": ["code"],
+                        "reference_index": 0,
+                        "output_column": "canonical",
+                    }
+                ],
+            },
+        }
+        first = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=input_id,
+            output_storage_id=output_storage_id,
+            configuration=reference_configuration,
+        )
+        repeated = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=input_id,
+            output_storage_id=output_storage_id,
+            configuration=reference_configuration,
+        )
+        assert repeated["reused"] is True
+        assert repeated["execution_id"] == first["execution_id"]
+        changed_reference_path = tmp_path / "reference-v2.parquet"
+        registered_changed_reference_path = tmp_path / "derived" / "reference-v2.parquet"
+        pa.parquet.write_table(
+            pa.Table.from_pylist(
+                [{"identifier": "00123", "label": "Alpha revised", "aliases": []}]
+            ),
+            changed_reference_path,
+        )
+        registered_changed_reference_path.write_bytes(changed_reference_path.read_bytes())
+        changed_reference_id = uuid4()
+        with engine.begin() as connection:
+            assets.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(changed_reference_id),
+                    "dataset_ref": str(assets.get_asset(connection, input_id).dataset_id),
+                    "role": "original",
+                    "original_filename": changed_reference_path.name,
+                    "media_type": "application/vnd.apache.parquet",
+                    "byte_size": changed_reference_path.stat().st_size,
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(changed_reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": changed_reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "verification_evidence_ref": "synthetic-reference-v2-verification",
+                    },
+                    "provenance_refs": ["source-record://synthetic-reference-v2"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            assets.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(uuid4()),
+                    "asset_ref": str(changed_reference_id),
+                    "storage_ref": str(output_storage_id),
+                    "relative_path": "reference-v2.parquet",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(changed_reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": changed_reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "evidence_ref": "synthetic-reference-v2-verification",
+                    },
+                },
+            )
+        changed_configuration = {
+            **reference_configuration,
+            "alignment": {
+                **reference_configuration["alignment"],
+                "references": [
+                    {
+                        **reference_configuration["alignment"]["references"][0],
+                        "asset_id": str(changed_reference_id),
+                        "version": "2",
+                    }
+                ],
+            },
+        }
+        changed = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=input_id,
+            output_storage_id=output_storage_id,
+            configuration=changed_configuration,
+        )
+        assert changed["execution_id"] != first["execution_id"]
+        with engine.connect() as connection:
+            lineage = assets.get_processing_execution(connection, changed["execution_id"])
+        assert lineage is not None
+        assert lineage["result"]["reference_assets"][0]["asset_id"] == str(changed_reference_id)
+        assert (
+            lineage["result"]["reference_assets"][0]["sha256"]
+            == __import__("hashlib").sha256(changed_reference_path.read_bytes()).hexdigest()
+        )
+        assert source.read_bytes() == original
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+@pytest.mark.postgres
+def test_registered_two_stage_alignment_validates_intermediate_and_reuses_it(tmp_path: Path):
+    import pyarrow as pa
+
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    try:
+        assets, source_id, output_storage_id, source, original, structural_config = (
+            _registered_input(tmp_path, engine)
+        )
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == source_id)
+                .values(media_type="text/csv")
+            )
+        structural = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=source_id,
+            output_storage_id=output_storage_id,
+            configuration=structural_config,
+        )
+        intermediate_id = structural["output_asset_id"]
+        intermediate_path = (
+            tmp_path / "derived" / "silver" / f"{structural['result']['fingerprint']}.parquet"
+        )
+        reference_path = tmp_path / "reference.parquet"
+        registered_reference = tmp_path / "derived" / "reference.parquet"
+        pa.parquet.write_table(
+            pa.Table.from_pylist([{"identifier": "00123", "label": "Alpha", "aliases": []}]),
+            reference_path,
+        )
+        registered_reference.write_bytes(reference_path.read_bytes())
+        reference_id = uuid4()
+        with engine.begin() as connection:
+            assets.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(reference_id),
+                    "dataset_ref": str(assets.get_asset(connection, source_id).dataset_id),
+                    "role": "original",
+                    "original_filename": reference_path.name,
+                    "media_type": "application/vnd.apache.parquet",
+                    "byte_size": reference_path.stat().st_size,
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "verification_evidence_ref": "synthetic-reference-verification",
+                    },
+                    "provenance_refs": ["source-record://synthetic-reference"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            assets.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(uuid4()),
+                    "asset_ref": str(reference_id),
+                    "storage_ref": str(output_storage_id),
+                    "relative_path": "reference.parquet",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "observed_sha256": __import__("hashlib")
+                        .sha256(reference_path.read_bytes())
+                        .hexdigest(),
+                        "observed_byte_size": reference_path.stat().st_size,
+                        "verified_at": "2026-12-12T00:00:00Z",
+                        "evidence_ref": "synthetic-reference-verification",
+                    },
+                },
+            )
+        alignment_configuration = {
+            "contract_version": "1.0",
+            "kind": "silver_reference_alignment",
+            "columns": [],
+            "alignment": {
+                "rule_id": "urn:rule:two-stage",
+                "authority": "urn:authority:test",
+                "provenance": "urn:reference:test",
+                "structural_asset_id": str(intermediate_id),
+                "references": [
+                    {
+                        "asset_id": str(reference_id),
+                        "version": "1",
+                        "namespace": "urn:test",
+                        "id_column": "identifier",
+                        "label_column": "label",
+                        "aliases_column": "aliases",
+                    }
+                ],
+                "rules": [
+                    {
+                        "rule_id": "identifier",
+                        "method": "identifier",
+                        "source_columns": ["code"],
+                        "reference_index": 0,
+                        "output_column": "canonical",
+                    }
+                ],
+            },
+        }
+        original_configuration = __import__("copy").deepcopy(alignment_configuration)
+        first = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=source_id,
+            output_storage_id=output_storage_id,
+            configuration=alignment_configuration,
+        )
+        unknown_intermediate = __import__("copy").deepcopy(alignment_configuration)
+        unknown_intermediate["alignment"]["structural_asset_id"] = str(uuid4())
+        with pytest.raises(RegistryError, match="Structural Silver artifact"):
+            execute_silver(
+                assets,
+                engine.connect,
+                asset_id=source_id,
+                output_storage_id=output_storage_id,
+                configuration=unknown_intermediate,
+            )
+        with engine.begin() as connection:
+            registered_intermediate = assets.get_asset(connection, intermediate_id)
+            assert registered_intermediate is not None
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(relationships=[])
+            )
+        with pytest.raises(RegistryError, match="does not identify this source"):
+            execute_silver(
+                assets,
+                engine.connect,
+                asset_id=source_id,
+                output_storage_id=output_storage_id,
+                configuration=alignment_configuration,
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(relationships=list(registered_intermediate.relationships))
+            )
+            stale_integrity = dict(registered_intermediate.integrity)
+            stale_integrity["observed_sha256"] = "0" * 64
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(integrity=stale_integrity)
+            )
+        with pytest.raises(RegistryError, match="processing evidence is inconsistent"):
+            execute_silver(
+                assets,
+                engine.connect,
+                asset_id=source_id,
+                output_storage_id=output_storage_id,
+                configuration=alignment_configuration,
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(integrity=dict(registered_intermediate.integrity))
+            )
+            other_dataset_id = uuid4()
+            Registry().register(
+                connection,
+                "dataset",
+                {
+                    "contract_version": "1.0",
+                    "id": str(other_dataset_id),
+                    "kind": "dataset",
+                },
+            )
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(dataset_id=other_dataset_id)
+            )
+        with pytest.raises(RegistryError, match="same-dataset"):
+            execute_silver(
+                assets,
+                engine.connect,
+                asset_id=source_id,
+                output_storage_id=output_storage_id,
+                configuration=alignment_configuration,
+            )
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == intermediate_id)
+                .values(dataset_id=registered_intermediate.dataset_id)
+            )
+        repeated = execute_silver(
+            assets,
+            engine.connect,
+            asset_id=source_id,
+            output_storage_id=output_storage_id,
+            configuration=alignment_configuration,
+        )
+        assert alignment_configuration == original_configuration
+        assert first["asset_id"] == source_id
+        assert repeated["asset_id"] == source_id
+        assert repeated["reused"] is True
+        assert repeated["execution_id"] == first["execution_id"]
+        assert first["result"]["structural_asset"]["asset_id"] == str(intermediate_id)
+        assert (
+            first["result"]["structural_asset"]["sha256"] == structural["result"]["output_sha256"]
+        )
+        assert intermediate_path.exists()
+        assert source.read_bytes() == original
+        with engine.connect() as connection:
+            output_asset = assets.get_asset(connection, first["output_asset_id"])
+            processing = assets.get_processing_execution(connection, first["execution_id"])
+        assert output_asset is not None
+        assert {item["asset_ref"] for item in output_asset.relationships} == {
+            str(source_id),
+            str(intermediate_id),
+        }
+        assert processing is not None
+        assert processing["asset_id"] == source_id
+        assert (
+            processing["result"]["input_sha256"]
+            == __import__("hashlib").sha256(original).hexdigest()
+        )
+        assert processing["result"]["output_sha256"] == output_asset.integrity["observed_sha256"]
+        assert (
+            processing["result"]["structural_configuration_identity"]
+            == structural["result"]["configuration_identity"]
+        )
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+@pytest.mark.postgres
 @pytest.mark.parametrize("failure", ["database", "publication"])
 def test_registered_silver_failure_leaves_no_derived_asset_or_file(
     tmp_path: Path, monkeypatch, failure: str
@@ -481,3 +991,774 @@ def test_silver_cli_is_exposed():
         ]
     )
     assert parsed.silver_command == "run"
+
+
+def test_reference_alignment_preserves_identifiers_and_reports_duplicate_keys(tmp_path: Path):
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(
+        __import__("pyarrow").Table.from_pylist(
+            [{"code": "0012", "name": "Alpha"}, {"code": "9999", "name": "Else"}]
+        ),
+        source,
+    )
+    reference = __import__("pyarrow").Table.from_pylist(
+        [
+            {"identifier": "0012", "label": "Alpha", "aliases": ["First"]},
+            {"identifier": "0012", "label": "Alpha duplicate", "aliases": []},
+        ]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:codes:v1",
+            "authority": "urn:authority:test",
+            "provenance": "urn:provenance:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "identifier",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical_id",
+                }
+            ],
+        },
+    }
+    result = align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("code").to_pylist() == ["0012", "9999"]
+    assert table.column("canonical_id").to_pylist() == [None, None]
+    assert table.column("canonical_id_outcome").to_pylist() == ["ambiguous match", "unmatched"]
+    assert result["alignment_counts"] == {"ambiguous match": 1, "unmatched": 1}
+    assert len(result["alignment_evidence"]) == 2
+
+
+def test_alignment_indexes_are_order_independent_and_alias_collisions_are_ambiguous(tmp_path: Path):
+    source = tmp_path / "input.parquet"
+    pq.write_table(
+        __import__("pyarrow").Table.from_pylist([{"code": "0012"}, {"code": "x"}]), source
+    )
+    rows = [
+        {"identifier": "0012", "label": "Alpha", "aliases": ["x"]},
+        {"identifier": "0013", "label": "Beta", "aliases": ["x"]},
+    ]
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:source:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "alias",
+                    "method": "alias",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                    "candidate_limit": 10,
+                }
+            ],
+        },
+    }
+    outcomes = []
+    evidence_candidates = []
+    for position, ordered in enumerate((rows, list(reversed(rows)))):
+        target = tmp_path / f"aligned-{position}.parquet"
+        result = align_reference(
+            source, target, configuration, [__import__("pyarrow").Table.from_pylist(ordered)]
+        )
+        outcomes.append(result["alignment_counts"])
+        evidence_candidates.append(result["alignment_evidence"][0]["candidate_ids"])
+        table = pq.read_table(target)
+        assert table.column("canonical").to_pylist() == [None, None]
+        assert table.column("code").to_pylist() == ["0012", "x"]
+        assert table.column("canonical_outcome").to_pylist() == ["unmatched", "ambiguous match"]
+        assert result["alignment_evidence"][0]["record_ordinal"] == 1
+    assert outcomes[0] == outcomes[1]
+    assert evidence_candidates[0] == evidence_candidates[1]
+
+
+@pytest.mark.parametrize(
+    (
+        "method",
+        "source_values",
+        "reference_rows",
+        "reference_fields",
+        "expected_id",
+        "expected_status",
+    ),
+    [
+        (
+            "identifier",
+            ["0012"],
+            [{"identifier": "0012", "label": "Alpha", "aliases": []}],
+            {},
+            "0012",
+            "exact match",
+        ),
+        (
+            "label",
+            ["alpha"],
+            [{"identifier": "0012", "label": "Alpha", "aliases": []}],
+            {},
+            None,
+            "candidate match",
+        ),
+        (
+            "alias",
+            ["a"],
+            [{"identifier": "0012", "label": "Alpha", "aliases": ["a"]}],
+            {},
+            None,
+            "candidate match",
+        ),
+        (
+            "crosswalk",
+            ["external"],
+            [
+                {
+                    "identifier": "0012",
+                    "label": "Alpha",
+                    "external": "external",
+                    "predicate": "exact",
+                    "aliases": [],
+                }
+            ],
+            {"key_columns": ["external"], "mapping_predicate_column": "predicate"},
+            "0012",
+            "exact match",
+        ),
+        (
+            "composite",
+            ["SE", "0012"],
+            [
+                {
+                    "identifier": "0012",
+                    "label": "Alpha",
+                    "country": "SE",
+                    "local_code": "0012",
+                    "aliases": [],
+                }
+            ],
+            {"key_columns": ["country", "local_code"]},
+            "0012",
+            "exact match",
+        ),
+    ],
+)
+def test_alignment_methods_have_distinct_supported_semantics(
+    tmp_path: Path,
+    method,
+    source_values,
+    reference_rows,
+    reference_fields,
+    expected_id,
+    expected_status,
+):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "left": source_values[0],
+                    **({"right": source_values[1]} if len(source_values) > 1 else {}),
+                }
+            ]
+        ),
+        source,
+    )
+    reference = pa.Table.from_pylist(reference_rows)
+    reference_columns = ["left", "right"] if len(source_values) > 1 else ["left"]
+    rule = {
+        "rule_id": method,
+        "method": method,
+        "source_columns": reference_columns,
+        "reference_index": 0,
+        "output_column": "canonical",
+    }
+    if method == "composite":
+        rule["reference_key_columns"] = reference_fields["key_columns"]
+    specification = {
+        "asset_id": "00000000-0000-4000-8000-000000000001",
+        "version": "2026",
+        "namespace": "urn:scb:regions",
+        "id_column": "identifier",
+        "label_column": "label",
+        "aliases_column": "aliases",
+        **reference_fields,
+    }
+    result = align_reference(
+        source,
+        output,
+        {
+            "contract_version": "1.0",
+            "kind": "silver_reference_alignment",
+            "columns": [{"source": "left", "name": "left", "type": "string"}],
+            "alignment": {
+                "rule_id": "urn:rule:test",
+                "authority": "urn:scb",
+                "provenance": "urn:scb:2026",
+                "references": [specification],
+                "rules": [rule],
+                "max_evidence_rows": 0,
+            },
+        },
+        [reference],
+    )
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == [expected_id]
+    assert table.column("canonical_outcome").to_pylist() == [expected_status]
+    assert result["alignment_counts"] == {expected_status: 1}
+    assert result["alignment_evidence"] == []
+
+
+def test_alignment_conflicts_are_never_hidden_by_candidate_limit(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "source-x"}]), source)
+    reference = pa.Table.from_pylist(
+        [
+            {"identifier": "7", "label": "A", "predicate": "exact", "aliases": []},
+            {"identifier": "8", "label": "B", "predicate": "exact", "aliases": []},
+        ]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                    "key_columns": ["lookup"],
+                    "mapping_predicate_column": "predicate",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "xwalk",
+                    "method": "crosswalk",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "reference_key_columns": ["lookup"],
+                    "output_column": "canonical",
+                    "candidate_limit": 1,
+                }
+            ],
+        },
+    }
+    reference = pa.Table.from_pylist(
+        [{**row, "lookup": "source-x"} for row in reference.to_pylist()]
+    )
+    result = align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == [None]
+    assert table.column("canonical_outcome").to_pylist() == ["ambiguous match"]
+    assert result["alignment_counts"] == {"ambiguous match": 1}
+
+
+def test_scoped_label_match_remains_candidate_only(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"name": "Springfield"}]), source)
+    reference = pa.Table.from_pylist(
+        [
+            {
+                "identifier": "north-1",
+                "label": "Springfield",
+                "aliases": [],
+                "region": "north",
+            },
+            {
+                "identifier": "south-1",
+                "label": "Springfield",
+                "aliases": [],
+                "region": "south",
+            },
+        ]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "name", "name": "name", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:scoped-label",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                    "scope_column": "region",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "springfield",
+                    "method": "label",
+                    "source_columns": ["name"],
+                    "reference_index": 0,
+                    "scope": "north",
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    result = align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == [None]
+    assert table.column("canonical_outcome").to_pylist() == ["candidate match"]
+    assert result["alignment_counts"] == {"candidate match": 1}
+
+
+def test_alignment_evidence_tracks_multiline_csv_records_after_rejects_and_duplicates(
+    tmp_path: Path,
+):
+    import pyarrow as pa
+
+    source = tmp_path / "multiline.csv"
+    structural, aligned = tmp_path / "structural.parquet", tmp_path / "aligned.parquet"
+    original = (
+        b"preamble\ncode,score,label\n"
+        b'A,1,first\nB,not-an-integer,rejected\nA,1,first\nC,2,third\nD,3,"multi\nline"\n'
+    )
+    source.write_bytes(original)
+    structural_result = transform_csv(
+        source,
+        structural,
+        {
+            "contract_version": "1.0",
+            "kind": "silver_transformation",
+            "skip_rows": 1,
+            "batch_size": 1,
+            "invalid_records": "reject",
+            "duplicate_policy": "drop_exact",
+            "columns": [
+                {"source": "code", "name": "code", "type": "string"},
+                {"source": "score", "name": "score", "type": "int64"},
+                {"source": "label", "name": "label", "type": "string"},
+            ],
+        },
+    )
+    assert structural_result["input_rows"] == 5
+    assert structural_result["rejected_rows"] == 1
+    assert structural_result["duplicate_rows"] == 1
+    table = pq.read_table(structural)
+    assert table.column("__dataris_source_record_ordinal").to_pylist() == [1, 4, 5]
+    assert table.column("__dataris_source_line_start").to_pylist() == [3, 6, 7]
+    assert table.column("__dataris_source_line_end").to_pylist() == [3, 6, 8]
+
+    reference = pa.Table.from_pylist(
+        [
+            {"identifier": "A", "label": "Alpha", "aliases": []},
+            {"identifier": "C", "label": "Charlie", "aliases": []},
+        ]
+    )
+    result = align_reference(
+        structural,
+        aligned,
+        {
+            "contract_version": "1.0",
+            "kind": "silver_reference_alignment",
+            "columns": [],
+            "alignment": {
+                "rule_id": "urn:rule:multiline-evidence",
+                "authority": "urn:authority:test",
+                "provenance": "urn:reference:test",
+                "references": [
+                    {
+                        "asset_id": "00000000-0000-4000-8000-000000000001",
+                        "version": "1",
+                        "namespace": "urn:test",
+                        "id_column": "identifier",
+                        "label_column": "label",
+                        "aliases_column": "aliases",
+                    }
+                ],
+                "rules": [
+                    {
+                        "rule_id": "identifier",
+                        "method": "identifier",
+                        "source_columns": ["code"],
+                        "reference_index": 0,
+                        "output_column": "canonical",
+                    }
+                ],
+            },
+        },
+        [reference],
+    )
+    assert result["alignment_counts"] == {"exact match": 2, "unmatched": 1}
+    assert result["alignment_evidence"] == [
+        {
+            "record_ordinal": 5,
+            "source_record_kind": "csv_data_record",
+            "source_line_start": 7,
+            "source_line_end": 8,
+            "rule_id": "identifier",
+            "status": "unmatched",
+            "source_values": ["D"],
+            "candidate_ids": [],
+        }
+    ]
+    assert source.read_bytes() == original
+
+
+def test_reference_enrichment_requires_exact_identity(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "0012"}]), source)
+    reference = pa.Table.from_pylist(
+        [{"identifier": "0012", "label": "Alpha", "aliases": ["A"], "population": "100"}]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+            "enrichment_columns": [
+                {
+                    "reference_index": 0,
+                    "source_column": "population",
+                    "output_column": "reference_population",
+                }
+            ],
+        },
+    }
+    align_reference(source, output, configuration, [reference])
+    assert pq.read_table(output).column("reference_population").to_pylist() == ["100"]
+    configuration["alignment"]["rules"][0]["method"] = "label"
+    source.unlink()
+    pq.write_table(pa.Table.from_pylist([{"code": "alpha"}]), source)
+    align_reference(source, output.with_name("candidate.parquet"), configuration, [reference])
+    assert pq.read_table(output.with_name("candidate.parquet")).column(
+        "reference_population"
+    ).to_pylist() == [None]
+
+
+def test_alignment_evidence_ordinals_cross_batches_and_duplicate_records(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "missing"}] * 3), source, row_group_size=1)
+    reference = pa.Table.from_pylist([{"identifier": "0012", "label": "Alpha", "aliases": []}])
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "batch_size": 1,
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    result = align_reference(source, output, configuration, [reference])
+    assert [item["record_ordinal"] for item in result["alignment_evidence"]] == [1, 2, 3]
+    assert all(item["source_record_kind"] == "parquet_row" for item in result["alignment_evidence"])
+    assert result["alignment_counts"] == {"unmatched": 3}
+
+
+def test_alignment_evidence_cap_preserves_aggregate_counts(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "missing"}] * 3), source)
+    reference = pa.Table.from_pylist([{"identifier": "0012", "label": "Alpha", "aliases": []}])
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "max_evidence_rows": 1,
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    result = align_reference(source, output, configuration, [reference])
+    assert result["alignment_counts"] == {"unmatched": 3}
+    assert len(result["alignment_evidence"]) == 1
+    assert result["alignment_evidence_omitted"] == 2
+
+
+def test_identical_reference_duplicates_are_one_fact_and_namespace_is_isolated(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "0012"}]), source)
+    row = {"identifier": "0012", "label": "Alpha", "aliases": [], "namespace": "urn:test"}
+    reference = pa.Table.from_pylist([row, row, {**row, "namespace": "urn:other"}])
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == ["0012"]
+    assert table.column("code").to_pylist() == ["0012"]
+    assert table.column("canonical_outcome").to_pylist() == ["exact match"]
+
+
+def test_reference_namespace_mismatch_is_unmatched(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "0012"}]), source)
+    reference = pa.Table.from_pylist(
+        [{"identifier": "0012", "label": "Alpha", "aliases": [], "namespace": "urn:other"}]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == [None]
+    assert table.column("canonical_outcome").to_pylist() == ["unmatched"]
+
+
+def test_reference_index_limit_fails_before_output_creation(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "0012"}]), source)
+    reference = pa.Table.from_pylist([{"identifier": "0012", "label": "Alpha", "aliases": []}])
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "max_index_bytes": 1,
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "id",
+                    "method": "identifier",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    with pytest.raises(ValueError, match="capacity limit"):
+        align_reference(source, output, configuration, [reference])
+    assert not output.exists()
+
+
+def test_approximate_crosswalk_is_not_confirmed_identity(tmp_path: Path):
+    import pyarrow as pa
+
+    source, output = tmp_path / "input.parquet", tmp_path / "aligned.parquet"
+    pq.write_table(pa.Table.from_pylist([{"code": "external"}]), source)
+    reference = pa.Table.from_pylist(
+        [
+            {
+                "identifier": "0012",
+                "label": "Alpha",
+                "external": "external",
+                "predicate": "approximate",
+                "aliases": [],
+            }
+        ]
+    )
+    configuration = {
+        "contract_version": "1.0",
+        "kind": "silver_reference_alignment",
+        "columns": [{"source": "code", "name": "code", "type": "string"}],
+        "alignment": {
+            "rule_id": "urn:rule:test",
+            "authority": "urn:authority:test",
+            "provenance": "urn:reference:test",
+            "references": [
+                {
+                    "asset_id": "00000000-0000-4000-8000-000000000001",
+                    "version": "1",
+                    "namespace": "urn:test",
+                    "id_column": "identifier",
+                    "label_column": "label",
+                    "aliases_column": "aliases",
+                    "key_columns": ["external"],
+                    "mapping_predicate_column": "predicate",
+                }
+            ],
+            "rules": [
+                {
+                    "rule_id": "xwalk",
+                    "method": "crosswalk",
+                    "source_columns": ["code"],
+                    "reference_index": 0,
+                    "reference_key_columns": ["external"],
+                    "output_column": "canonical",
+                }
+            ],
+        },
+    }
+    align_reference(source, output, configuration, [reference])
+    table = pq.read_table(output)
+    assert table.column("canonical").to_pylist() == [None]
+    assert table.column("canonical_outcome").to_pylist() == ["unmatched"]
