@@ -79,6 +79,10 @@ dataris storage --database-config .\database.yml acquisition <acquisition-uuid> 
 
 `dataris bronze run` accepts a registered finalized asset, a validated Bronze YAML configuration, and a registered `derived_outputs` root that permits read/write access. The command rehashes a registered source location before and after processing, writes one portable JSON evidence bundle under `bronze/`, registers that bundle as a supporting-evidence asset, and persists the processing execution. Retrieve the stored result with `dataris bronze result`. A successful technical execution does not accept the dataset; stage outcomes and quality measurement scope remain explicit. The accepted processing contract currently marks reuse eligibility unknown, so equal fingerprints do not cause reuse.
 
+### Silver standardization
+
+`dataris silver run` converts a registered finalized CSV to a distinct registered Parquet derived asset using an explicit JSON or YAML configuration. PyArrow writes Zstandard-compressed Parquet in bounded batches. Structural and semantic runs have separate transformation identities. Semantic rules support explicit exact mappings, canonical concept identifiers, configured Unicode normalization, and Pint unit conversion; unknown and ambiguous values are never inferred. Processing evidence records original asset references and hashes, effective configuration, rule identity/version/authority/provenance, outcome counts, and separate quality and acceptance outcomes. Only CSV input and Parquet output are supported, and successful transformation does not establish Silver quality acceptance. See [Silver standardization](docs/silver-standardization.md) for configuration and limits.
+
 ```yaml
 contract_version: "1.0"
 kind: bronze_processing

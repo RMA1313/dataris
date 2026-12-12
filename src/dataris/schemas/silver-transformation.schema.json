@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/silver-transformation.schema.json",
+  "title": "Dataris Silver transformation configuration",
+  "type": "object",
+  "required": ["contract_version", "kind", "columns"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "kind": {"enum": ["silver_transformation", "silver_semantic_transformation"]},
+    "format": {"const": "parquet"},
+    "batch_size": {"type": "integer", "minimum": 1, "maximum": 1000000},
+    "skip_rows": {"type": "integer", "minimum": 0, "maximum": 100000},
+    "invalid_records": {"enum": ["fail", "reject"]},
+    "duplicate_policy": {"enum": ["preserve", "fail", "drop_exact"]},
+    "duplicate_tracking_limit": {"type": "integer", "minimum": 1, "maximum": 10000000},
+    "encoding": {"enum": ["preserve", "utf-8", "utf-8-sig"]},
+    "columns": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["source", "name", "type"], "properties": {"source": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "type": {"enum": ["string", "boolean", "int64", "float64", "decimal", "date", "timestamp"]}, "format": {"type": "string", "minLength": 1}, "decimal_precision": {"type": "integer", "minimum": 1, "maximum": 38}, "decimal_scale": {"type": "integer", "minimum": 0, "maximum": 38}, "null_values": {"type": "array", "items": {"type": "string"}}, "trim_whitespace": {"type": "boolean"}, "normalize_encoding": {"type": "boolean"}, "semantic": {"type": "object", "properties": {"rule_id": {"type": "string", "minLength": 1}, "rule_version": {"type": "string", "minLength": 1}, "authority": {"type": "string", "minLength": 1}, "provenance": {"type": "string", "minLength": 1}, "unicode_normalization": {"enum": ["NFC", "NFD", "NFKC", "NFKD"]}, "unmapped": {"enum": ["error", "preserve", "reject"]}, "mappings": {"type": "array", "items": {"type": "object", "required": ["source", "target", "match_type"], "properties": {"source": {"type": "string"}, "target": {"type": "string"}, "concept_id": {"type": "string"}, "match_type": {"enum": ["exact", "approximate"]}}, "additionalProperties": false}}, "source_unit": {"type": "string", "minLength": 1}, "target_unit": {"type": "string", "minLength": 1}}, "additionalProperties": false}}, "additionalProperties": false}}
+  },
+  "additionalProperties": false
+}

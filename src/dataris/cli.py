@@ -43,6 +43,7 @@ from dataris.reconciliation import (
     validate_configuration,
 )
 from dataris.registry import EntityKind, Registry, RegistryError
+from dataris.silver import execute_silver
 from dataris.transfer import RcloneTransfer, TransferError
 from dataris.validation import ContractError, SchemaRegistry
 from dataris.web_acquisition import (
@@ -177,6 +178,14 @@ def create_parser() -> argparse.ArgumentParser:
     bronze_result = bronze_commands.add_parser("result", help="retrieve a processing execution")
     bronze_result.add_argument("execution_id", type=UUID)
     add_json_option(bronze_result)
+    silver = commands.add_parser("silver", help="standardize registered CSV assets to Parquet")
+    silver.add_argument("--database-config", required=True, type=Path)
+    silver_commands = silver.add_subparsers(dest="silver_command", required=True)
+    silver_run = silver_commands.add_parser("run", help="write a derived Parquet asset")
+    silver_run.add_argument("asset_id", type=UUID)
+    silver_run.add_argument("--configuration", required=True, type=Path)
+    silver_run.add_argument("--output-storage-id", required=True, type=UUID)
+    add_json_option(silver_run)
     package = commands.add_parser("package", help="construct and inspect immutable packages")
     package.add_argument("--database-config", required=True, type=Path)
     package_commands = package.add_subparsers(dest="package_command", required=True)
@@ -304,6 +313,8 @@ def main() -> int:
         return _storage_command(arguments)
     if arguments.command == "bronze":
         return _bronze_command(arguments)
+    if arguments.command == "silver":
+        return _silver_command(arguments)
     if arguments.command == "package":
         return _package_command(arguments)
     if arguments.command == "delivery":
@@ -532,6 +543,35 @@ def _bronze_command(arguments) -> int:
         logging.getLogger("dataris.cli").error("Bronze operation failed; diagnostics sanitized")
         print(
             "Bronze operation failed; review identifiers, configuration, storage, and database.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _silver_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        configuration = load_validated_yaml(
+            arguments.configuration,
+            "https://dataris.invalid/schemas/silver-transformation.schema.json",
+        )
+        payload = execute_silver(
+            AssetRegistry(),
+            engine.connect,
+            asset_id=arguments.asset_id,
+            output_storage_id=arguments.output_storage_id,
+            configuration=configuration,
+        )
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0 if payload["status"] == "succeeded" else 1
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Silver operation failed; diagnostics sanitized")
+        print(
+            "Silver operation failed; review configuration, storage, asset, and database.",
             file=sys.stderr,
         )
         return 1

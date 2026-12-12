@@ -14,7 +14,8 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 COPY --from=build /build/dist /wheels
 RUN uv sync --locked --no-dev --no-install-project \
-    && uv pip install --python /opt/dataris/bin/python /wheels/*.whl \
+    && wheel_path="$(find /wheels -maxdepth 1 -name '*.whl' -print -quit)" \
+    && uv pip install --python /opt/dataris/bin/python "${wheel_path}[columnar]" \
     && rm -rf /wheels /root/.cache/uv \
     && groupadd --system dataris \
     && useradd --system --gid dataris --home-dir /home/dataris --create-home dataris \
