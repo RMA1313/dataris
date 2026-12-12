@@ -207,8 +207,16 @@ def acquire_api(
                 media = response.headers.get("content-type", "application/octet-stream").split(
                     ";", 1
                 )[0]
-                filename = f"api-{source_id}-{scope_key[:12]}-page-{page_number + 1}.bin"
-                rel = f"api/{source_id}/{scope_key[:12]}/{acquisition_id}/{page_number + 1:06d}.bin"
+                extension = {
+                    "text/csv": ".csv",
+                    "application/json": ".json",
+                    "application/x-ndjson": ".jsonl",
+                }.get(media.lower(), ".bin")
+                filename = f"api-{source_id}-{scope_key[:12]}-page-{page_number + 1}{extension}"
+                rel = (
+                    f"api/{source_id}/{scope_key[:12]}/{acquisition_id}/"
+                    f"{page_number + 1:06d}{extension}"
+                )
                 location_id = uuid4()
                 with connection_factory() as connection, connection.begin():
                     registry.register_asset(

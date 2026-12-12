@@ -106,6 +106,14 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path == "/csv":
+                body = b"id,value\r\n001,exact\r\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv; charset=iso-8859-1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path in {"/pages", "/page-two"}:
                 index = 0 if path == "/pages" else 1
                 if index == 0 and counts[path] == 1:
@@ -209,6 +217,15 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         assert (root / location.relative_path).read_bytes() == single_body
         assert asset.state == "finalized"
 
+        csv_body = b"id,value\r\n001,exact\r\n"
+        csv_page = run({"path": "/csv"})
+        with engine.connect() as connection:
+            csv_asset = registry.get_asset(connection, csv_page["pages"][0]["asset_id"])
+            csv_location = registry.list_locations(connection, csv_page["pages"][0]["asset_id"])[0]
+        assert csv_asset.original_filename.endswith(".csv")
+        assert csv_location.relative_path.endswith(".csv")
+        assert (root / csv_location.relative_path).read_bytes() == csv_body
+
         pages = run(
             {
                 "path": "/pages",
@@ -287,7 +304,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 .mappings()
                 .all()
             )
-            assert sum(row["status"] == "succeeded" for row in records) == 2
+            assert sum(row["status"] == "succeeded" for row in records) == 3
             assert any(row["status"] == "failed" for row in records)
             assert all(row["requested_url"].startswith(base_url) for row in records)
         # A snapshot request remains independent of the incremental checkpoint.
