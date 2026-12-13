@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-import pyarrow.parquet as pq
+try:
+    import pyarrow.parquet as pq
+except ImportError as error:
+    raise ImportError(
+        "Gold quality requires PyArrow. Install Dataris with `pip install dataris[columnar]`."
+    ) from error
 from sqlalchemy import select
 
 from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path

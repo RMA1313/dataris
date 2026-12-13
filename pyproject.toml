@@ -2,6 +2,9 @@
 name = "dataris"
 version = "0.1.0"
 description = "Agent-assisted data engineering engine for acquisition, preservation, processing, and delivery"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"]
+readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "jsonschema==4.25.1",
@@ -34,15 +37,32 @@ extra-vars = { HATCH_BUILD_CACHE = ".cache/hatch" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dataris"]
-
-[tool.hatch.build]
-include = ["src/dataris/migrations/**/*.py", "src/dataris/migrations/alembic.ini"]
+artifacts = ["src/dataris/migrations/**/*.py", "src/dataris/migrations/alembic.ini"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "src/dataris/schemas" = "src/dataris/schemas"
+"THIRD-PARTY-NOTICES.md" = "THIRD-PARTY-NOTICES.md"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/dataris", "schemas/*.examples.json", "schemas/openlineage-2.0.2.provenance.json", "README.md", "ARCHITECTURE.md", "AGENTS.md", "pyproject.toml"]
+include = [
+    "src/dataris",
+    "schemas/*.examples.json",
+    "schemas/openlineage-2.0.2.provenance.json",
+    "config/demonstrations/m13c/**",
+    "README.md",
+    "ARCHITECTURE.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "THIRD-PARTY-NOTICES.md",
+    "docs/README.md",
+    "docs/demonstration.md",
+    "docs/licensing-decision.md",
+    "docs/releases/0.1.0.md",
+    "airflow/README.md",
+    "LICENSE",
+    "NOTICE",
+    "pyproject.toml",
+]
 
 [dependency-groups]
 test = [

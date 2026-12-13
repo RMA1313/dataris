@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — proposed initial release
+## 0.1.0 — initial pre-release
 
 This release candidate contains the completed M00–M13 Dataris engineering engine at its documented acceptance boundaries.
 
@@ -10,5 +10,6 @@ This release candidate contains the completed M00–M13 Dataris engineering engi
 - Policy-based acceptance, packaging, authorized local publication, and retrieval of persisted execution and delivery evidence.
 - Optional Airflow orchestration, single-host Docker Compose deployment guidance, and documented backup/recovery procedures.
 - Synthetic M13-C demonstration fixtures and retained end-to-end operational evidence.
+- Apache-2.0 licensing for Dataris-owned software, with third-party dependencies declared for separate installation.
 
-The proposed version is 0.1.0. This is a pre-1.0 release candidate; the software license and public publication are pending owner decisions. See [release notes](docs/releases/0.1.0.md) for verification evidence and known boundaries.
+Version 0.1.0 is prepared as an early-stage pre-1.0 GitHub release under Apache-2.0. PyPI and public container registry publication are outside this release. See [release notes](docs/releases/0.1.0.md) for verification evidence and known boundaries.

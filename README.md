@@ -1,7 +1,7 @@
 # Dataris
 
 <p align="center">
-  <img src="assets/branding/logo.png" alt="Dataris" width="300">
+  <strong>Dataris</strong>
 </p>
 
 <p align="center">Collect · Preserve · Refine · Deliver</p>
@@ -125,8 +125,8 @@ The initial supported release boundary is a single-host, trusted-operator engine
 
 ## Release status
 
-The proposed initial version is **0.1.0**. The software license has not been selected and release artifacts are prepared locally only; no public release or package publication is claimed. See [CHANGELOG](CHANGELOG.md), [contribution guidance](CONTRIBUTING.md), [security reporting](SECURITY.md), and the [licensing decision brief](docs/licensing-decision.md).
+The initial pre-1.0 release target is **0.1.0**, under Apache-2.0 for publication as a GitHub pre-release. Python package indexes and container registries are not release channels. See [CHANGELOG](CHANGELOG.md), [contribution guidance](CONTRIBUTING.md), [security reporting](SECURITY.md), and the [licensing decision](docs/licensing-decision.md).
 
 ## License
 
-No software license has been selected. The project does not claim legal open source status. Public visibility of this repository does not grant redistribution rights.
+Dataris-owned software is licensed under [Apache-2.0](LICENSE). Third-party components retain their own terms; see [third-party notices](THIRD-PARTY-NOTICES.md). Synthetic demonstration data permission is documented separately.

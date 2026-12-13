@@ -28,6 +28,7 @@ from dataris.local_storage import (
     stage_stream,
 )
 from dataris.registry import RegistryError, distributions, sources
+from dataris.web_acquisition_worker import crawl_worker_entrypoint
 
 
 class _RequestBudgetMiddleware:
@@ -322,7 +323,7 @@ def discover_web_resources(
     temp_directory = tempfile.TemporaryDirectory(prefix="dataris-web-")
     output = context.Queue(maxsize=1)
     process = context.Process(
-        target=_crawl_worker, args=(seeds, limits, temp_directory.name, output)
+        target=crawl_worker_entrypoint, args=(seeds, limits, temp_directory.name, output)
     )
     process.start()
     try:

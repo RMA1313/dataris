@@ -18,8 +18,14 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import duckdb
-import pyarrow as pa
-import pyarrow.parquet as pq
+
+try:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+except ImportError as error:
+    raise ImportError(
+        "Gold integration requires PyArrow. Install Dataris with `pip install dataris[columnar]`."
+    ) from error
 from sqlalchemy import select
 
 from dataris.local_storage import (

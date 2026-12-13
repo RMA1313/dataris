@@ -9,9 +9,14 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
 
-import pyarrow as pa
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
+try:
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+except ImportError as error:
+    raise ImportError(
+        "Silver quality requires PyArrow. Install Dataris with `pip install dataris[columnar]`."
+    ) from error
 
 from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
 from dataris.quality import SUPPORTED_RULES, AssessmentContext, QualityRule

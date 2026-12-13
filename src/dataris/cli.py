@@ -32,8 +32,6 @@ from dataris.database import (
     transaction,
 )
 from dataris.execution import ExecutionContext, operation_boundary
-from dataris.gold import execute_integration
-from dataris.gold_quality import assess_registered_gold
 from dataris.local_storage import (
     inspect_location,
     inspect_registered_file,
@@ -50,8 +48,6 @@ from dataris.reconciliation import (
     validate_configuration,
 )
 from dataris.registry import EntityKind, Registry, RegistryError
-from dataris.silver import execute_silver
-from dataris.silver_quality import assess_registered_silver
 from dataris.transfer import RcloneTransfer, TransferError
 from dataris.validation import ContractError, SchemaRegistry
 from dataris.web_acquisition import (
@@ -589,6 +585,16 @@ def _storage_command(arguments) -> int:
 
 
 def _bronze_command(arguments) -> int:
+    if arguments.command == "silver" and arguments.silver_command in {"run", "quality"}:
+        try:
+            if arguments.silver_command == "run":
+                from dataris.silver import execute_silver
+            else:
+                from dataris.silver_quality import assess_registered_silver
+        except ImportError as error:
+            print(str(error), file=sys.stderr)
+            return 2
+
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
@@ -599,6 +605,8 @@ def _bronze_command(arguments) -> int:
             )
             status = payload["status"]
         elif arguments.command == "silver" and arguments.silver_command == "run":
+            from dataris.silver import execute_silver
+
             config = load_validated_yaml(
                 arguments.configuration,
                 "https://dataris.invalid/schemas/silver-transformation.schema.json",
@@ -612,6 +620,8 @@ def _bronze_command(arguments) -> int:
             )
             status = payload["status"]
         elif arguments.command == "silver" and arguments.silver_command == "quality":
+            from dataris.silver_quality import assess_registered_silver
+
             config = load_validated_yaml(
                 arguments.configuration,
                 "https://dataris.invalid/schemas/silver-quality.schema.json",
@@ -657,6 +667,13 @@ def _bronze_command(arguments) -> int:
 
 
 def _silver_command(arguments) -> int:
+    try:
+        from dataris.silver import execute_silver
+        from dataris.silver_quality import assess_registered_silver
+    except ImportError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
@@ -744,6 +761,13 @@ def _acceptance_command(arguments) -> int:
 
 
 def _gold_command(arguments) -> int:
+    try:
+        from dataris.gold import execute_integration
+        from dataris.gold_quality import assess_registered_gold
+    except ImportError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
