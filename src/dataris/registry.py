@@ -602,6 +602,33 @@ layer_acceptance_decisions = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("asset_id", "fingerprint", name="uq_layer_acceptance_fingerprint"),
 )
+data_product_versions = Table(
+    "data_product_versions",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("product_ref", Uuid(as_uuid=True), nullable=False),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("version", String(255), nullable=False),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column(
+        "acceptance_id",
+        Uuid(as_uuid=True),
+        ForeignKey("layer_acceptance_decisions.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("document", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("product_ref", "version", name="uq_data_product_version"),
+    UniqueConstraint("product_ref", "asset_id", name="uq_data_product_asset_version"),
+    Index("ix_data_product_product", "product_ref", "created_at"),
+)
 Index(
     "ix_processing_executions_reuse",
     processing_executions.c.asset_id,

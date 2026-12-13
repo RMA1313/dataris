@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID, uuid4
 
 import duckdb
 import pyarrow as pa
@@ -29,8 +29,8 @@ from dataris.local_storage import (
     inspect_file,
     resolve_local_path,
 )
+from dataris.processing_identity import processing_fingerprint
 from dataris.registry import layer_acceptance_decisions
-from schemas.processing_identity import processing_fingerprint
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -87,17 +87,14 @@ def execute_integration(
             "implementation": "dataris-gold-integration-v1",
         }
     )
-    definition_id = UUID(configuration["definition_id"])
-    logical_output_id = uuid5(NAMESPACE_URL, f"dataris:gold:{definition_id}:{fingerprint}")
-    run_id = uuid5(NAMESPACE_URL, f"dataris:gold-run:{definition_id}:{fingerprint}")
     with connection_factory() as connection:
         reusable = registry.find_reusable_processing_execution(
             connection,
-            asset_id=logical_output_id,
             fingerprint=fingerprint,
             configuration_identity=config_digest,
         )
     if reusable is not None:
+        logical_output_id = UUID(str(reusable["asset_id"]))
         with connection_factory() as connection:
             output_asset = registry.get_asset(connection, logical_output_id)
             output_locations = registry.list_locations(connection, logical_output_id)
@@ -126,9 +123,14 @@ def execute_integration(
                     break
         if not intact:
             raise IntegrationError("Prior Gold output has no intact registered location")
-        return {**reusable["result"], "status": "succeeded", "disposition": "reused"}
+        return {
+            **reusable["result"],
+            "configuration_sha256": config_digest,
+            "status": "succeeded",
+            "disposition": "reused",
+        }
 
-    operation_id = uuid5(NAMESPACE_URL, f"dataris:gold-stage:{definition_id}:{fingerprint}")
+    logical_output_id, run_id, operation_id = uuid4(), uuid4(), uuid4()
     staged = create_staging_file(output_root, operation_id=operation_id)
     started_at = datetime.now(UTC)
     started_clock = time.perf_counter()
@@ -212,7 +214,7 @@ def execute_integration(
             "contract_version": "1.0",
             "asset_id": str(logical_output_id),
             "role": "derived",
-            "original_filename": f"{definition_id}.parquet",
+            "original_filename": f"{configuration['definition_id']}.parquet",
             "media_type": "application/vnd.apache.parquet",
             "byte_size": inspection.observed_byte_size,
             "integrity": {"status": "unverified", "verification_scope": "none"},
@@ -222,7 +224,7 @@ def execute_integration(
         }
         location_document = {
             "contract_version": "1.0",
-            "location_id": str(uuid5(NAMESPACE_URL, f"dataris:gold-location:{fingerprint}")),
+            "location_id": str(uuid4()),
             "asset_ref": str(logical_output_id),
             "storage_ref": str(output_storage_id),
             "relative_path": f"gold/{logical_output_id}.parquet",
@@ -233,15 +235,15 @@ def execute_integration(
         with connection_factory() as connection, connection.begin():
             registry.register_asset(connection, output_document)
             registry.register_location(connection, location_document)
-            registry.start_processing_execution(
-                connection_factory,
-                execution_id=run_id,
-                asset_id=logical_output_id,
-                configuration_identity=config_digest,
-                fingerprint=fingerprint,
-                started_at=started_at,
-            )
         asset_registered = True
+        registry.start_processing_execution(
+            connection_factory,
+            execution_id=run_id,
+            asset_id=logical_output_id,
+            configuration_identity=config_digest,
+            fingerprint=fingerprint,
+            started_at=started_at,
+        )
         execution_recorded = True
         finalization = finalize_staged_asset(
             registry,
@@ -259,6 +261,7 @@ def execute_integration(
             "sha256": finalization.observed_sha256,
             "byte_size": finalization.observed_byte_size,
             "fingerprint": fingerprint,
+            "configuration_sha256": config_digest,
             "input_dependencies": dependency_payload,
             "source_lineage": dependency_payload,
             **metrics,
@@ -295,8 +298,8 @@ def execute_integration(
         if published_root is None:
             raise IntegrationError("Output storage root disappeared during publication")
         published_path = resolve_local_path(published_root, location_document["relative_path"])
-        os.chmod(published_path, 0o444)
         discard_staged_file(output_root, staged)
+        os.chmod(published_path, 0o444)
         return result
     except Exception as error:
         if execution_recorded:
@@ -325,7 +328,9 @@ def execute_integration(
                 if cleanup_root is not None:
                     for location in cleanup_locations:
                         if location.storage_id == output_storage_id:
-                            published = resolve_local_path(cleanup_root, location.relative_path)
+                            published = resolve_local_path(
+                                cleanup_root, location.relative_path, allow_missing=True
+                            )
                             if published.exists():
                                 os.chmod(published, 0o600)
                                 published.unlink()
@@ -345,7 +350,9 @@ def execute_integration(
                     locations = registry.list_locations(connection, logical_output_id)
                 if registered_root is not None:
                     published = any(
-                        resolve_local_path(registered_root, location.relative_path).exists()
+                        resolve_local_path(
+                            registered_root, location.relative_path, allow_missing=True
+                        ).exists()
                         for location in locations
                         if location.storage_id == output_storage_id
                     )
@@ -412,6 +419,7 @@ def _load_dependencies(
             if not matches:
                 raise IntegrationError("Input lacks applicable accepted Silver evidence")
             acceptance = matches[0]
+            _verify_acceptance_evidence(registry, connection, acceptance)
             expected_sha = asset.integrity.get("observed_sha256")
             locations = registry.list_locations(connection, asset_id)
             root_by_id = {
@@ -588,6 +596,9 @@ def _run_duckdb(
             metrics["filter_input_record_count"] = None
             metrics["filtered_record_count"] = 0
         return metrics
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
     finally:
         connection.close()
         shutil.rmtree(temp_directory, ignore_errors=True)
@@ -607,10 +618,6 @@ def _worker() -> int:
     return 0
 
 
-if __name__ == "__main__" and "--worker" in sys.argv:
-    raise SystemExit(_worker())
-
-
 def _build_query(configuration: Mapping[str, Any]) -> str:
     if configuration["operation"] == "union":
         branches = []
@@ -626,7 +633,13 @@ def _build_query(configuration: Mapping[str, Any]) -> str:
                         f"CAST({_ident(alias)}.{_ident(source)} AS {_sql_type(field)}) "
                         f"AS {_ident(field['name'])}"
                     )
-                    if source
+                    if isinstance(source, str)
+                    else (
+                        "CAST("
+                        + _expression({"op": "literal", "value": source["literal"]}, [])
+                        + f" AS {_sql_type(field)}) AS {_ident(field['name'])}"
+                    )
+                    if source is not None
                     else f"CAST(NULL AS {_sql_type(field)}) AS {_ident(field['name'])}"
                 )
             branches.append(
@@ -643,18 +656,25 @@ def _build_query(configuration: Mapping[str, Any]) -> str:
             f"{_ident(left['alias'])}.{_ident(lcol)} = {_ident(right['alias'])}.{_ident(rcol)}"
         )
     source = _join_source(configuration)
-    selected = [
-        f"{_expression(item['expression'], configuration['inputs'])} AS {_ident(item['name'])}"
-        for item in configuration["columns"]
-    ]
+    allow_lossy_casts = configuration.get("allow_lossy_casts", False)
+    selected = []
+    for item in configuration["columns"]:
+        expression = _expression(item["expression"], configuration["inputs"], allow_lossy_casts)
+        selected.append(f"{expression} AS {_ident(item['name'])}")
     where = ""
     if configuration.get("filters"):
         where = " WHERE " + " AND ".join(
-            _expression(item, configuration["inputs"]) for item in configuration["filters"]
+            _expression(
+                item, configuration["inputs"], configuration.get("allow_lossy_casts", False)
+            )
+            for item in configuration["filters"]
         )
     if configuration.get("group_by"):
         group = ", ".join(
-            _expression(item, configuration["inputs"]) for item in configuration["group_by"]
+            _expression(
+                item, configuration["inputs"], configuration.get("allow_lossy_casts", False)
+            )
+            for item in configuration["group_by"]
         )
         select = _compose_sql(
             "SELECT ", ", ".join(selected), " FROM ", source, where, " GROUP BY ", group
@@ -686,25 +706,40 @@ def _integration_metrics(
 ) -> dict[str, Any]:
     if configuration["operation"] == "union":
         total = sum(item["input_rows"] for item in inputs)
+        specifications = {item["alias"]: item for item in configuration["inputs"]}
         if output_count != total:
             raise IntegrationError("Union did not preserve every input record")
         compatible_fields: dict[str, str] = {}
         field_presence: dict[str, int] = {}
         for field in configuration["output_schema"]:
-            source_types = {
-                item["schema"][source]["type"]
-                for item in inputs
-                if (source := item["columns"].get(field["name"])) is not None
-            }
-            if source_types and source_types != {field["type"]}:
-                raise IntegrationError("Union source types differ from declared output type")
+            for item in inputs:
+                specification = specifications[item["alias"]]
+                source = specification["columns"].get(field["name"])
+                source_field = (
+                    specification["schema"][source]
+                    if isinstance(source, str)
+                    else {"type": _literal_type(source["literal"])}
+                    if source is not None
+                    else None
+                )
+                if (
+                    source_field is not None
+                    and source_field["type"] != field["type"]
+                    and not _cast_is_safe(source_field, field)
+                    and not configuration.get("allow_lossy_casts", False)
+                ):
+                    raise IntegrationError("Union source types differ from declared output type")
             compatible_fields[field["name"]] = field["type"]
             field_presence[field["name"]] = sum(
-                item["input_rows"] for item in inputs if field["name"] in item["columns"]
+                item["input_rows"]
+                for item in inputs
+                if field["name"] in specifications[item["alias"]]["columns"]
             )
         return {
             "matched_record_count": total,
             "unmatched_record_count": 0,
+            "rejected_record_count": 0,
+            "filtered_record_count": 0,
             "left_unmatched_record_count": 0,
             "right_unmatched_record_count": 0,
             "left_unmatched_input_record_count": 0,
@@ -816,6 +851,7 @@ def _integration_metrics(
         "joined_record_count": matched,
         "output_record_count": output_count,
         "unmatched_record_count": unmatched,
+        "rejected_record_count": 0,
         "left_unmatched_record_count": left_unmatched_input,
         "right_unmatched_record_count": right_unmatched_input,
         "left_unmatched_input_record_count": left_unmatched_input,
@@ -951,8 +987,10 @@ def _validate_configuration(configuration: Mapping[str, Any]) -> None:
                     "precision": expression.get("precision"),
                     "scale": expression.get("scale"),
                 }
-                if not configuration.get("allow_lossy_casts", False) and not _cast_is_safe(
-                    source_field, cast_field
+                if (
+                    not configuration.get("allow_lossy_casts", False)
+                    and not expression.get("allow_lossy", False)
+                    and not _cast_is_safe(source_field, cast_field)
                 ):
                     raise IntegrationError("Output conversion may be lossy")
                 if target["type"] != cast_field["type"] or (
@@ -973,7 +1011,7 @@ def _validate_configuration(configuration: Mapping[str, Any]) -> None:
             for output_name, input_name in item["columns"].items():
                 if output_name not in {field["name"] for field in configuration["output_schema"]}:
                     raise IntegrationError("Union mapping references an undeclared output field")
-                if input_name not in declared_schema:
+                if isinstance(input_name, str) and input_name not in declared_schema:
                     raise IntegrationError("Union mapping references an undeclared input field")
     if configuration["operation"] == "union":
         names = [field["name"] for field in configuration["output_schema"]]
@@ -990,36 +1028,35 @@ def _validate_configuration(configuration: Mapping[str, Any]) -> None:
             }
             if target_nonnull - mapped_output:
                 raise IntegrationError("Union mapping leaves a required output field null")
-            source_fields = set(item.get("schema", {}))
-            if source_fields - set(item["columns"].values()):
-                raise IntegrationError("Union mapping omits declared input fields")
-            if target_nonnull.intersection(item["columns"]) != target_nonnull:
+            if target_nonnull.intersection(mapped_output) != target_nonnull:
                 raise IntegrationError("Union mapping omits required output fields")
-            if set(item["columns"].values()) - set(item.get("schema", {})):
-                raise IntegrationError("Union mapping references undeclared input fields")
             for output_name, input_name in item["columns"].items():
-                source_type = item["schema"][input_name]["type"]
+                source_field = (
+                    item["schema"][input_name]
+                    if isinstance(input_name, str)
+                    else {"type": _literal_type(input_name["literal"])}
+                )
+                source_type = source_field["type"]
                 output_type = next(
                     field["type"]
                     for field in configuration["output_schema"]
                     if field["name"] == output_name
                 )
                 if source_type != output_type:
-                    source_physical = item["schema"][input_name]
                     target_field = next(
                         field
                         for field in configuration["output_schema"]
                         if field["name"] == output_name
                     )
-                    if not _cast_is_safe(source_physical, target_field):
+                    if not _cast_is_safe(source_field, target_field):
                         if not configuration.get("allow_lossy_casts", False):
                             raise IntegrationError(
                                 "Union field type changes require explicit permission"
                             )
                         if source_type == "decimal" and target_field["type"] == "decimal":
-                            if target_field["scale"] < source_physical["scale"]:
+                            if target_field["scale"] < source_field.get("scale", 0):
                                 raise IntegrationError("Union conversion may round decimal values")
-                            if target_field["precision"] < source_physical["precision"]:
+                            if target_field["precision"] < source_field.get("precision", 38):
                                 raise IntegrationError("Union decimal conversion may overflow")
     if configuration["operation"] == "join":
         names = [column["name"] for column in configuration["columns"]]
@@ -1086,14 +1123,90 @@ def _acceptance_applies(
         or policy.get("scope", "intrinsic") != scope["scope"]
     ):
         return False
+    expected_policy_ref = scope.get("policy_ref")
+    expected_policy_version = scope.get("policy_version")
+    expected_dependencies = sorted(scope.get("reference_dependencies", []))
+    policy_dependencies = sorted(policy.get("reference_dependencies", []))
+    if (
+        (expected_policy_ref is not None and decision.get("policy_ref") != expected_policy_ref)
+        or (
+            expected_policy_version is not None
+            and decision.get("policy_version") != expected_policy_version
+        )
+        or evidence.get("reference_dependencies") != policy_dependencies
+        or (
+            scope.get("reference_dependencies") is not None
+            and policy_dependencies != expected_dependencies
+        )
+    ):
+        return False
+    quality_id = evidence.get("quality_evidence_id")
+    quality_sha = evidence.get("quality_evidence_sha256")
+    quality_fingerprint = evidence.get("quality_assessment_fingerprint")
+    assessments = evidence.get("quality_assessments")
+    if (
+        not isinstance(quality_id, str)
+        or decision.get("assessment_refs") != [quality_id]
+        or not isinstance(quality_sha, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", quality_sha)
+        or not isinstance(quality_fingerprint, str)
+        or not re.fullmatch(r"[a-f0-9]{64}", quality_fingerprint)
+        or not isinstance(assessments, Mapping)
+    ):
+        return False
+    required = policy.get("required_quality_rules", [])
+    if (
+        not isinstance(required, list)
+        or not required
+        or any(
+            not isinstance(assessments.get(rule), Mapping)
+            or assessments[rule].get("execution") != "succeeded"
+            or assessments[rule].get("applicability") != "applicable"
+            or assessments[rule].get("result") != "pass"
+            for rule in required
+        )
+    ):
+        return False
     if scope["scope"] == "project_fitness":
         project_ref = scope.get("project_ref")
         return (
             decision.get("project_ref") == project_ref
             and bool(evidence.get("policy_authorization_ref"))
+            and evidence.get("policy_authorization_ref") == policy.get("authorization_ref")
             and evidence.get("project_ref") == project_ref
         )
     return decision.get("project_ref") is None
+
+
+def _verify_acceptance_evidence(
+    registry: Any, connection: Any, decision: Mapping[str, Any]
+) -> None:
+    evidence = decision["evidence"]
+    evidence_id = UUID(evidence["quality_evidence_id"])
+    quality_asset = registry.get_asset(connection, evidence_id)
+    if (
+        quality_asset is None
+        or quality_asset.role != "supporting_evidence"
+        or quality_asset.state != "finalized"
+        or quality_asset.integrity.get("observed_sha256") != evidence["quality_evidence_sha256"]
+    ):
+        raise IntegrationError("Accepted Silver quality evidence is missing or stale")
+    for location in registry.list_locations(connection, evidence_id):
+        if location.availability != "available" or location.integrity_status != "verified":
+            continue
+        root = registry.get_storage_root(connection, location.storage_id)
+        if root is None or root.configuration["access"]["read"] != "allowed":
+            continue
+        try:
+            observed = inspect_file(resolve_local_path(root, location.relative_path))
+        except (OSError, RuntimeError):
+            continue
+        if (
+            observed.observed_sha256 == evidence["quality_evidence_sha256"]
+            and observed.observed_byte_size == quality_asset.byte_size
+        ):
+            return
+    raise IntegrationError("Accepted Silver quality evidence has no intact registered location")
 
 
 def _contains_aggregate(expression: Mapping[str, Any]) -> bool:
@@ -1148,8 +1261,26 @@ def _expression_type(expression: Mapping[str, Any], inputs: list[Mapping[str, An
     return None
 
 
+def _literal_type(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "int64"
+    if isinstance(value, float):
+        return "float64"
+    if isinstance(value, Decimal):
+        return "decimal"
+    if isinstance(value, str):
+        return "string"
+    raise IntegrationError("Unsupported union literal")
+
+
 def _cast_is_safe(source: Mapping[str, Any], target: Mapping[str, Any]) -> bool:
     source_type, target_type = source["type"], target["type"]
+    if source_type == "null":
+        return True
     if source_type == target_type:
         if source_type != "decimal":
             return True
@@ -1166,7 +1297,11 @@ def _cast_is_safe(source: Mapping[str, Any], target: Mapping[str, Any]) -> bool:
     return source_type == "int32" and target_type == "int64"
 
 
-def _expression(expression: Mapping[str, Any], inputs: list[Mapping[str, Any]]) -> str:
+def _expression(
+    expression: Mapping[str, Any],
+    inputs: list[Mapping[str, Any]],
+    allow_lossy_casts: bool = False,
+) -> str:
     operation = expression["op"]
     if operation == "column":
         alias = expression["input"]
@@ -1198,15 +1333,15 @@ def _expression(expression: Mapping[str, Any], inputs: list[Mapping[str, Any]]) 
         argument = (
             "*"
             if function == "count" and expression.get("input") is None
-            else _expression(expression["input"], inputs)
+            else _expression(expression["input"], inputs, allow_lossy_casts)
         )
         return f"{function.upper()}({argument})"
     if operation == "arithmetic":
         operator = expression["operator"]
         if operator not in {"+", "-", "*", "/"}:
             raise IntegrationError("Unsupported derived expression operator")
-        left = _expression(expression["left"], inputs)
-        right = _expression(expression["right"], inputs)
+        left = _expression(expression["left"], inputs, allow_lossy_casts)
+        right = _expression(expression["right"], inputs, allow_lossy_casts)
         return f"({left} {operator} {right})"
     if operation == "cast":
         source_type = _expression_type(expression["input"], inputs)
@@ -1220,8 +1355,10 @@ def _expression(expression: Mapping[str, Any], inputs: list[Mapping[str, Any]]) 
             "precision": expression.get("precision"),
             "scale": expression.get("scale"),
         }
-        if not _cast_is_safe(source_field, target_field) and not expression.get(
-            "allow_lossy", False
+        if (
+            not _cast_is_safe(source_field, target_field)
+            and not expression.get("allow_lossy", False)
+            and not allow_lossy_casts
         ):
             raise IntegrationError("Expression cast may be lossy")
         cast_type = _sql_type(
@@ -1231,7 +1368,7 @@ def _expression(expression: Mapping[str, Any], inputs: list[Mapping[str, Any]]) 
                 "scale": expression.get("scale"),
             }
         )
-        return f"CAST({_expression(expression['input'], inputs)} AS {cast_type})"
+        return f"CAST({_expression(expression['input'], inputs, allow_lossy_casts)} AS {cast_type})"
     raise IntegrationError("Unsupported expression")
 
 
@@ -1355,3 +1492,7 @@ def _peak_memory_bytes() -> int | None:
         return None
     except (AttributeError, OSError):
         return None
+
+
+if __name__ == "__main__" and "--worker" in sys.argv:
+    raise SystemExit(_worker())

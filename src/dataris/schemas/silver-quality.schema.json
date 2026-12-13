@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dataris.invalid/schemas/silver-quality.schema.json",
-  "title": "Silver Parquet quality configuration",
+  "title": "Registered Parquet quality configuration",
   "type": "object",
   "required": ["contract_version", "kind", "policy_ref", "policy_version"],
   "properties": {
     "contract_version": {"const": "1.0"},
-    "kind": {"const": "silver_quality"},
+    "kind": {"enum": ["silver_quality", "gold_quality"]},
     "policy_ref": {"type": "string", "minLength": 1},
     "policy_version": {"type": "string", "minLength": 1},
     "input_asset_id": {"type": "string", "format": "uuid"},

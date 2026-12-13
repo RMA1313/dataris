@@ -284,7 +284,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0010_layer_acceptance"
+                == "0012_product_version_index"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -314,7 +314,14 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "delivery_publications",
                 "delivery_attempts",
                 "layer_acceptance_decisions",
+                "data_product_versions",
             }
+            assert any(
+                item["name"] == "ix_data_product_product"
+                for item in inspect(connection).get_indexes(
+                    "data_product_versions", schema=empty_schema
+                )
+            )
         environment["DATARIS_DATABASE_SCHEMA"] = schema
         for arguments in (
             ["upgrade", "0002_core_registry"],
@@ -378,8 +385,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0010_layer_acceptance"
+            assert revision == "0012_product_version_index"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
+            assert "data_product_versions" in inspector.get_table_names(schema=schema)
+            assert any(
+                item["name"] == "ix_data_product_product"
+                for item in inspector.get_indexes("data_product_versions", schema=schema)
+            )
             assert any(
                 item["name"] == "uq_layer_acceptance_fingerprint"
                 for item in inspector.get_unique_constraints(
@@ -445,7 +457,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 26
+            assert rows == 27
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

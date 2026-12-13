@@ -354,18 +354,20 @@ class AssetRegistry:
         self,
         connection: Connection,
         *,
-        asset_id: UUID,
+        asset_id: UUID | None = None,
         fingerprint: str,
         configuration_identity: str,
     ) -> Mapping[str, Any] | None:
+        criteria = [
+            processing_executions.c.fingerprint == fingerprint,
+            processing_executions.c.configuration_identity == configuration_identity,
+            processing_executions.c.status == "succeeded",
+        ]
+        if asset_id is not None:
+            criteria.append(processing_executions.c.asset_id == asset_id)
         rows = connection.execute(
             select(processing_executions)
-            .where(
-                processing_executions.c.asset_id == asset_id,
-                processing_executions.c.fingerprint == fingerprint,
-                processing_executions.c.configuration_identity == configuration_identity,
-                processing_executions.c.status == "succeeded",
-            )
+            .where(*criteria)
             .order_by(processing_executions.c.completed_at.desc())
         ).mappings()
         for row in rows:

@@ -143,6 +143,19 @@ def assess_registered_silver(
         ],
         "violations": violations,
     }
+    payload["fingerprint"] = hashlib.sha256(
+        json.dumps(
+            {
+                "asset_id": payload["asset_id"],
+                "input_sha256": payload["input_sha256"],
+                "policy_ref": payload["policy_ref"],
+                "policy_version": payload["policy_version"],
+                "assessments": payload["assessments"],
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
     violations_by_ref = {item["rule_ref"]: item["violations"] for item in payload["violations"]}
     for assessment in payload["assessments"]:
         assessment["evidence_refs"] = ["quality-evidence:pending"]
@@ -266,6 +279,23 @@ def _parquet_rule(
             0 if passed else 1,
             unit="fields",
         ), ([] if passed else [{"field": name, "type": str(field.type)}])
+    if rule.kind == "allowed_values":
+        values = source.read(columns=[name])[name].combine_chunks()
+        allowed = params.get("values", [])
+        invalid = _COMPUTE.invert(_COMPUTE.is_in(values, value_set=pa.array(allowed)))
+        count = (
+            _COMPUTE.sum(_COMPUTE.cast(_COMPUTE.fill_null(invalid, True), pa.int64())).as_py() or 0
+        )
+        return _assessment(
+            context,
+            rule,
+            "pass" if count == 0 else "fail",
+            row_count,
+            "Exact Arrow membership evaluation over the complete column.",
+            row_count,
+            "exact",
+            count,
+        ), []
     if rule.kind == "unique":
         if row_count > configuration.get("max_unique_rows", 1_000_000):
             return _unknown(context, rule, "Uniqueness row budget exceeded."), []
@@ -580,7 +610,8 @@ def _persist(
         SchemaRegistry().validate(_ASSESSMENT, assessment)
     artifact_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(artifact_bytes).hexdigest()
-    rel = f"silver-quality/{execution_id}.json"
+    kind = payload.get("kind", "silver_quality")
+    rel = f"{kind.replace('_', '-')}/{execution_id}.json"
     path = resolve_local_path(target, rel, allow_missing=True)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as stream:
@@ -594,7 +625,7 @@ def _persist(
                 {
                     "contract_version": "1.0",
                     "asset_id": str(asset_id),
-                    "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
+                    **({"dataset_ref": str(asset.dataset_id)} if asset.dataset_id else {}),
                     "role": "supporting_evidence",
                     "original_filename": path.name,
                     "media_type": "application/json",
@@ -641,19 +672,12 @@ def _persist(
         "asset_id": payload["asset_id"],
         "input_asset_id": payload["input_asset_id"],
         "input_sha256": payload["input_sha256"],
-        "fingerprint": hashlib.sha256(
-            json.dumps(
-                {
-                    "asset_id": payload["asset_id"],
-                    "input_sha256": payload["input_sha256"],
-                    "policy_ref": payload["policy_ref"],
-                    "policy_version": payload["policy_version"],
-                    "assessments": payload["assessments"],
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest(),
+        "fingerprint": payload["fingerprint"],
+        "integration_execution_id": payload.get("integration_execution_id"),
+        "integration_configuration_sha256": payload.get("integration_configuration_sha256"),
+        "dependency_fingerprint": payload.get("dependency_fingerprint"),
+        "evaluation_coverage": payload.get("evaluation_coverage"),
+        "kind": payload.get("kind", "silver_quality"),
         "assessments": payload["assessments"],
         "result": "unknown"
         if any(a["result"] == "unknown" for a in payload["assessments"])

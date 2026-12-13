@@ -1,0 +1,19 @@
+{
+  "dag_id": "dataris_gold_nasa_temperature_comparison",
+  "schedule": null,
+  "workflow_kind": "gold",
+  "project_id": "7bff65d4-c8b9-4e15-ae5c-d857379c96ff",
+  "gold_config": "/opt/airflow/config/t08-nasa-gistemp-annual-union-dependency-v2.json",
+  "gold_quality_config": "/opt/airflow/gold-config/nasa-temperature-comparison-quality.json",
+  "gold_acceptance_policy": "/opt/airflow/gold-config/nasa-temperature-comparison-acceptance.json",
+  "product_config": "/opt/airflow/gold-config/nasa-temperature-comparison-product.json",
+  "output_storage_id": "277241f7-17fa-478a-ba8f-181e88ef87e7",
+  "evidence_storage_id": "277241f7-17fa-478a-ba8f-181e88ef87e7",
+  "destination_id": null,
+  "delivery_restriction": "rights check pending",
+  "retry_limit": 1,
+  "retry_delay_seconds": 30,
+  "task_timeout_seconds": 1800,
+  "pool": "dataris_io",
+  "pool_slots": 1
+}

@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "kind": "data_product",
+  "product_ref": "a28ff8bc-9d2d-48a1-9c07-9a85c819dd99",
+  "project_ref": "7bff65d4-c8b9-4e15-ae5c-d857379c96ff",
+  "purpose": "Compare two related NASA GISTEMP v4 annual global temperature-anomaly series while preserving source-series identity.",
+  "intended_use": "Analytical comparison of the NASA global annual J-D series and the zonal table Glob aggregate on a shared 1951–1980 baseline; the union is not an independent geographic sample or an additional independent measurement.",
+  "output_schema": [
+    {"name": "year", "type": "int64", "nullable": false},
+    {"name": "source_series", "type": "string", "nullable": false},
+    {"name": "geographic_grain", "type": "string", "nullable": false},
+    {"name": "anomaly_f", "type": "decimal128(7, 3)", "nullable": false}
+  ],
+  "grain": "one annual temperature anomaly per year and explicitly named source series; both rows refer to global measurement scope.",
+  "input_dependencies": [
+    {"asset_id": "e3f0d1ed-878f-4308-9a45-dbf2f70b9dcd", "acceptance_id": "91c9fed5-c5ad-5d50-bd32-04d0c92ea681"},
+    {"asset_id": "e6708653-db3f-4e6f-872f-996dc3cf5770", "acceptance_id": "f5164eea-366b-5ec6-b69e-7307763c4ca2"}
+  ],
+  "integration_policy": {"definition_id": "f90e827a-95da-49dd-8106-82f3e6221402", "configuration": "t08-nasa-gistemp-annual-union-dependency-v2.json", "operation": "tagged_union"},
+  "quality_policy": {"policy_ref": "urn:dataris:m12:nasa-global-series-comparison-quality", "policy_version": "1"},
+  "access_limitations": ["Redistribution is not enabled for this M12 product until NASA rights evidence and project delivery authorization are verified for the Gold product."]
+}

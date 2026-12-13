@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dataris.invalid/schemas/gold-quality-evidence.schema.json",
+  "title": "Gold integration quality evidence",
+  "type": "object",
+  "required": ["contract_version", "kind", "policy_ref", "policy_version", "asset_id", "input_asset_id", "input_sha256", "integration_execution_id", "integration_configuration_sha256", "input_dependencies", "record_count", "dependency_evidence", "assessments", "evaluation_coverage", "dependency_fingerprint", "result", "fingerprint", "evaluated_at"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "kind": {"const": "gold_quality"},
+    "policy_ref": {"type": "string", "minLength": 1},
+    "policy_version": {"type": "string", "minLength": 1},
+    "asset_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "input_asset_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "input_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "integration_execution_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
+    "integration_configuration_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "input_dependencies": {"type": "array"},
+    "record_count": {"type": "integer", "minimum": 0},
+    "dependency_evidence": {"type": ["object", "null"]},
+    "assessments": {"type": "array", "items": {"$ref": "quality-assessment.schema.json"}},
+    "evaluation_coverage": {"type": "object"},
+    "dependency_fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "result": {"enum": ["pass", "fail", "unknown"]},
+    "fingerprint": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "evaluated_at": {"type": "string", "format": "date-time"},
+    "unsupported_rules": {"type": "array"},
+    "violations": {"type": "array"}
+  },
+  "additionalProperties": false
+}

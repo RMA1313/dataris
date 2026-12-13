@@ -65,6 +65,216 @@ def _workflow_configuration(context: dict[str, Any]) -> dict[str, Any]:
     return context.get("workflow_settings", settings)
 
 
+def run_gold_integration(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    config = _workflow_configuration({**context, "workflow_settings": workflow_settings})
+    result = _run_cli(
+        "gold",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "integrate",
+        "--configuration",
+        config["gold_config"],
+        "--output-storage-id",
+        config["output_storage_id"],
+    )
+    if result.get("status") != "succeeded" or not result.get("asset_id"):
+        raise AirflowException("Gold integration did not produce a registered output")
+    return result
+
+
+def assess_gold_quality(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    config = workflow_settings
+    integrated = context["ti"].xcom_pull(task_ids="gold_integration")
+    result = _run_quality_cli(
+        "gold",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "quality",
+        integrated["asset_id"],
+        "--configuration",
+        config["gold_quality_config"],
+        "--evidence-storage-id",
+        config["evidence_storage_id"],
+        "--integration-execution-id",
+        integrated["execution_id"],
+        "--integration-configuration",
+        config["gold_config"],
+    )
+    required = {
+        item["rule_ref"] for item in _read_json(config["gold_quality_config"]).get("rules", [])
+    }
+    actual = {item.get("rule_ref") for item in result.get("assessments", [])}
+    if not required.issubset(actual):
+        raise AirflowException("Gold quality evidence does not cover every configured requirement")
+    if result.get("result") != "pass":
+        raise AirflowException("Gold quality requirements are not all passing")
+    return result
+
+
+def accept_gold(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    config = workflow_settings
+    integrated = context["ti"].xcom_pull(task_ids="gold_integration")
+    quality = context["ti"].xcom_pull(task_ids="gold_quality")
+    result = _run_acceptance_cli(
+        "acceptance",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "evaluate",
+        integrated["asset_id"],
+        integrated["execution_id"],
+        "--quality-evidence-id",
+        quality["assessment_asset_id"],
+        "--policy",
+        config["gold_acceptance_policy"],
+    )
+    if result.get("decision") != "accepted":
+        raise AirflowException("Gold acceptance decision is blocked or rejected")
+    return result
+
+
+def register_gold_product(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    integrated = context["ti"].xcom_pull(task_ids="gold_integration")
+    acceptance = context["ti"].xcom_pull(task_ids="gold_acceptance")
+    product = _read_json(workflow_settings["product_config"])
+    if workflow_settings.get("delivery_restriction"):
+        product["delivery_policy"] = {
+            "status": "restricted",
+            "reason": workflow_settings["delivery_restriction"],
+        }
+        temporary_directory = tempfile.TemporaryDirectory(prefix="dataris-gold-product-")
+        product_path = Path(temporary_directory.name) / "product.json"
+        product_path.write_text(json.dumps(product), encoding="utf-8")
+    else:
+        temporary_directory = None
+        product_path = Path(workflow_settings["product_config"])
+    try:
+        result = _run_cli(
+            "product",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "register",
+            "--configuration",
+            str(product_path),
+            "--asset-id",
+            integrated["asset_id"],
+            "--acceptance-id",
+            acceptance["acceptance_id"],
+        )
+    finally:
+        if temporary_directory:
+            temporary_directory.cleanup()
+    return result
+
+
+def package_gold_product(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    integrated = context["ti"].xcom_pull(task_ids="gold_integration")
+    product = context["ti"].xcom_pull(task_ids="register_product")
+    subject = {
+        "kind": "data_product",
+        "id": product["product_ref"],
+        "version": product["version"],
+        "layer": "Gold",
+        "acceptance_ref": product["acceptance_id"],
+    }
+    with tempfile.TemporaryDirectory(prefix="dataris-gold-package-") as directory:
+        subject_path = Path(directory) / "subject.json"
+        subject_path.write_text(json.dumps(subject), encoding="utf-8")
+        result = _run_cli(
+            "package",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "build",
+            "--project-id",
+            workflow_settings["project_id"],
+            "--subject",
+            str(subject_path),
+            "--asset-id",
+            integrated["asset_id"],
+            "--destination-root",
+            workflow_settings.get("package_root", "/var/lib/dataris/packages"),
+        )
+    if result.get("validation", {}).get("valid") is not True:
+        raise AirflowException("Registered Gold product package did not validate")
+    return {"package_id": result["package_id"], "validation": result["validation"]}
+
+
+def publish_gold_product(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    product = context["ti"].xcom_pull(task_ids="register_product")
+    package = context["ti"].xcom_pull(task_ids="package_product")
+    policy = product.get("delivery_policy") or {}
+    destination_id = workflow_settings.get("destination_id")
+    if policy.get("status") != "permitted" or not destination_id:
+        return {
+            "status": "restricted",
+            "destination_id": destination_id,
+            "reason": policy.get("reason") or workflow_settings.get("delivery_restriction"),
+        }
+    subject = {
+        "kind": "data_product",
+        "id": product["product_ref"],
+        "version": product["version"],
+        "layer": "Gold",
+        "acceptance_ref": product["acceptance_id"],
+    }
+    with tempfile.TemporaryDirectory(prefix="dataris-gold-delivery-") as directory:
+        subject_path = Path(directory) / "subject.json"
+        subject_path.write_text(json.dumps(subject), encoding="utf-8")
+        result = _run_cli(
+            "delivery",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "publish",
+            package["package_id"],
+            destination_id,
+            "--subject",
+            str(subject_path),
+        )
+    if result.get("outcome") not in {"succeeded", "no_change"}:
+        raise AirflowException("Dataris did not confirm Gold product publication")
+    return {"publication_id": result["publication_id"], "status": result["outcome"]}
+
+
+def retrieve_gold_product(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
+    product = _read_json(workflow_settings["product_config"])
+    versions = _run_cli(
+        "product",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "show",
+        product["product_ref"],
+    )
+    if not versions:
+        raise AirflowException("Registered Gold product has no retrievable versions")
+    registered = context["ti"].xcom_pull(task_ids="register_product")
+    package = context["ti"].xcom_pull(task_ids="package_product")
+    package_record = _run_cli(
+        "package",
+        "--database-config",
+        os.environ["DATARIS_DATABASE_CONFIG"],
+        "inspect",
+        package["package_id"],
+    )
+    delivery = context["ti"].xcom_pull(task_ids="publish_product")
+    publication = {"status": "restricted", "reason": delivery.get("reason")}
+    if delivery.get("publication_id"):
+        publication = _run_cli(
+            "delivery",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "show",
+            delivery["publication_id"],
+        ).get("publication", {})
+        if publication.get("status") != "complete":
+            raise AirflowException("Gold publication retrieval is not complete")
+    return {
+        "product_ref": product["product_ref"],
+        "version": registered["version"],
+        "versions": versions,
+        "package": package_record,
+        "publication": publication,
+    }
+
+
 def _read_json(path: str) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -229,9 +439,7 @@ def build_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str
         raise AirflowException("Accepted Silver packaging requires an accepted persisted decision")
     quality_evidence = quality.get("evidence_asset_ids", []) if quality else []
     asset_ids = list(
-        dict.fromkeys(
-            [processed["asset_id"], *processed["evidence_asset_ids"], *quality_evidence]
-        )
+        dict.fromkeys([processed["asset_id"], *processed["evidence_asset_ids"], *quality_evidence])
     )
     subject_path = config.get("subject_config", os.environ["DATARIS_SUBJECT_CONFIG"])
     temporary_directory = None
@@ -423,6 +631,56 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
         },
         tags=["dataris"],
     ) as workflow:
+        if settings.get("workflow_kind") == "gold":
+            integrate = PythonOperator(
+                task_id="gold_integration",
+                python_callable=run_gold_integration,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            quality = PythonOperator(
+                task_id="gold_quality",
+                python_callable=assess_gold_quality,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            acceptance = PythonOperator(
+                task_id="gold_acceptance",
+                python_callable=accept_gold,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            product = PythonOperator(
+                task_id="register_product",
+                python_callable=register_gold_product,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            package = PythonOperator(
+                task_id="package_product",
+                python_callable=package_gold_product,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            gold_publish_task = PythonOperator(
+                task_id="publish_product",
+                python_callable=publish_gold_product,
+                op_kwargs={"workflow_settings": settings},
+                pool=settings.get("pool", "default_pool"),
+                pool_slots=settings.get("pool_slots", 1),
+            )
+            retrieve_product = PythonOperator(
+                task_id="retrieve_product",
+                python_callable=retrieve_gold_product,
+                op_kwargs={"workflow_settings": settings},
+            )
+            integrate >> quality >> acceptance >> product >> package >> gold_publish_task >> retrieve_product
+            return workflow
         verify = PythonOperator(
             task_id="verify_asset",
             python_callable=verify_asset,
@@ -531,3 +789,11 @@ dag = _build_dag(settings)
 for workflow_settings in settings.get("workflows", []):
     workflow_dag = _build_dag(workflow_settings)
     globals()[workflow_settings["dag_id"]] = workflow_dag
+gold_workflow_path = Path(
+    os.environ.get("DATARIS_GOLD_WORKFLOW_CONFIG", "/opt/airflow/gold-workflow.json")
+)
+if gold_workflow_path.exists():
+    gold_workflow_document = json.loads(gold_workflow_path.read_text(encoding="utf-8"))
+    for workflow_settings in gold_workflow_document.get("workflows", [gold_workflow_document]):
+        workflow_dag = _build_dag(workflow_settings)
+        globals()[workflow_settings["dag_id"]] = workflow_dag

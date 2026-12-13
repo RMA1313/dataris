@@ -1,0 +1,24 @@
+{
+  "layer": "Gold",
+  "policy_ref": "urn:dataris:m12:nasa-global-series-comparison-acceptance",
+  "policy_version": "1",
+  "scope": "project_fitness",
+  "project_ref": "7bff65d4-c8b9-4e15-ae5c-d857379c96ff",
+  "authorization_ref": "urn:dataris:m12:pilot-owner:7bff65d4-c8b9-4e15-ae5c-d857379c96ff",
+  "required_quality_rules": [
+    "m12-gold-schema-v1",
+    "m12-gold-required-fields-v1",
+    "m12-gold-composite-key-v1",
+    "m12-gold-annual-window-v1",
+    "m12-gold-year-pair-coverage-v1",
+    "m12-gold-contributions-v1",
+    "m12-gold-reconciliation-v1",
+    "m12-gold-geographic-scope-v1",
+    "m12-gold-unit-baseline-v1",
+    "m12-gold-reference-consistency-v1",
+    "m12-gold-cross-series-comparison-v1"
+  ],
+  "reference_dependencies": [],
+  "objective": "Accept a tagged comparison of the two annual NASA global anomaly series without conflating their source-series identity or measurement scope.",
+  "semantic_contract": {"quantity": "temperature anomaly", "unit": "delta_degF", "baseline": "1951-1980", "period": "1880-2025 inclusive"}
+}

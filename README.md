@@ -16,7 +16,7 @@ Dataris is a general-purpose, agent-assisted data engineering platform for acqui
 - Package construction and policy-checked local delivery. S3 delivery is not currently available.
 - An installable Python CLI and an optional Apache Airflow deployment for scheduling workflows.
 
-Gold integration has an implementation in the current worktree, but it has not passed its operational acceptance boundary. See [project status](ROADMAP.md) for the distinction between implementation and accepted capability.
+Gold provides constrained DuckDB joins and unions over registered, accepted Silver Parquet assets, with immutable output, checksum verification, multi-input lineage, registered Parquet quality evidence, versioned acceptance, and logical data product registration. The [project status](ROADMAP.md) records the operational NASA comparison pilot, its retained evidence, and its delivery restriction.
 
 ## Lifecycle
 

@@ -7,8 +7,10 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from dataris.acceptance import evaluate_silver_acceptance, get_acceptance_decision
@@ -31,6 +33,7 @@ from dataris.database import (
 )
 from dataris.execution import ExecutionContext, operation_boundary
 from dataris.gold import execute_integration
+from dataris.gold_quality import assess_registered_gold
 from dataris.local_storage import (
     inspect_location,
     inspect_registered_file,
@@ -39,6 +42,7 @@ from dataris.local_storage import (
 )
 from dataris.logging import configure_logging
 from dataris.packaging import build_package, validate_package
+from dataris.products import get_product_version, register_product_version
 from dataris.publication import PublicationError, publish_package
 from dataris.reconciliation import (
     apply_configuration,
@@ -207,6 +211,29 @@ def create_parser() -> argparse.ArgumentParser:
     gold_run.add_argument("--configuration", required=True, type=Path)
     gold_run.add_argument("--output-storage-id", required=True, type=UUID)
     add_json_option(gold_run)
+    gold_quality = gold_commands.add_parser("quality", help="assess registered Gold Parquet")
+    gold_quality.add_argument("asset_id", type=UUID)
+    gold_quality.add_argument("--configuration", required=True, type=Path)
+    gold_quality.add_argument("--evidence-storage-id", required=True, type=UUID)
+    gold_quality.add_argument("--integration-execution-id", required=True, type=UUID)
+    gold_quality.add_argument("--integration-configuration", required=True, type=Path)
+    add_json_option(gold_quality)
+    product = commands.add_parser(
+        "product", help="register and retrieve immutable Gold product versions"
+    )
+    product.add_argument("--database-config", required=True, type=Path)
+    product_commands = product.add_subparsers(dest="product_command", required=True)
+    product_register = product_commands.add_parser(
+        "register", help="register an accepted product version"
+    )
+    product_register.add_argument("--configuration", required=True, type=Path)
+    product_register.add_argument("--asset-id", required=True, type=UUID)
+    product_register.add_argument("--acceptance-id", required=True, type=UUID)
+    add_json_option(product_register)
+    product_show = product_commands.add_parser("show", help="retrieve immutable product versions")
+    product_show.add_argument("product_ref", type=UUID)
+    product_show.add_argument("--version")
+    add_json_option(product_show)
     acceptance = commands.add_parser("acceptance", help="evaluate and retrieve layer acceptance")
     acceptance.add_argument("--database-config", required=True, type=Path)
     acceptance_commands = acceptance.add_subparsers(dest="acceptance_command", required=True)
@@ -352,6 +379,8 @@ def main() -> int:
         return _silver_command(arguments)
     if arguments.command == "gold":
         return _gold_command(arguments)
+    if arguments.command == "product":
+        return _product_command(arguments)
     if arguments.command == "acceptance":
         return _acceptance_command(arguments)
     if arguments.command == "package":
@@ -712,6 +741,31 @@ def _gold_command(arguments) -> int:
     engine = None
     try:
         engine = _database_engine(arguments.database_config)
+        if arguments.gold_command == "quality":
+            configuration = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/silver-quality.schema.json",
+            )
+            integration_configuration = load_validated_yaml(
+                arguments.integration_configuration,
+                "https://dataris.invalid/schemas/gold-integration.schema.json",
+            )
+            configuration_sha256 = hashlib.sha256(
+                json.dumps(
+                    integration_configuration, sort_keys=True, separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+            payload = assess_registered_gold(
+                AssetRegistry(),
+                engine.connect,
+                asset_id=arguments.asset_id,
+                evidence_storage_id=arguments.evidence_storage_id,
+                configuration=configuration,
+                integration_execution_id=arguments.integration_execution_id,
+                integration_configuration_sha256=configuration_sha256,
+            )
+            print(json.dumps(payload, default=_json_default, sort_keys=True))
+            return 0 if payload["result"] == "pass" else 2
         configuration = load_validated_yaml(
             arguments.configuration,
             "https://dataris.invalid/schemas/gold-integration.schema.json",
@@ -728,6 +782,39 @@ def _gold_command(arguments) -> int:
         logging.getLogger("dataris.cli").error("Gold integration failed; diagnostics sanitized")
         print(
             "Gold integration failed; review configuration, acceptance, storage, and database.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _product_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        if arguments.product_command == "register":
+            product = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/data-product.schema.json",
+            )
+            payload = register_product_version(
+                AssetRegistry(),
+                engine.connect,
+                product=product,
+                asset_id=arguments.asset_id,
+                acceptance_id=arguments.acceptance_id,
+            )
+        else:
+            with engine.connect() as connection:
+                payload = get_product_version(connection, arguments.product_ref, arguments.version)
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Product operation failed; diagnostics sanitized")
+        print(
+            "Product operation failed; review descriptor, acceptance, and registry.",
             file=sys.stderr,
         )
         return 1
@@ -762,6 +849,49 @@ def _package_command(arguments) -> int:
                                 raise RegistryError(
                                     "Selected package assets do not belong to the package dataset"
                                 )
+                    if subject.get("kind") == "data_product":
+                        product_ref = subject.get("id")
+                        product_version = subject.get("version")
+                        acceptance_ref = subject.get("acceptance_ref")
+                        if not all(
+                            isinstance(value, str) and value.strip()
+                            for value in (product_ref, product_version, acceptance_ref)
+                        ):
+                            raise RegistryError("Gold package subject identity is incomplete")
+                        versions = get_product_version(
+                            connection, UUID(product_ref), product_version
+                        )
+                        product = next(
+                            (
+                                item
+                                for item in versions
+                                if item.get("acceptance_id") == acceptance_ref
+                                and item.get("asset_id")
+                                in {str(asset_id) for asset_id in arguments.asset_id}
+                            ),
+                            None,
+                        )
+                        acceptance = get_acceptance_decision(connection, UUID(acceptance_ref))
+                        accepted_asset = (
+                            AssetRegistry().get_asset(connection, UUID(product["asset_id"]))
+                            if product is not None
+                            else None
+                        )
+                        if (
+                            product is None
+                            or product.get("project_ref") != str(arguments.project_id)
+                            or acceptance is None
+                            or acceptance.get("decision") != "accepted"
+                            or acceptance.get("layer") != "Gold"
+                            or acceptance.get("subject", {}).get("id")
+                            not in {str(asset_id) for asset_id in arguments.asset_id}
+                            or accepted_asset is None
+                            or acceptance.get("subject", {}).get("version")
+                            != f"sha256:{accepted_asset.integrity.get('observed_sha256')}"
+                        ):
+                            raise RegistryError(
+                                "Gold product packages require its accepted Gold asset"
+                            )
                 built = build_package(
                     AssetRegistry(),
                     engine.connect,
@@ -860,53 +990,14 @@ def _delivery_command(arguments) -> int:
                     acceptance = get_acceptance_decision(connection, UUID(acceptance_reference))
             if package is None or destination is None:
                 raise RegistryError("Unknown package or destination")
-            policy = dict(destination["redistribution_policy"])
-            scope = policy.get("scope", {})
-            acceptance_allowed = (
-                isinstance(acceptance, dict)
-                and acceptance.get("decision") == "accepted"
-                and acceptance.get("layer") == subject.get("layer")
-                and acceptance.get("scope") == "project_fitness"
-                and acceptance.get("project_ref") == str(destination["project_id"])
-                and acceptance.get("subject", {}).get("id")
-                in {str(identity) for identity in package.get("asset_ids", [])}
-                and acceptance.get("policy_ref") == policy.get("acceptance_policy_ref")
-                and acceptance.get("policy_version") == policy.get("acceptance_policy_version")
-                and isinstance(acceptance.get("fingerprint"), str)
-                and re.fullmatch(r"[a-f0-9]{64}", acceptance["fingerprint"]) is not None
+            authorization = _delivery_authorization(
+                subject=subject,
+                package=package,
+                destination=destination,
+                destination_id=arguments.destination_id,
+                acceptance=acceptance,
             )
-            policy_allowed = (
-                policy.get("redistribution_decision") == "permitted"
-                and bool(policy.get("redistribution_evidence_ref"))
-                and subject == dict(package["subject"])
-                and str(package.get("project_id")) == str(destination["project_id"])
-                and str(policy.get("project_ref")) == str(destination["project_id"])
-                and str(policy.get("destination_ref")) == str(arguments.destination_id)
-                and subject.get("kind") == "dataset"
-                and subject.get("id") in scope.get("datasets", [])
-                and subject.get("layer") in scope.get("layers", [])
-                and (not scope.get("versions") or subject.get("version") in scope["versions"])
-                and (subject.get("layer") != "Silver" or acceptance_allowed)
-            )
-            authorization = {
-                "redistribution_decision": policy.get("redistribution_decision"),
-                "policy_ref": str(policy.get("policy_id", "")),
-                "project_ref": str(destination["project_id"]),
-                "destination_ref": str(arguments.destination_id),
-                "authorization_ref": policy.get("authorization_ref"),
-                "redistribution_evidence_ref": policy.get("redistribution_evidence_ref"),
-                "acceptance_ref": subject.get("acceptance_ref"),
-            }
-            evidence_present = all(
-                isinstance(authorization.get(key), str) and authorization[key].strip()
-                for key in (
-                    "policy_ref",
-                    "authorization_ref",
-                    "redistribution_evidence_ref",
-                    "acceptance_ref",
-                )
-            )
-            if not policy_allowed or not evidence_present:
+            if authorization is None:
                 with transaction(engine) as connection:
                     publication_id, attempt_id = Registry().start_delivery(
                         connection,
@@ -1006,6 +1097,63 @@ def _delivery_command(arguments) -> int:
     finally:
         if engine is not None:
             dispose_engine(engine)
+
+
+def _delivery_authorization(
+    *,
+    subject: Mapping[str, Any],
+    package: Mapping[str, Any],
+    destination: Mapping[str, Any],
+    destination_id: UUID,
+    acceptance: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    policy = dict(destination["redistribution_policy"])
+    scope = policy.get("scope", {})
+    acceptance_allowed = (
+        isinstance(acceptance, dict)
+        and acceptance.get("decision") == "accepted"
+        and acceptance.get("layer") == subject.get("layer")
+        and acceptance.get("scope") == "project_fitness"
+        and acceptance.get("project_ref") == str(destination["project_id"])
+        and acceptance.get("subject", {}).get("id")
+        in {str(identity) for identity in package.get("asset_ids", [])}
+        and acceptance.get("policy_ref") == policy.get("acceptance_policy_ref")
+        and acceptance.get("policy_version") == policy.get("acceptance_policy_version")
+        and isinstance(acceptance.get("fingerprint"), str)
+        and re.fullmatch(r"[a-f0-9]{64}", acceptance["fingerprint"]) is not None
+    )
+    policy_allowed = (
+        policy.get("redistribution_decision") == "permitted"
+        and bool(policy.get("redistribution_evidence_ref"))
+        and subject == dict(package["subject"])
+        and str(package.get("project_id")) == str(destination["project_id"])
+        and str(policy.get("project_ref")) == str(destination["project_id"])
+        and str(policy.get("destination_ref")) == str(destination_id)
+        and subject.get("kind") in {"dataset", "data_product"}
+        and subject.get("id") in scope.get("datasets", []) + scope.get("data_products", [])
+        and subject.get("layer") in scope.get("layers", [])
+        and (not scope.get("versions") or subject.get("version") in scope["versions"])
+        and (subject.get("layer") not in {"Silver", "Gold"} or acceptance_allowed)
+    )
+    authorization = {
+        "redistribution_decision": policy.get("redistribution_decision"),
+        "policy_ref": str(policy.get("policy_id", "")),
+        "project_ref": str(destination["project_id"]),
+        "destination_ref": str(destination_id),
+        "authorization_ref": policy.get("authorization_ref"),
+        "redistribution_evidence_ref": policy.get("redistribution_evidence_ref"),
+        "acceptance_ref": subject.get("acceptance_ref"),
+    }
+    evidence_present = all(
+        isinstance(authorization.get(key), str) and authorization[key].strip()
+        for key in (
+            "policy_ref",
+            "authorization_ref",
+            "redistribution_evidence_ref",
+            "acceptance_ref",
+        )
+    )
+    return authorization if policy_allowed and evidence_present else None
 
 
 def _web_command(arguments) -> int:

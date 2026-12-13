@@ -1,0 +1,27 @@
+{
+  "contract_version": "1.0",
+  "kind": "gold_quality",
+  "policy_ref": "urn:dataris:m12:nasa-global-series-comparison-quality",
+  "policy_version": "1",
+  "input_record_count": 292,
+  "exact_schema": true,
+  "output_schema": {"fields": [
+    {"name": "year", "type": "int64", "nullable": true},
+    {"name": "source_series", "type": "string", "nullable": true},
+    {"name": "geographic_grain", "type": "string", "nullable": true},
+    {"name": "anomaly_f", "type": "decimal128(7, 3)", "nullable": true}
+  ]},
+  "rules": [
+    {"rule_ref": "m12-gold-schema-v1", "version": "1", "kind": "schema_conformity"},
+    {"rule_ref": "m12-gold-required-fields-v1", "version": "1", "kind": "required", "target": "source_series"},
+    {"rule_ref": "m12-gold-composite-key-v1", "version": "1", "kind": "composite_unique", "parameters": {"columns": ["year", "source_series"]}},
+    {"rule_ref": "m12-gold-annual-window-v1", "version": "1", "kind": "temporal_range", "target": "year", "parameters": {"minimum": 1880, "maximum": 2025}},
+    {"rule_ref": "m12-gold-year-pair-coverage-v1", "version": "1", "kind": "annual_pair_coverage", "parameters": {"year_column": "year", "series_column": "source_series", "minimum_year": 1880, "maximum_year": 2025, "series": ["NASA GISTEMP global annual J-D", "NASA GISTEMP zonal table Glob aggregate"]}},
+    {"rule_ref": "m12-gold-contributions-v1", "version": "1", "kind": "contribution_counts", "parameters": {"series_column": "source_series", "expected": {"NASA GISTEMP global annual J-D": 146, "NASA GISTEMP zonal table Glob aggregate": 146}}},
+    {"rule_ref": "m12-gold-reconciliation-v1", "version": "1", "kind": "record_reconciliation", "parameters": {"expected_rows": 292}},
+    {"rule_ref": "m12-gold-geographic-scope-v1", "version": "1", "kind": "allowed_values", "target": "geographic_grain", "parameters": {"values": ["global"]}},
+    {"rule_ref": "m12-gold-cross-series-comparison-v1", "version": "1", "kind": "cross_series_delta", "parameters": {"year_column": "year", "series_column": "source_series", "value_column": "anomaly_f", "maximum_absolute_delta": 0.02}},
+    {"rule_ref": "m12-gold-unit-baseline-v1", "version": "1", "kind": "cross_source_consistency", "parameters": {"matching_fields": ["unit", "baseline"]}},
+    {"rule_ref": "m12-gold-reference-consistency-v1", "version": "1", "kind": "referential_integrity"}
+  ]
+}

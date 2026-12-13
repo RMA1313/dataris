@@ -50,6 +50,8 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
+      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
@@ -69,6 +71,8 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
+      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
@@ -90,6 +94,8 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
+      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro
@@ -109,6 +115,8 @@ services:
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
+      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
       - postgres-certificates:/run/certificates:ro

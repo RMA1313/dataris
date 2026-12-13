@@ -27,13 +27,14 @@ def evaluate_silver_acceptance(
     quality_evidence_id: UUID | None,
     policy: dict[str, Any],
 ) -> dict[str, Any]:
-    """Evaluate mandatory evidence and append/retrieve a fingerprinted decision."""
+    """Evaluate mandatory layer evidence and append/retrieve a fingerprinted decision."""
+    layer = policy.get("layer")
     if (
-        policy.get("layer") != "Silver"
+        layer not in {"Silver", "Gold"}
         or not policy.get("policy_ref")
         or not policy.get("policy_version")
     ):
-        raise ValueError("Acceptance requires a versioned Silver policy")
+        raise ValueError("Acceptance requires a versioned Silver or Gold policy")
     required = policy.get("required_quality_rules")
     if (
         not isinstance(required, list)
@@ -101,7 +102,7 @@ def evaluate_silver_acceptance(
                 continue
     reasons: list[str] = []
     if asset is None or asset.state != "finalized" or asset.role != "derived":
-        reasons.append("silver_asset_missing_or_not_finalized")
+        reasons.append(f"{layer.lower()}_asset_missing_or_not_finalized")
     if (
         execution is None
         or execution["status"] != "succeeded"
@@ -112,13 +113,13 @@ def evaluate_silver_acceptance(
             *(str(reference.get("asset_id")) for reference in execution.get("evidence_refs", [])),
         }
     ):
-        reasons.append("transformation_execution_missing_or_mismatched")
+        reasons.append("processing_execution_missing_or_mismatched")
     if execution is not None and asset is not None:
         output_checksum = execution.get("result", {}).get("output_sha256")
         if output_checksum is None:
             output_checksum = execution.get("result", {}).get("sha256")
         if output_checksum != asset.integrity.get("observed_sha256"):
-            reasons.append("transformation_output_checksum_mismatch")
+            reasons.append("processing_output_checksum_mismatch")
     lineage = (execution or {}).get("result", {}).get("structural_asset")
     if isinstance(lineage, dict) and lineage.get("asset_id"):
         source_ids = {
@@ -179,6 +180,39 @@ def evaluate_silver_acceptance(
         and quality_evidence.get("input_asset_id") != str(asset_id)
     ):
         reasons.append("quality_evidence_input_mismatch")
+    if layer == "Gold" and isinstance(quality_evidence, dict):
+        if quality_evidence.get("integration_execution_id") != str(execution_id):
+            reasons.append("gold_quality_execution_mismatch")
+        recorded_configuration_sha256 = (
+            (execution or {})
+            .get("result", {})
+            .get("configuration_sha256", (execution or {}).get("configuration_identity"))
+        )
+        if (
+            quality_evidence.get("integration_configuration_sha256")
+            != recorded_configuration_sha256
+        ):
+            reasons.append("gold_quality_configuration_mismatch")
+        with connection_factory() as connection:
+            for dependency in (execution or {}).get("result", {}).get("input_dependencies", []):
+                current = (
+                    connection.execute(
+                        select(layer_acceptance_decisions.c.decision)
+                        .where(
+                            layer_acceptance_decisions.c.asset_id == UUID(dependency["asset_id"])
+                        )
+                        .order_by(layer_acceptance_decisions.c.created_at.desc())
+                    )
+                    .scalars()
+                    .first()
+                )
+                if (
+                    current is None
+                    or current.get("decision") != "accepted"
+                    or current.get("acceptance_id") != dependency.get("acceptance_id")
+                    or current.get("fingerprint") != dependency.get("acceptance_fingerprint")
+                ):
+                    reasons.append("gold_input_acceptance_stale")
     refs = sorted(str(ref) for ref in (execution or {}).get("evidence_refs", []))
     dependencies = sorted(policy.get("reference_dependencies", []))
     effective = {
@@ -192,6 +226,17 @@ def evaluate_silver_acceptance(
             quality_evidence.get("fingerprint") if isinstance(quality_evidence, dict) else None
         ),
         "quality_assessments": quality_checks,
+        "integration_configuration_sha256": (execution or {})
+        .get("result", {})
+        .get("configuration_sha256", (execution or {}).get("configuration_identity"))
+        if layer == "Gold"
+        else None,
+        "input_dependencies": (execution or {}).get("result", {}).get("input_dependencies", [])
+        if layer == "Gold"
+        else [],
+        "quality_dependency_fingerprint": (quality_evidence or {}).get("dependency_fingerprint")
+        if layer == "Gold" and isinstance(quality_evidence, dict)
+        else None,
         "processing_evidence_refs": refs,
         "reference_dependencies": dependencies,
         "policy": policy,
@@ -209,7 +254,7 @@ def evaluate_silver_acceptance(
             "id": str(asset_id),
             "version": f"sha256:{asset_sha or 'unknown'}",
         },
-        "layer": "Silver",
+        "layer": layer,
         "scope": scope,
         **({"project_ref": project_ref} if project_ref else {}),
         "policy_ref": policy["policy_ref"],
