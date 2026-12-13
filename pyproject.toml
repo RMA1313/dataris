@@ -1,7 +1,7 @@
 [project]
 name = "dataris"
 version = "0.1.0"
-description = "Reusable data engineering tools for acquiring and preparing data"
+description = "Agent-assisted data engineering engine for acquisition, preservation, processing, and delivery"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "jsonschema==4.25.1",

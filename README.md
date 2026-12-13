@@ -57,7 +57,7 @@ Database-backed operations require PostgreSQL and a secret-free YAML configurati
 docker compose --project-name dataris-quickstart --env-file .env --profile runtime run --rm dataris db check --config /run/config/database.yml
 ```
 
-For an executable clean local PostgreSQL setup, including secret generation, database configuration, explicit migration, and a basic registry plan, follow [clean local database first use](airflow/README.md#clean-local-database-first-use). These commands use a separate development Compose project and its own new volumes. Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the accepted single-host deployment, recovery procedures, and Airflow operations, and [source onboarding](docs/source-onboarding.md) for the registry and acquisition workflow.
+For an executable clean local PostgreSQL setup, including secret generation, database configuration, explicit migration, and a basic registry plan, follow [clean local database first use](airflow/README.md#clean-local-database-first-use). These commands use a separate development Compose project and its own new volumes. Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the accepted single-host deployment and recovery procedures, [source onboarding](docs/source-onboarding.md) for registry and acquisition, and [the M13-C demonstration guide](docs/demonstration.md) to run the owned synthetic end-to-end example on a clean local deployment.
 
 ## Typical workflow
 
@@ -88,6 +88,7 @@ AI agents assist engineering work. They are not required for routine execution, 
 - [Roadmap](ROADMAP.md): milestone state, acceptance boundaries, and retained operational evidence.
 - [Documentation index](docs/README.md): onboarding, Silver, Airflow, and verification references.
 - [Source onboarding](docs/source-onboarding.md): registration and acquisition procedures.
+- [First-use demonstration](docs/demonstration.md): run the owned synthetic M13-C workflow on a clean local deployment.
 - [Silver standardization](docs/silver-standardization.md): transformation configuration and supported scope.
 - [Airflow deployment](airflow/README.md): Compose setup and operating limitations.
 - [Agent engineering rules](AGENTS.md): repository contribution and safety guidance.
@@ -121,6 +122,10 @@ uv run --locked --group test python scripts/verify.py offline
 ## Status and limitations
 
 The initial supported release boundary is a single-host, trusted-operator engine with CLI and Python runtime interfaces, Airflow orchestration, registered acquisition and preservation, Bronze/Silver/Gold engineering, policy-based acceptance, versioned products, authorized local publication, and documented backup/recovery. The retained deployment and a complete synthetic Gold-to-rclone publication chain are verified. NASA redistribution remains unauthorized and was not published. Multi-user authentication/RBAC, a public application API or dedicated frontend, comprehensive SSRF/egress enforcement, S3 acceptance, distributed scalability, GitLab runner execution, and formal security/compliance certification remain unverified or deferred. Pilot evidence does not establish broad scale or production guarantees. See [ROADMAP.md](ROADMAP.md) for the release evidence and known boundaries.
+
+## Release status
+
+The proposed initial version is **0.1.0**. The software license has not been selected and release artifacts are prepared locally only; no public release or package publication is claimed. See [CHANGELOG](CHANGELOG.md), [contribution guidance](CONTRIBUTING.md), [security reporting](SECURITY.md), and the [licensing decision brief](docs/licensing-decision.md).
 
 ## License
 

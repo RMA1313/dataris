@@ -3,6 +3,9 @@
 - [Architecture](../ARCHITECTURE.md) — system boundaries, contracts, persistence, and design constraints.
 - [Roadmap](../ROADMAP.md) — current milestone state and retained acceptance evidence.
 - [Source onboarding](source-onboarding.md) — source, dataset, and distribution registration and acquisition.
+- [First-use demonstration](demonstration.md) — portable procedure for the owned synthetic M13-C workflow.
+- [0.1.0 release notes](releases/0.1.0.md) — proposed initial release scope, evidence, and limits.
+- [Licensing decision brief](licensing-decision.md) — software-license options and data-rights boundaries.
 - [Silver standardization](silver-standardization.md) — supported transformation configuration and limitations.
 - [Airflow deployment](../airflow/README.md) — Compose deployment and operational boundary.
 - [Engineering rules](../AGENTS.md) — contributor and agent instructions.

@@ -12,7 +12,7 @@ The existing pilot already has populated databases, certificates, and managed st
 
 ## Clean local database first use
 
-This isolated development procedure exercises a clean CPython/CLI installation against a new local PostgreSQL 17 Compose volume. It uses the development-only certificate initializer and is not a production certificate or deployment procedure. Preserve any existing `.env` or `database.yml`; the commands below assume these root-level files do not already exist.
+This isolated development procedure exercises a clean CPython/CLI installation against a new local PostgreSQL 17 Compose volume. It uses the development-only certificate initializer and is not a production certificate or deployment procedure. Preserve any existing `.env` or `database.yml`; the commands below assume these root-level files do not already exist. The Compose project name isolates its new named volumes, while root `compose.yaml` supplies `postgres` and `dataris` services; no Airflow service or pilot path is needed.
 
 PowerShell:
 
@@ -40,13 +40,13 @@ Then use Compose to initialize only this new development project's certificate v
 ```sh
 docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile certificate-init run --rm certificate-init
 docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile local-database up -d --wait postgres
-docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris db check --config /run/config/database.yml
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris db check --config /run/config/deploy/database.example.yml
 docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm --no-deps --entrypoint alembic dataris -c /opt/dataris/lib/python3.12/site-packages/dataris/migrations/alembic.ini upgrade head
-docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris registry --database-config /run/config/database.yml plan --file /run/config/config/sources/supply-registry.yml --json
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris registry --database-config /run/config/deploy/database.example.yml plan --file /run/config/config/sources/supply-registry.yml --json
 docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml stop postgres
 ```
 
-The local `.env`, `database.yml`, `.local-data/`, and named Compose volumes are ignored/preserved operator state. Normal startup does not migrate. The local CA profile is for this isolated development setup only.
+The checked-in `deploy/database.example.yml` uses `DATARIS_POSTGRES_PASSWORD`, supplied by root `.env`; compose mounts it at `/run/config/deploy/database.example.yml`. The local `.env`, `.local-data/`, and named Compose volumes are ignored/preserved operator state. Normal startup does not migrate. The local CA profile is for this isolated development setup only. Run the [portable synthetic demonstration](../docs/demonstration.md) after migration to exercise registration, acquisition, processing, evidence, and product retrieval.
 
 For a first deployment, create the ignored environment file, review all settings, then start the databases, explicitly initialize schemas, and start the application services:
 
