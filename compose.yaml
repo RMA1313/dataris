@@ -12,17 +12,19 @@ services:
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
     volumes:
       - type: bind
-        source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to a local config directory}
+        source: ${DATARIS_PILOT_CONFIG_ROOT:-./airflow/config}
         target: /run/config
         read_only: true
       - postgres-certificates:/run/certificates:ro
       - type: bind
-        source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to a persistent local data directory}
+        source: ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
 
   postgres:
     profiles: ["local-database"]
-    image: postgres:17.12-bookworm
+    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    restart: unless-stopped
+    stop_grace_period: 1m
     environment:
       POSTGRES_DB: ${DATARIS_POSTGRES_DB:-dataris}
       POSTGRES_USER: ${DATARIS_POSTGRES_USER:-dataris}

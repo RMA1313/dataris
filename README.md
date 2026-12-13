@@ -57,7 +57,7 @@ Database-backed operations require PostgreSQL and a secret-free YAML configurati
 dataris db check --config ./database.yml
 ```
 
-Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the Airflow deployment and [source onboarding](docs/source-onboarding.md) for the registry and acquisition workflow.
+Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the canonical single-host Compose entry point, recovery procedures, and Airflow operations, and [source onboarding](docs/source-onboarding.md) for the registry and acquisition workflow.
 
 ## Typical workflow
 
@@ -120,7 +120,7 @@ uv run --locked --group test python scripts/verify.py offline
 
 ## Status and limitations
 
-The registry, acquisition, Bronze, Silver, packaging, local publication, Airflow, and constrained Gold T08–T10 pilot capabilities have documented implementation and operational evidence at their accepted boundaries. Gold publication remains restricted pending source-rights evidence and scoped authorization. S3 compatibility and GitLab runner execution remain unverified. Pilot measurements do not establish broad scale or production readiness. Refer to [ROADMAP.md](ROADMAP.md) for current status and evidence.
+The registry, acquisition, Bronze, Silver, packaging, local publication, Airflow, and constrained Gold T08–T10 pilot capabilities have documented implementation and operational evidence at their accepted boundaries. M13-B documents a recoverable single-host deployment with persistent task logs, explicit database operations, and a completed isolated restore drill. The NASA Gold product remains publication-restricted pending source-rights evidence and scoped authorization; synthetic Gold registration and local rclone delivery paths passed focused integration checks. S3 compatibility and GitLab runner execution remain unverified. Pilot measurements do not establish broad scale or production readiness. Refer to [ROADMAP.md](ROADMAP.md) for current status and evidence.
 
 ## License
 

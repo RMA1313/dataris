@@ -1,6 +1,6 @@
 services:
   airflow-postgres:
-    image: postgres:17.12-bookworm
+    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
     restart: unless-stopped
     environment:
       POSTGRES_DB: airflow
@@ -13,19 +13,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    stop_grace_period: 1m
     networks:
       - airflow
 
   airflow-init:
+    profiles: ["operations"]
     image: dataris-airflow:3.4.0
     build:
       context: ..
       dockerfile: airflow/Dockerfile
     user: "999:0"
     entrypoint: /bin/bash
-    command: -c "airflow db migrate && (airflow users create --username \"$${AIRFLOW_ADMIN_USER}\" --password \"$${AIRFLOW_ADMIN_PASSWORD}\" --firstname Dataris --lastname Operator --role Admin --email airflow@localhost || true) && airflow pools set dataris_io 1 'Dataris filesystem and registry operations'"
+    command: -c "airflow db migrate && airflow pools set dataris_io 1 'Dataris filesystem and registry operations'"
     environment: &airflow-environment
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:?Set AIRFLOW_DB_PASSWORD in airflow/.env}@airflow-postgres/airflow
       AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in airflow/.env}
       AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in airflow/.env}
@@ -34,16 +39,40 @@ services:
       AIRFLOW__CORE__PARALLELISM: "4"
       AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
-      AIRFLOW_HOME: /tmp/airflow-home
-      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /tmp/airflow-home/logs
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
-      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in airflow/.env}
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_MAX_ACQUISITION_BYTES: ${DATARIS_MAX_ACQUISITION_BYTES:-100000000}
       DATARIS_WORKFLOW_DB_PASSWORD: ${DATARIS_WORKFLOW_DB_PASSWORD:?Set DATARIS_WORKFLOW_DB_PASSWORD in airflow/.env}
       DATARIS_BRONZE_CONFIG: /opt/airflow/config/bronze.json
       DATARIS_SUBJECT_CONFIG: /opt/airflow/config/subject.json
       DATARIS_PACKAGE_ROOT: /var/lib/dataris/packages
+    volumes:
+      - ./dags:/opt/airflow/dags:ro
+      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
+      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ../config/gold:/opt/airflow/gold-config:ro
+      - ./config/database.yml:/run/config/database.yml:ro
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
+      - postgres-certificates:/run/certificates:ro
+    networks:
+      - airflow
+      - pilot
+    logging: &container-logging
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  airflow-api-server:
+    image: dataris-airflow:3.4.0
+    command: api-server
+    user: "999:0"
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment: *airflow-environment
     depends_on:
       airflow-postgres:
         condition: service_healthy
@@ -54,43 +83,32 @@ services:
       - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
-      - postgres-certificates:/run/certificates:ro
-    networks:
-      - airflow
-      - pilot
-
-  airflow-api-server:
-    image: dataris-airflow:3.4.0
-    command: api-server
-    user: "999:0"
-    restart: unless-stopped
-    environment: *airflow-environment
-    depends_on:
-      airflow-init:
-        condition: service_completed_successfully
-    volumes:
-      - ./dags:/opt/airflow/dags:ro
-      - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
-      - ./config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
-      - ../config/gold:/opt/airflow/gold-config:ro
-      - ./config/database.yml:/run/config/database.yml:ro
-      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-logs:/opt/airflow/logs
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
       - pilot
     ports:
       - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; x=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health')); raise SystemExit(any(x.get(name,{}).get('status') != 'healthy' for name in ('metadatabase','scheduler','dag_processor')))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
 
   airflow-scheduler:
     image: dataris-airflow:3.4.0
     command: scheduler
     user: "999:0"
     restart: unless-stopped
+    stop_grace_period: 1m
     environment: *airflow-environment
     depends_on:
-      airflow-init:
-        condition: service_completed_successfully
+      airflow-postgres:
+        condition: service_healthy
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
@@ -98,20 +116,30 @@ services:
       - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-logs:/opt/airflow/logs
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
       - pilot
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--local"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
 
   airflow-dag-processor:
     image: dataris-airflow:3.4.0
     command: dag-processor
     user: "999:0"
     restart: unless-stopped
+    stop_grace_period: 1m
     environment: *airflow-environment
     depends_on:
-      airflow-init:
-        condition: service_completed_successfully
+      airflow-postgres:
+        condition: service_healthy
     volumes:
       - ./dags:/opt/airflow/dags:ro
       - ${DATARIS_PILOT_CONFIG_ROOT:-./config}:/opt/airflow/config:ro
@@ -119,13 +147,24 @@ services:
       - ../config/gold:/opt/airflow/gold-config:ro
       - ./config/database.yml:/run/config/database.yml:ro
       - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/storage:/var/lib/dataris
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-logs:/opt/airflow/logs
+      - ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT in airflow/.env}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
       - postgres-certificates:/run/certificates:ro
     networks:
       - airflow
       - pilot
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "DagProcessorJob", "--local"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
 
 volumes:
   airflow-postgres-data:
+    external: true
+    name: ${AIRFLOW_POSTGRES_VOLUME:-airflow_airflow-postgres-data}
   postgres-certificates:
     external: true
     name: ${DATARIS_POSTGRES_CERTIFICATE_VOLUME:-dataris-public-pilot_postgres-certificates}

@@ -1,5 +1,9 @@
-FROM rclone/rclone:1.76.1 AS rclone
-FROM apache/airflow:3.4.0-python3.12
+FROM rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134 AS rclone
+ARG TARGETARCH
+RUN test "$TARGETARCH" = amd64 \
+    && test "$(rclone version | head -n 1)" = "rclone v1.76.1" \
+    && test "$(sha256sum /usr/local/bin/rclone | cut -d ' ' -f 1)" = "d69718ba75f5b02f1779362f2222a5ca265202bf95ac58f8c6df31f2743619fa"
+FROM apache/airflow:3.4.0-python3.12@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb
 ARG AIRFLOW_VERSION=3.4.0
 ARG PYTHON_VERSION=3.12
 COPY --chown=airflow:root pyproject.toml uv.lock README.md /home/airflow/dataris-src/
