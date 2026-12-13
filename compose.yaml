@@ -1,4 +1,36 @@
 services:
+  api:
+    profiles: ["application"]
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: dataris-api:${DATARIS_IMAGE_TAG:-0.1.0}
+    restart: unless-stopped
+    environment:
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_APPLICATION_VERSION: ${DATARIS_APPLICATION_VERSION:-0.1.0}
+      DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
+    ports:
+      - "127.0.0.1:${DATARIS_API_PORT:-8000}:8000"
+    volumes:
+      - type: bind
+        source: ${DATARIS_PILOT_CONFIG_ROOT:-./airflow/config}
+        target: /run/config
+        read_only: true
+      - postgres-certificates:/run/certificates:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 10s
+
   dataris:
     image: dataris:${DATARIS_IMAGE_TAG:-0.1.0}
     build:

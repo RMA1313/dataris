@@ -66,6 +66,7 @@ include = [
 
 [dependency-groups]
 test = [
+    { include-group = "application" },
     "frictionless==5.21.0",
     "bagit==1.9.0",
     "langcodes==3.5.0",
@@ -80,11 +81,15 @@ test = [
     "pyright==1.1.408",
     "pytest-cov==7.0.0",
 ]
+application = [
+    "fastapi==0.168.0",
+    "uvicorn==0.56.0",
+]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "schemas"]
+testpaths = ["tests", "schemas", "apps/api/tests"]
 addopts = "-ra"
-pythonpath = ["."]
+pythonpath = [".", "src", "apps/api"]
 cache_dir = ".cache/pytest"
 markers = ["postgres: requires an explicitly configured PostgreSQL integration database"]
 
@@ -107,7 +112,7 @@ show_missing = true
 line-length = 100
 target-version = "py312"
 cache-dir = ".cache/ruff"
-include = ["src/dataris/**/*.py", "schemas/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
+include = ["src/dataris/**/*.py", "apps/api/**/*.py", "schemas/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
 extend-exclude = ["schemas/metadata-fixtures"]
 
 [tool.ruff.lint]
@@ -116,10 +121,12 @@ select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "ISC", "N", "PGH", "PIE", "PT",
 [tool.ruff.lint.per-file-ignores]
 "schemas/test_*.py" = ["S101", "PT006", "PT018", "DTZ001"]
 "tests/test_*.py" = ["S101", "PT006", "PT012", "PT018", "DTZ001", "S105", "S603"]
+"apps/api/tests/test_*.py" = ["S101", "PT006", "PT012", "PT018", "DTZ001", "S105"]
 "scripts/verify.py" = ["S603"]
 "schemas/experiments/*.py" = ["S101", "PT018"]
 
 [tool.pyright]
 pythonVersion = "3.12"
-include = ["src/dataris/**/*.py", "schemas/processing_identity.py", "schemas/conftest.py", "scripts/verify.py"]
+include = ["src/dataris/**/*.py", "apps/api/**/*.py", "schemas/processing_identity.py", "schemas/conftest.py", "scripts/verify.py"]
+extraPaths = ["src", "apps/api"]
 typeCheckingMode = "standard"

@@ -23,6 +23,17 @@ static:
     - uv run --locked --group test ruff check .
     - uv run --locked --group test ruff format --check .
     - uv run --locked --group test pyright
+web:
+  stage: validate
+  image: node:24.18.0-bookworm-slim
+  before_script: []
+  script:
+    - cd apps/web
+    - npm ci
+    - npm run typecheck
+    - npm run lint
+    - npm test
+    - npm run build
 schemas_and_offline:
   stage: validate
   script:

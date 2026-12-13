@@ -50,6 +50,12 @@ The supported deployment model is one host operated by a trusted operator throug
 
 Phase II adds a browser application around the published trusted-operator engine. It does not change the v0.1.0 CLI, Python callables, canonical registry identities, contracts, processing and acceptance semantics, authorization decisions, migrations, operational evidence, or Airflow workflows. Application services are a new, separately authorized boundary: they validate the caller and resource scope before invoking existing engine operations. No application feature or runtime dependency is introduced by this architecture proposal.
 
+### M14-A implementation boundary
+
+The first application slice is a separate `apps/api` FastAPI transport package and `apps/web` React/TypeScript/Vite client. Its only unauthenticated API surface is `GET /api/v1/health`, `/api/v1/ready`, and `/api/v1/status`; OpenAPI documents those routes. The API reuses `DatabaseSettings`, lazy PostgreSQL engine creation, and the existing bounded connection check. It disposes the engine at shutdown and never runs migrations. The container is published to host loopback only and reads the existing database configuration and certificate volume. The frontend proxies same-origin `/api` requests to that loopback API.
+
+This slice has no identity model, login, development credential, authorization bypass, project or registry routes, or engine-operation routes. The provider integration seam for M14-B is the authenticated principal and authorization dependency at the protected application-router/service boundary: a maintained OIDC provider will establish the principal, and application authorization will resolve current scoped grants before calling an engine service. Public system-status routes remain limited to non-sensitive instance information. No custom password or token-validation system is introduced.
+
 ### Product boundary and users
 
 Dataris is an open, domain-agnostic, self-hosted engineering platform for individual data engineers and collaborative data teams. Its first product promise is to take a team from a registered source or supplied file through traceable acquisition, processing, quality review, accepted versioned output, and authorized delivery. Catalog discovery and stewardship support this path; they do not replace publisher systems or establish data rights. Governance and optional AI assistance follow usable engineering workflows.

@@ -3,6 +3,7 @@
 venv/
 env/
 ENV/
+node_modules/
 __pycache__/
 *.py[cod]
 .cache/

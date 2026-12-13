@@ -76,11 +76,48 @@ uv run dataris registry --database-config ./database.yml apply --file config/sou
 
 Registry application writes PostgreSQL state. Storage, processing, acceptance, packaging, and delivery commands require registered identities and their documented configuration. The CLI help is the authoritative command interface; detailed procedures and contracts are linked below.
 
+## Web application development
+
+The first application slice exposes only instance health, readiness, and non-sensitive runtime status. It does not expose projects, registry records, assets, or engine operations. Identity-provider and authorization integration remain M14-B work. Use Node.js 22.13 or newer for the frontend. The API container binds to the host loopback address and reuses the retained `dataris-public-pilot` Compose network, PostgreSQL configuration, and certificate volume. The command below selects only the API service; it does not start, recreate, or migrate PostgreSQL.
+
+In PowerShell from the repository root, start the API in one terminal. This local profile requires the existing ignored `airflow/.env` and `airflow/config/database.yml` deployment configuration:
+
+```powershell
+$env:DATARIS_API_PORT = '8010'
+docker compose --project-name dataris-public-pilot --env-file airflow/.env --profile application up --build -d api
+```
+
+In a second terminal, install the locked frontend dependencies and start Vite:
+
+```powershell
+Set-Location apps/web
+npm ci
+$env:DATARIS_API_ORIGIN = 'http://127.0.0.1:8010'
+npm run dev
+```
+
+Open the workbench at <http://127.0.0.1:5173/>. The status API is <http://127.0.0.1:8010/api/v1/status>, health is <http://127.0.0.1:8010/api/v1/health>, readiness is <http://127.0.0.1:8010/api/v1/ready>, and OpenAPI docs are at <http://127.0.0.1:8010/docs>. Readiness returns `503` when PostgreSQL is unavailable; health remains a process liveness check. Stop Vite with `Ctrl+C`, then stop only the API service:
+
+```powershell
+$env:DATARIS_API_PORT = '8010'
+docker compose --project-name dataris-public-pilot --env-file airflow/.env --profile application stop api
+```
+
+To rerun the real Chromium status, route-refresh, mobile-navigation, API-outage, and recovery journey while both servers are running, install Google Chrome and use `apps/web` with the exact Compose API container name. The check verifies Compose ownership before stopping/restarting that API container and writes screenshots under `apps/web/artifacts/`:
+
+```powershell
+Set-Location apps/web
+$env:DATARIS_API_CONTAINER = 'dataris-public-pilot-api-1'
+npm run verify:browser
+```
+
+For local API development and focused checks, install the isolated application group with `uv sync --locked --group application --group test`; launch with `uv run --locked --group application python -m dataris_api` from `apps/api` after setting `DATARIS_DATABASE_CONFIG` to an operator-managed YAML file and providing its referenced secret through the environment. The default process bind is `127.0.0.1:8000`. Normal application startup never runs migrations.
+
 ## Architecture
 
 The Python package separates acquisition, preservation, registry persistence, processing, acceptance, packaging, and delivery. PostgreSQL stores operational identities and records; configured local filesystem roots hold preserved assets and derived outputs. Airflow schedules CLI operations but is not a runtime dependency of the package. Packaged JSON Schemas define structural contracts, and examples and synthetic interoperability fixtures live in `schemas/`.
 
-AI agents assist engineering work. They are not required for routine execution, and there is no dedicated application API, graphical engineering workbench, or integrated AI runtime.
+The application foundation provides a loopback-bound FastAPI system-status API and a React/TypeScript engineering workbench. Protected catalog and project data remain outside the unauthenticated API boundary until identity and authorization are implemented. AI agents assist engineering work; they are not required for routine execution, and there is no integrated AI runtime.
 
 ## Documentation
 

@@ -24,7 +24,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M11 | Silver Engineering | done |
 | M12 | Gold Engineering | done |
 | M13 | Operational Hardening | done |
-| M14 | Platform Foundation | planned |
+| M14 | Platform Foundation | in progress |
 | M15 | Data Catalog | planned |
 | M16 | Data Acquisition | planned |
 | M17 | Engineering Studio | planned |
@@ -290,6 +290,18 @@ M00-T15 closeout verifies the coherent synthetic acquisition-to-delivery chain, 
 Phase II follows the published v0.1.0 M00–M13 baseline. Existing history above and below is retained as release evidence; these proposed milestones do not reopen completed work. Milestones are ordered by dependency and may overlap only after API, persistence, and security ownership boundaries are agreed. Each milestone is a demonstrable vertical slice, uses real registry/runtime records, and selects focused verification during development; PostgreSQL integration is mandatory whenever its persistence behavior changes. Comprehensive verification belongs at M14 foundation acceptance and M24 closeout, not every small change. Publish smaller compatible releases after usable slices; do not wait for governance or AI.
 
 ### M14 — Platform Foundation
+
+#### M14-A — Application foundation and first status interface (done)
+
+Implemented as a separate `apps/api` FastAPI application and `apps/web` React/TypeScript/Vite client. The API exposes only `GET /api/v1/health`, `/api/v1/ready`, and `/api/v1/status`, with typed OpenAPI responses; no project, catalog, asset, or engine-operation endpoints exist. It reuses the engine's PostgreSQL settings, lazy connection pool, and connection health check, disposes the pool on shutdown, and never migrates. The API uses a separate locked dependency group; the published engine package metadata still contains no FastAPI or Uvicorn dependency.
+
+The browser displays live application/engine versions, the supported CPython runtime, database readiness, and safe capability flags. The application remains loopback-bound and does not implement placeholder authentication or authorization. A locked npm configuration, Tailwind tokens and shadcn-style primitives, React Router, TanStack Query, responsive workbench shell, loading/error/recovery states, and focused browser journey are in place. The browser journey passed against the real Compose API and existing PostgreSQL service: database ready, `/overview` refresh, disabled future navigation, 390px layout/menu, API container outage, and recovery. Screenshots: [desktop status](apps/web/artifacts/status-overview-desktop.png) and [recovered status](apps/web/artifacts/status-overview-recovered.png).
+
+**Verification:** 11 focused API tests passed; repository Ruff and Pyright checks passed; frontend `npm ci`, typecheck, lint, 2 component tests, production build, and production dependency audit passed; Playwright browser journey passed. `uv lock --check` and engine CLI help passed. A CPython 3.12 wheel build confirmed that FastAPI/Uvicorn remain outside the engine's core `Requires-Dist` metadata. No engine source, migration, Airflow, registry, or acceptance behavior changed. One upstream Starlette deprecation warning remains when its test client selects the existing `httpx` package.
+
+#### Remaining M14 — Identity and authorization (not started)
+
+Continue with the OIDC provider integration, server-side session and CSRF controls, persisted scoped memberships, explicit administrator bootstrap, and authorized project/workspace views defined below. M14 remains in progress and is not accepted as complete.
 
 **Objective:** Establish the secure application boundary and deliver the first usable multi-user workspace/project experience over existing records.
 
