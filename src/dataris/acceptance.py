@@ -46,11 +46,16 @@ def evaluate_silver_acceptance(
     project_ref = policy.get("project_ref")
     if scope not in {"intrinsic", "project_fitness"}:
         raise ValueError("Acceptance policy scope is invalid")
+    authorization_ref = policy.get("authorization_ref")
     if scope == "project_fitness":
         try:
             project_ref = str(UUID(str(project_ref)))
         except (ValueError, TypeError, AttributeError) as error:
             raise ValueError("Project fitness acceptance requires a project identity") from error
+        if authorization_ref is not None and (
+            not isinstance(authorization_ref, str) or not authorization_ref.strip()
+        ):
+            raise ValueError("Project fitness authorization reference is invalid")
     elif project_ref is not None:
         raise ValueError("Intrinsic acceptance cannot name a project")
     with connection_factory() as connection:
@@ -77,14 +82,23 @@ def evaluate_silver_acceptance(
                 or root is None
             ):
                 continue
-            evidence_path = resolve_local_path(root, location.relative_path)
-            evidence_bytes = evidence_path.read_bytes()
-            observed = hashlib.sha256(evidence_bytes).hexdigest()
-            if observed != quality_asset.integrity.get("observed_sha256"):
+            try:
+                evidence_path = resolve_local_path(root, location.relative_path)
+                evidence_bytes = evidence_path.read_bytes()
+                observed = hashlib.sha256(evidence_bytes).hexdigest()
+                if (
+                    observed != quality_asset.integrity.get("observed_sha256")
+                    or len(evidence_bytes) != quality_asset.byte_size
+                ):
+                    continue
+                candidate = json.loads(evidence_bytes)
+                if not isinstance(candidate, dict):
+                    continue
+                quality_digest = observed
+                quality_evidence = candidate
+                break
+            except (OSError, ValueError, json.JSONDecodeError):
                 continue
-            quality_digest = observed
-            quality_evidence = json.loads(evidence_bytes)
-            break
     reasons: list[str] = []
     if asset is None or asset.state != "finalized" or asset.role != "derived":
         reasons.append("silver_asset_missing_or_not_finalized")
@@ -94,10 +108,25 @@ def evaluate_silver_acceptance(
         or str(asset_id)
         not in {
             str(execution.get("result", {}).get("output_asset_id")),
+            str(execution.get("result", {}).get("asset_id")),
             *(str(reference.get("asset_id")) for reference in execution.get("evidence_refs", [])),
         }
     ):
         reasons.append("transformation_execution_missing_or_mismatched")
+    if execution is not None and asset is not None:
+        output_checksum = execution.get("result", {}).get("output_sha256")
+        if output_checksum is None:
+            output_checksum = execution.get("result", {}).get("sha256")
+        if output_checksum != asset.integrity.get("observed_sha256"):
+            reasons.append("transformation_output_checksum_mismatch")
+    lineage = (execution or {}).get("result", {}).get("structural_asset")
+    if isinstance(lineage, dict) and lineage.get("asset_id"):
+        source_ids = {
+            str(reference.get("asset_id"))
+            for reference in (execution or {}).get("evidence_refs", [])
+        }
+        if str(lineage["asset_id"]) not in source_ids:
+            reasons.append("transformation_lineage_incomplete")
     integrity = asset.integrity if asset else {}
     asset_sha = integrity.get("observed_sha256")
     if not isinstance(asset_sha, str):
@@ -140,10 +169,14 @@ def evaluate_silver_acceptance(
     evidence_id = str(quality_evidence_id) if quality_evidence is not None else None
     if isinstance(quality_evidence, dict) and quality_evidence.get("asset_id") != str(asset_id):
         reasons.append("quality_evidence_subject_mismatch")
-    if isinstance(quality_evidence, dict) and quality_evidence.get("input_asset_id") not in (
-        None,
-        (execution or {}).get("asset_id"),
-        (execution or {}).get("result", {}).get("input_asset_id"),
+    if isinstance(quality_evidence, dict) and quality_evidence.get("input_sha256") != asset_sha:
+        reasons.append("quality_evidence_checksum_mismatch")
+    if quality_evidence is not None and quality_digest is None:
+        reasons.append("quality_evidence_integrity_unverified")
+    if (
+        isinstance(quality_evidence, dict)
+        and quality_evidence.get("input_asset_id") is not None
+        and quality_evidence.get("input_asset_id") != str(asset_id)
     ):
         reasons.append("quality_evidence_input_mismatch")
     refs = sorted(str(ref) for ref in (execution or {}).get("evidence_refs", []))
@@ -155,10 +188,15 @@ def evaluate_silver_acceptance(
         "execution_fingerprint": (execution or {}).get("fingerprint"),
         "quality_evidence_id": evidence_id,
         "quality_evidence_sha256": quality_digest,
+        "quality_assessment_fingerprint": (
+            quality_evidence.get("fingerprint") if isinstance(quality_evidence, dict) else None
+        ),
         "quality_assessments": quality_checks,
         "processing_evidence_refs": refs,
         "reference_dependencies": dependencies,
         "policy": policy,
+        "project_ref": project_ref,
+        "policy_authorization_ref": authorization_ref,
     }
     fingerprint = hashlib.sha256(
         json.dumps(effective, sort_keys=True, separators=(",", ":"), default=str).encode()

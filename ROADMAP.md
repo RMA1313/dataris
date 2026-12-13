@@ -22,7 +22,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M09 | Representative Source Pilots | done |
 | M10 | Scale & Continuous Onboarding | done |
 | M11 | Silver Engineering | done |
-| M12 | Gold Engineering | not started |
+| M12 | Gold Engineering | in progress |
 | M13 | Operational Hardening | not started |
 
 Milestone outcomes after M00 are planning-level scope boundaries, not approval to implement future systems early. Refine tasks when a milestone becomes active.
@@ -182,7 +182,15 @@ M09 and M10 are complete at the documented pilot boundary. NYC offset pagination
 | Silver acceptance and publication | Added append-only PostgreSQL decisions with deterministic fingerprints, mandatory evidence checks, dependency invalidation, CLI evaluation/retrieval, and Airflow gating. Pilot policy `dataris:scb-silver-acceptance-v1` v1 is scoped to project `c38595fa-2101-42b4-a2ca-dbbfed1abc11`. Run `manual__m11_final_acceptance_publish_complete` persisted accepted decision `660cfb6b-a1ea-5bcb-90b6-063c941769a9` for Silver asset `68d0c112-201b-4c4f-8e36-3964257e691f` (SHA-256 `a76bcbff9a3a65ac592c6581550c2f833bb5f624d28200e52064f599001cf7e9`), transformation execution `d3566d96-2749-42b1-be59-be9c90063622`, and quality evidence `c3447755-0658-459c-b233-a3b2b7c0af10`. Package `08e63fd4-cb49-5421-ab6b-c5a36c2ffff2` was published as publication `e1984181-062c-5c64-9b11-4b12ac269956`, attempt `7283d9ca-bd99-48b9-8223-b8f7966a0955`; full SHA-256 readback passed with manifest hash `4093990f0bad461a27a604c766ba226f7f9881286a49b1951d47fa93991c6d3d`. Separate v2 negative policies persisted rejected decision `8d5d0d80-fc68-5b4b-92f0-b4f7f5cf5f8e` and not-assessed decision `640169c7-8886-5857-9731-eeacccfa8414`; both blocked packaging/publication. Direct CLI delivery of the accepted Silver package to the existing Bronze-only destination was blocked and recorded as attempt `148604bf-6132-5d98-a174-8e2d83d658ef`. | done |
 | Focused and FULL verification | Python 3.12 locked environment outside the broken `.venv`; imports and focused pytest collection passed. Focused PostgreSQL/migration selection: 12 passed, 28 deselected. FULL: lock, Ruff, formatting, and Pyright passed; offline 245 passed/1 supported Windows symlink skip; PostgreSQL 60 passed/1 supported Windows symlink skip. Combined coverage: 74.0% statements and 64.8% branches. Cached official rclone v1.76.1 Windows binary was used for FULL. | done |
 
-M11 is complete at the retained SCB Silver pilot boundary, including the T07 Reference & Entity Alignment slice. The migration upgraded the existing pilot registry to revision `0010_layer_acceptance` and Alembic reported no schema drift. The Airflow runtime was rebuilt and redeployed without replacing the existing databases or storage; DAG import errors were empty. Historical v1 negative-case decision rows remain append-only records from the initially defective evaluator and were not rewritten; corrected v2 pilot decisions demonstrate `rejected` and `not_assessed`. GitLab runner execution and S3 compatibility remain unverified. Stop before M12 Gold Engineering.
+M11 is complete at the retained SCB Silver pilot boundary, including the T07 Reference & Entity Alignment slice. The migration upgraded the existing pilot registry to revision `0010_layer_acceptance` and Alembic reported no schema drift. The Airflow runtime was rebuilt and redeployed without replacing the existing databases or storage; DAG import errors were empty. Historical v1 negative-case decision rows remain append-only records from the initially defective evaluator and were not rewritten; corrected v2 pilot decisions demonstrate `rejected` and `not_assessed`. GitLab runner execution and S3 compatibility remain unverified. Gold Engineering is tracked under M12 below; the retained evidence describes the M11 closeout boundary.
+
+### M12 — Gold Engineering
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| T08 | Configuration-driven integration of accepted Silver datasets | in progress |
+
+T08 implementation has started with a DuckDB integration worker, constrained join/union configuration, acceptance-bound registered inputs, immutable Parquet output, CLI exposure, and processing fingerprint/lineage evidence. Read-only inspection of the retained pilot registry found global and zonal NASA Silver asset identities `682579ed-6643-42b7-8bbb-5b7a39e4c215` and `e6708653-db3f-4e6f-872f-996dc3cf5770`, respectively, but neither has a persisted Silver acceptance decision. The retained SCB registry has one accepted Silver asset, not a compatible accepted pair. Real accepted multi-input pilot evidence remains open. The PostgreSQL verifier ran 59 tests successfully, but its packaging delivery pilot failed on this Windows host; PostgreSQL-backed T08 persistence tests also remain open. T08 is not accepted.
 
 ## M00 — Engineering Foundation
 

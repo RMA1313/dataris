@@ -1010,6 +1010,8 @@ def execute_silver(
                 "configuration_identity": config_identity,
                 "tool": {"dataris": "0.1.0", "pyarrow": pa.__version__},
                 "input_asset_id": str(asset_id),
+                "output_asset_id": None,
+                "output_sha256": result["output_sha256"],
                 "structural_asset": structural_context,
                 "structural_configuration_identity": (
                     structural_context["configuration_identity"] if structural_context else None
@@ -1034,6 +1036,7 @@ def execute_silver(
             destination.unlink(missing_ok=True)
             raise
         output_asset_id, location_id = uuid4(), uuid4()
+        result["output_asset_id"] = str(output_asset_id)
         completed = datetime.now(UTC)
         with connection_factory() as connection, connection.begin():
             registry.register_asset(
@@ -1190,8 +1193,9 @@ def execute_silver(
         temporary.unlink(missing_ok=True)
         if evidence_tmp is not None:
             evidence_tmp.unlink(missing_ok=True)
-        if not committed:
+        if not committed and destination.exists():
             destination.unlink(missing_ok=True)
+        if not committed and evidence_path.exists():
             evidence_path.unlink(missing_ok=True)
         registry.finish_processing_execution(
             connection_factory,

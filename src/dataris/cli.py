@@ -30,6 +30,7 @@ from dataris.database import (
     transaction,
 )
 from dataris.execution import ExecutionContext, operation_boundary
+from dataris.gold import execute_integration
 from dataris.local_storage import (
     inspect_location,
     inspect_registered_file,
@@ -191,11 +192,21 @@ def create_parser() -> argparse.ArgumentParser:
     silver_run.add_argument("--configuration", required=True, type=Path)
     silver_run.add_argument("--output-storage-id", required=True, type=UUID)
     add_json_option(silver_run)
+    silver_result = silver_commands.add_parser("result", help="retrieve Silver processing")
+    silver_result.add_argument("execution_id", type=UUID)
+    add_json_option(silver_result)
     silver_quality = silver_commands.add_parser("quality", help="assess registered Silver Parquet")
     silver_quality.add_argument("asset_id", type=UUID)
     silver_quality.add_argument("--configuration", required=True, type=Path)
     silver_quality.add_argument("--evidence-storage-id", required=True, type=UUID)
     add_json_option(silver_quality)
+    gold = commands.add_parser("gold", help="integrate accepted Silver assets")
+    gold.add_argument("--database-config", required=True, type=Path)
+    gold_commands = gold.add_subparsers(dest="gold_command", required=True)
+    gold_run = gold_commands.add_parser("integrate", help="create a registered Gold asset")
+    gold_run.add_argument("--configuration", required=True, type=Path)
+    gold_run.add_argument("--output-storage-id", required=True, type=UUID)
+    add_json_option(gold_run)
     acceptance = commands.add_parser("acceptance", help="evaluate and retrieve layer acceptance")
     acceptance.add_argument("--database-config", required=True, type=Path)
     acceptance_commands = acceptance.add_subparsers(dest="acceptance_command", required=True)
@@ -339,6 +350,8 @@ def main() -> int:
         return _bronze_command(arguments)
     if arguments.command == "silver":
         return _silver_command(arguments)
+    if arguments.command == "gold":
+        return _gold_command(arguments)
     if arguments.command == "acceptance":
         return _acceptance_command(arguments)
     if arguments.command == "package":
@@ -545,7 +558,38 @@ def _bronze_command(arguments) -> int:
     try:
         engine = _database_engine(arguments.database_config)
         registry = AssetRegistry()
-        if arguments.bronze_command == "run":
+        if arguments.command == "silver" and arguments.silver_command == "result":
+            payload = retrieve_processing_execution(
+                AssetRegistry(), engine.connect, arguments.execution_id
+            )
+            status = payload["status"]
+        elif arguments.command == "silver" and arguments.silver_command == "run":
+            config = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/silver-transformation.schema.json",
+            )
+            payload = execute_silver(
+                AssetRegistry(),
+                engine.connect,
+                asset_id=arguments.asset_id,
+                output_storage_id=arguments.output_storage_id,
+                configuration=config,
+            )
+            status = payload["status"]
+        elif arguments.command == "silver" and arguments.silver_command == "quality":
+            config = load_validated_yaml(
+                arguments.configuration,
+                "https://dataris.invalid/schemas/silver-quality.schema.json",
+            )
+            payload = assess_registered_silver(
+                AssetRegistry(),
+                engine.connect,
+                asset_id=arguments.asset_id,
+                evidence_storage_id=arguments.evidence_storage_id,
+                configuration=config,
+            )
+            status = payload["result"]
+        elif arguments.bronze_command == "run":
             config = load_validated_yaml(
                 arguments.configuration,
                 "https://dataris.invalid/schemas/bronze-processing.schema.json",
@@ -582,7 +626,12 @@ def _silver_command(arguments) -> int:
     try:
         engine = _database_engine(arguments.database_config)
         registry = AssetRegistry()
-        if arguments.silver_command == "quality":
+        if arguments.silver_command == "result":
+            payload = retrieve_processing_execution(
+                registry, engine.connect, arguments.execution_id
+            )
+            status = payload["status"]
+        elif arguments.silver_command == "quality":
             configuration = load_validated_yaml(
                 arguments.configuration,
                 "https://dataris.invalid/schemas/silver-quality.schema.json",
@@ -594,6 +643,7 @@ def _silver_command(arguments) -> int:
                 evidence_storage_id=arguments.evidence_storage_id,
                 configuration=configuration,
             )
+            status = payload["result"]
         else:
             configuration = load_validated_yaml(
                 arguments.configuration,
@@ -606,10 +656,11 @@ def _silver_command(arguments) -> int:
                 output_storage_id=arguments.output_storage_id,
                 configuration=configuration,
             )
+            status = payload["status"]
         print(json.dumps(payload, default=_json_default, sort_keys=True))
         if arguments.silver_command == "quality":
-            return 0 if payload.get("result") == "pass" else 2
-        return 0 if payload.get("status") == "succeeded" else 1
+            return 0 if status == "pass" else 2
+        return 1 if status == "failed" else 0
     except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
         logging.getLogger("dataris.cli").error("Silver operation failed; diagnostics sanitized")
         print(
@@ -649,6 +700,34 @@ def _acceptance_command(arguments) -> int:
         logging.getLogger("dataris.cli").error("Acceptance operation failed; diagnostics sanitized")
         print(
             "Acceptance operation failed; review policy, evidence, identifiers, and database.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        if engine is not None:
+            dispose_engine(engine)
+
+
+def _gold_command(arguments) -> int:
+    engine = None
+    try:
+        engine = _database_engine(arguments.database_config)
+        configuration = load_validated_yaml(
+            arguments.configuration,
+            "https://dataris.invalid/schemas/gold-integration.schema.json",
+        )
+        payload = execute_integration(
+            AssetRegistry(),
+            engine.connect,
+            output_storage_id=arguments.output_storage_id,
+            configuration=configuration,
+        )
+        print(json.dumps(payload, default=_json_default, sort_keys=True))
+        return 0
+    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
+        logging.getLogger("dataris.cli").error("Gold integration failed; diagnostics sanitized")
+        print(
+            "Gold integration failed; review configuration, acceptance, storage, and database.",
             file=sys.stderr,
         )
         return 1

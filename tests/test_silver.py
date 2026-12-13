@@ -2048,14 +2048,18 @@ def test_silver_acceptance_persists_only_complete_matching_evidence(tmp_path: Pa
                         "verification_scope": "full_content",
                         "observed_sha256": fail_integrity,
                         "observed_byte_size": quality_path.stat().st_size,
-                    }
+                    },
+                    byte_size=quality_path.stat().st_size,
                 )
             )
             connection.execute(
                 update(asset_locations)
                 .where(asset_locations.c.asset_id == evidence_id)
                 .values(
-                    verification={"observed_sha256": fail_integrity},
+                    verification={
+                        "observed_sha256": fail_integrity,
+                        "observed_byte_size": quality_path.stat().st_size,
+                    },
                     integrity_status="verified",
                 )
             )
@@ -2085,14 +2089,18 @@ def test_silver_acceptance_persists_only_complete_matching_evidence(tmp_path: Pa
                         "verification_scope": "full_content",
                         "observed_sha256": unknown_integrity,
                         "observed_byte_size": quality_path.stat().st_size,
-                    }
+                    },
+                    byte_size=quality_path.stat().st_size,
                 )
             )
             connection.execute(
                 update(asset_locations)
                 .where(asset_locations.c.asset_id == evidence_id)
                 .values(
-                    verification={"observed_sha256": unknown_integrity},
+                    verification={
+                        "observed_sha256": unknown_integrity,
+                        "observed_byte_size": quality_path.stat().st_size,
+                    },
                     integrity_status="verified",
                 )
             )

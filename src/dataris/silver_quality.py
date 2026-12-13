@@ -127,10 +127,14 @@ def assess_registered_silver(
                 "exact",
             )
         )
+    input_path_inspection = inspect_file(source_path)
     payload = {
         "contract_version": "1.0",
+        "policy_ref": configuration["policy_ref"],
+        "policy_version": configuration["policy_version"],
         "asset_id": str(asset.id),
-        "input_asset_id": configuration.get("input_asset_id"),
+        "input_asset_id": str(asset.id),
+        "input_sha256": input_path_inspection.observed_sha256,
         "evaluated_at": datetime.now(UTC).isoformat(),
         "record_count": total_rows,
         "assessments": result,
@@ -634,6 +638,22 @@ def _persist(
         "assessment_location_id": str(location_id),
         "relative_path": rel,
         "sha256": digest,
+        "asset_id": payload["asset_id"],
+        "input_asset_id": payload["input_asset_id"],
+        "input_sha256": payload["input_sha256"],
+        "fingerprint": hashlib.sha256(
+            json.dumps(
+                {
+                    "asset_id": payload["asset_id"],
+                    "input_sha256": payload["input_sha256"],
+                    "policy_ref": payload["policy_ref"],
+                    "policy_version": payload["policy_version"],
+                    "assessments": payload["assessments"],
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest(),
         "assessments": payload["assessments"],
         "result": "unknown"
         if any(a["result"] == "unknown" for a in payload["assessments"])

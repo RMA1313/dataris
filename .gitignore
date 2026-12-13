@@ -3,13 +3,17 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
+.venv*/
 venv/
 env/
+ENV/
 
 # Test and tool caches
 .cache/
 .hypothesis/
+.pytest_cache/
 .mypy_cache/
+.ruff_cache/
 .coverage
 .coverage.*
 htmlcov/
@@ -22,13 +26,21 @@ dist/
 .compose-test/
 .local-certificates/
 .wheel-verify/
+.wheel-verify-*/
 .audit-verify/
-.venv.broken/
+.audit-verify-*/
+.compose-test-*/
+.local-certificates-*/
+.coverage.*
+.uv-cache/
+.tox/
+.nox/
 .audit-requirements.txt
 
 # Temporary files
 *.tmp
 *.temp
+*.log
 *.swp
 *.swo
 *~
