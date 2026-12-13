@@ -26,6 +26,8 @@ class ApplicationSettings:
     cookie_secure: bool = True
     session_lifetime_seconds: int = 28800
     allowed_origins: tuple[str, ...] = ("http://127.0.0.1:5173",)
+    oidc_metadata_url: str | None = None
+    oidc_internal_origin: str | None = None
 
     @classmethod
     def from_environment(cls) -> ApplicationSettings:
@@ -45,6 +47,22 @@ class ApplicationSettings:
         if not 1 <= api_port <= 65535:
             raise ApplicationConfigurationError("DATARIS_API_PORT is outside its allowed range")
         issuer = os.environ.get("DATARIS_OIDC_ISSUER")
+        metadata_url = os.environ.get("DATARIS_OIDC_METADATA_URL")
+        internal_origin = os.environ.get("DATARIS_OIDC_INTERNAL_ORIGIN")
+        parsed_issuer = urlsplit(issuer) if issuer else None
+        issuer_loopback = bool(
+            parsed_issuer and parsed_issuer.hostname in {"127.0.0.1", "localhost", "::1"}
+        )
+        issuer_valid = bool(
+            parsed_issuer
+            and parsed_issuer.scheme in {"https", "http"}
+            and parsed_issuer.hostname
+            and not parsed_issuer.username
+            and not parsed_issuer.password
+            and not parsed_issuer.query
+            and not parsed_issuer.fragment
+            and (parsed_issuer.scheme == "https" or issuer_loopback)
+        )
         client_id = os.environ.get("DATARIS_OIDC_CLIENT_ID", "dataris")
         client_secret = os.environ.get("DATARIS_OIDC_CLIENT_SECRET")
         redirect_uri = os.environ.get(
@@ -79,14 +97,19 @@ class ApplicationSettings:
             )
             if value.strip()
         )
-        if issuer and (
-            not session_secret
-            or len(session_secret) < 32
-            or not issuer.startswith(("https://", "http://127.0.0.1", "http://localhost"))
-        ):
+        if issuer and (not session_secret or len(session_secret) < 32 or not issuer_valid):
             raise ApplicationConfigurationError(
                 "OIDC and session secrets must be configured safely"
             )
+        docker_oidc = (
+            "http://keycloak:8080/realms/dataris/.well-known/openid-configuration",
+            "http://keycloak:8080",
+        )
+        if (metadata_url is None) != (internal_origin is None) or (
+            metadata_url is not None
+            and (not issuer_loopback or (metadata_url, internal_origin) != docker_oidc)
+        ):
+            raise ApplicationConfigurationError("OIDC internal endpoints are invalid")
         parsed_origin = urlsplit(web_origin)
         loopback = parsed_origin.hostname in {"127.0.0.1", "localhost", "::1"}
         if (
@@ -103,11 +126,7 @@ class ApplicationSettings:
             raise ApplicationConfigurationError(
                 "DATARIS_WEB_ORIGIN must use HTTPS outside loopback development"
             )
-        if (
-            secure is False
-            and issuer
-            and not issuer.startswith(("http://127.0.0.1", "http://localhost"))
-        ):
+        if secure is False and issuer and not issuer_loopback:
             raise ApplicationConfigurationError(
                 "Insecure cookies are limited to loopback development"
             )
@@ -128,4 +147,6 @@ class ApplicationSettings:
             secure,
             lifetime,
             origins,
+            metadata_url,
+            internal_origin,
         )

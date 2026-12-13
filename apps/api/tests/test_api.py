@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from dataris_api.config import ApplicationConfigurationError, ApplicationSettings
+from dataris_api.identity import OIDCClient
 from dataris_api.main import create_app
 from dataris_api.status import StatusService
 from fastapi.testclient import TestClient
@@ -101,6 +104,71 @@ def test_application_configuration_rejects_blank_values(monkeypatch) -> None:
         raise AssertionError("blank application version accepted")
 
 
+def test_containerized_development_issuer_uses_internal_discovery_and_loopback_login(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("DATARIS_OIDC_ISSUER", "http://127.0.0.1:9080/realms/dataris")
+    monkeypatch.setenv(
+        "DATARIS_OIDC_METADATA_URL",
+        "http://keycloak:8080/realms/dataris/.well-known/openid-configuration",
+    )
+    monkeypatch.setenv("DATARIS_OIDC_INTERNAL_ORIGIN", "http://keycloak:8080")
+    monkeypatch.setenv("DATARIS_SESSION_SECRET", "x" * 48)
+    monkeypatch.setenv("DATARIS_COOKIE_SECURE", "false")
+    settings = ApplicationSettings.from_environment()
+    assert settings.oidc_issuer == "http://127.0.0.1:9080/realms/dataris"
+    assert settings.oidc_metadata_url is not None
+    assert settings.oidc_metadata_url.endswith("/.well-known/openid-configuration")
+    assert not settings.cookie_secure
+
+
+def test_oidc_internal_endpoint_override_is_fixed_to_compose_keycloak(monkeypatch) -> None:
+    monkeypatch.setenv("DATARIS_OIDC_ISSUER", "http://127.0.0.1:9080/realms/dataris")
+    monkeypatch.setenv("DATARIS_OIDC_METADATA_URL", "http://attacker/metadata")
+    monkeypatch.setenv("DATARIS_OIDC_INTERNAL_ORIGIN", "http://attacker")
+    monkeypatch.setenv("DATARIS_SESSION_SECRET", "x" * 48)
+    monkeypatch.setenv("DATARIS_COOKIE_SECURE", "false")
+    with pytest.raises(ApplicationConfigurationError):
+        ApplicationSettings.from_environment()
+
+
+def test_oidc_metadata_keeps_browser_login_public_and_backchannel_internal(monkeypatch) -> None:
+    async def discovery(self):
+        return {
+            "issuer": "http://keycloak:8080/realms/dataris",
+            "authorization_endpoint": "http://keycloak:8080/realms/dataris/protocol/openid-connect/auth",
+            "token_endpoint": "http://keycloak:8080/realms/dataris/protocol/openid-connect/token",
+            "jwks_uri": "http://keycloak:8080/realms/dataris/protocol/openid-connect/certs",
+            "userinfo_endpoint": "http://keycloak:8080/realms/dataris/protocol/openid-connect/userinfo",
+        }
+
+    monkeypatch.setattr(StarletteOAuth2App, "load_server_metadata", discovery)
+    client = OIDCClient.from_settings(
+        ApplicationSettings(
+            None,
+            oidc_issuer="http://127.0.0.1:9080/realms/dataris",
+            oidc_metadata_url=(
+                "http://keycloak:8080/realms/dataris/.well-known/openid-configuration"
+            ),
+            oidc_internal_origin="http://keycloak:8080",
+        )
+    ).provider()
+    metadata = asyncio.run(client.load_server_metadata())
+    assert metadata["issuer"] == "http://127.0.0.1:9080/realms/dataris"
+    assert metadata["authorization_endpoint"].startswith("http://127.0.0.1:9080/")
+    assert metadata["token_endpoint"].startswith("http://keycloak:8080/")
+    assert metadata["jwks_uri"].startswith("http://keycloak:8080/")
+    assert metadata["userinfo_endpoint"].startswith("http://keycloak:8080/")
+
+
+def test_development_issuer_rejects_non_loopback_http(monkeypatch) -> None:
+    monkeypatch.setenv("DATARIS_OIDC_ISSUER", "http://identity.example/realms/dataris")
+    monkeypatch.setenv("DATARIS_SESSION_SECRET", "x" * 48)
+    monkeypatch.setenv("DATARIS_COOKIE_SECURE", "false")
+    with pytest.raises(ApplicationConfigurationError):
+        ApplicationSettings.from_environment()
+
+
 @pytest.mark.parametrize("port", ["0", "65536", "not-a-port"])
 def test_application_configuration_rejects_invalid_api_ports(port: str, monkeypatch) -> None:
     monkeypatch.setenv("DATARIS_API_PORT", port)
@@ -152,8 +220,6 @@ def test_identity_routes_require_the_identity_persistence_boundary() -> None:
 
 
 def test_login_redirect_is_limited_to_local_application_paths(monkeypatch) -> None:
-    from authlib.integrations.starlette_client import StarletteOAuth2App
-
     async def authorize_redirect(self, request, redirect_uri=None, **kwargs):
         from starlette.responses import RedirectResponse
 

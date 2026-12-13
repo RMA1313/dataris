@@ -1,20 +1,23 @@
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.5.5
-    profiles: ["identity-demo"]
+    profiles: ["application"]
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${DATARIS_KEYCLOAK_ADMIN_USERNAME:?Set DATARIS_KEYCLOAK_ADMIN_USERNAME in an ignored environment file}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${DATARIS_KEYCLOAK_ADMIN_PASSWORD:?Set DATARIS_KEYCLOAK_ADMIN_PASSWORD in an ignored environment file}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: http://127.0.0.1:9080
     ports:
       - "127.0.0.1:9080:8080"
     volumes:
       - type: bind
-        source: ./infra/keycloak/realm-dataris.json
+        source: ${DATARIS_KEYCLOAK_REALM_FILE:-./infra/keycloak/realm-dataris.json}
         target: /opt/keycloak/data/import/realm-dataris.json
         read_only: true
+      - keycloak-data:/opt/keycloak/data
     healthcheck:
-      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q ' 200 '"]
       interval: 10s
       timeout: 4s
       retries: 18
@@ -32,6 +35,8 @@ services:
       DATARIS_APPLICATION_VERSION: ${DATARIS_APPLICATION_VERSION:-0.1.0}
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
       DATARIS_OIDC_ISSUER: ${DATARIS_OIDC_ISSUER:-http://127.0.0.1:9080/realms/dataris}
+      DATARIS_OIDC_METADATA_URL: http://keycloak:8080/realms/dataris/.well-known/openid-configuration
+      DATARIS_OIDC_INTERNAL_ORIGIN: http://keycloak:8080
       DATARIS_OIDC_CLIENT_ID: ${DATARIS_OIDC_CLIENT_ID:-dataris-web}
       DATARIS_OIDC_CLIENT_SECRET: ${DATARIS_OIDC_CLIENT_SECRET:?Set DATARIS_OIDC_CLIENT_SECRET in an ignored environment file}
       DATARIS_OIDC_REDIRECT_URI: ${DATARIS_OIDC_REDIRECT_URI:-http://127.0.0.1:8000/api/v1/auth/callback}
@@ -137,3 +142,4 @@ services:
 volumes:
   postgres-data:
   postgres-certificates:
+  keycloak-data:

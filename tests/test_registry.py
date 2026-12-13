@@ -79,10 +79,25 @@ def _postgres_engine(tmp_path: Path):
     if engine.url.password is not None:
         environment["DATARIS_TEST_PASSWORD"] = engine.url.password
     command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
-    result = subprocess.run(
-        command + ["upgrade", "head"], env=environment, capture_output=True, text=True
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    environment.pop("PGOPTIONS", None)
+    try:
+        result = subprocess.run(
+            command + ["upgrade", "head"],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as error:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+        pytest.fail(f"test schema migration exceeded 120 seconds: {error}")
+    if result.returncode:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+        pytest.fail(f"test schema migration failed:\n{result.stdout}{result.stderr}")
     return engine.execution_options(schema_translate_map={None: schema}), engine, schema
 
 
@@ -1463,7 +1478,11 @@ def _source(
 
 
 def _clean_registry(connection: Connection) -> None:
-    for table in reversed(registry_metadata_for_schema().sorted_tables):
+    for table in reversed(
+        registry_metadata_for_schema(
+            connection.schema_for_object(registry_identities)
+        ).sorted_tables
+    ):
         connection.execute(table.delete())
 
 

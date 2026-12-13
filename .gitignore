@@ -52,6 +52,7 @@ database.yml
 .env
 .env.*
 !.env.example
+airflow/.identity/
 *.key
 *.pem
 *.crt

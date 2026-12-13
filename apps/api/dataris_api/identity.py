@@ -7,9 +7,11 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 from authlib.integrations.starlette_client import OAuth
+from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from sqlalchemy import (
     Boolean,
     Column,
@@ -19,17 +21,23 @@ from sqlalchemy import (
     MetaData,
     String,
     Table,
+    Text,
     UniqueConstraint,
     Uuid,
     insert,
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import JSONB
+
+from dataris.registry import projects, registry_identities
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
 
 identity_metadata = MetaData()
+registry_identities.to_metadata(identity_metadata)
+projects.to_metadata(identity_metadata)
 users = Table(
     "application_users",
     identity_metadata,
@@ -70,8 +78,42 @@ audit_events = Table(
     Column("event", String(80), nullable=False),
     Column("outcome", String(24), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("resource_type", String(32)),
+    Column("resource_id", String(128)),
+    Column("scope_id", String(128)),
+    Column("details", JSONB, nullable=False, server_default="{}"),
 )
 Index("ix_application_security_audit_created", audit_events.c.created_at)
+
+workspaces = Table(
+    "application_workspaces",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("name", String(160), nullable=False),
+    Column("description", Text),
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+workspace_projects = Table(
+    "application_workspace_projects",
+    identity_metadata,
+    Column(
+        "workspace_id",
+        Uuid(as_uuid=True),
+        ForeignKey("application_workspaces.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("ix_application_workspace_projects_project", workspace_projects.c.project_id)
 
 
 def digest(value: str) -> str:
@@ -131,18 +173,60 @@ class OIDCClient:
     def from_settings(cls, settings: Any) -> OIDCClient:
         oauth = OAuth()
         if settings.oidc_issuer:
+            registration: dict[str, Any] = {}
+            if settings.oidc_metadata_url and settings.oidc_internal_origin:
+                registration["client_cls"] = _DockerEndpointOIDCApp
+                registration["external_issuer"] = settings.oidc_issuer
+                registration["internal_origin"] = settings.oidc_internal_origin
             oauth.register(
                 "dataris",
-                server_metadata_url=f"{settings.oidc_issuer.rstrip('/')}/.well-known/openid-configuration",
+                server_metadata_url=settings.oidc_metadata_url
+                or f"{settings.oidc_issuer.rstrip('/')}/.well-known/openid-configuration",
                 client_id=settings.oidc_client_id,
                 client_secret=settings.oidc_client_secret,
                 client_kwargs={"scope": "openid profile email"},
                 code_challenge_method="S256",
+                **registration,
             )
         return cls(oauth, bool(settings.oidc_issuer), settings.oidc_redirect_uri)
 
     def provider(self):
         return self.oauth.create_client("dataris")
+
+
+class _DockerEndpointOIDCApp(StarletteOAuth2App):
+    def __init__(
+        self,
+        framework: Any,
+        name: str,
+        *,
+        external_issuer: str,
+        internal_origin: str,
+        **kwargs: Any,
+    ):
+        super().__init__(framework, name, **kwargs)
+        self.external_issuer = external_issuer
+        self.internal_origin = internal_origin
+
+    async def load_server_metadata(self) -> dict[str, Any]:
+        metadata = await super().load_server_metadata()
+        public = urlsplit(self.external_issuer)
+        internal = urlsplit(self.internal_origin)
+        metadata["issuer"] = self.external_issuer
+        for key in ("token_endpoint", "jwks_uri", "userinfo_endpoint"):
+            endpoint = metadata.get(key)
+            if isinstance(endpoint, str):
+                parsed = urlsplit(endpoint)
+                metadata[key] = urlunsplit(
+                    (internal.scheme, internal.netloc, parsed.path, parsed.query, parsed.fragment)
+                )
+        endpoint = metadata.get("authorization_endpoint")
+        if isinstance(endpoint, str):
+            parsed = urlsplit(endpoint)
+            metadata["authorization_endpoint"] = urlunsplit(
+                (public.scheme, public.netloc, parsed.path, parsed.query, parsed.fragment)
+            )
+        return metadata
 
 
 def create_session(
@@ -201,6 +285,10 @@ def audit(
     now: datetime,
     *,
     target: UUID | None = None,
+    resource_type: str | None = None,
+    resource_id: str | None = None,
+    scope_id: str | None = None,
+    details: dict[str, Any] | None = None,
 ) -> None:
     connection.execute(
         insert(audit_events).values(
@@ -210,5 +298,9 @@ def audit(
             event=event,
             outcome=outcome,
             created_at=now,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            scope_id=scope_id,
+            details=details or {},
         )
     )

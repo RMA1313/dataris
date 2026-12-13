@@ -123,7 +123,7 @@ def test_persisted_platform_grant_is_deny_by_default_and_bootstrap_is_audited(
     now = datetime.now(UTC)
     user = resolve_user(identity_connection, {"iss": "https://id.example", "sub": "operator"}, now)
     assert applicable_permissions(identity_connection, user["id"]) == []
-    bootstrap_admin(identity_connection, user["id"], now)
+    assignment = bootstrap_admin(identity_connection, user["id"], now)
     assert applicable_permissions(identity_connection, user["id"]) == [
         "authorization:probe",
         "identity:read",
@@ -134,6 +134,9 @@ def test_persisted_platform_grant_is_deny_by_default_and_bootstrap_is_audited(
     assert event["actor_user_id"] is None
     assert event["target_user_id"] == user["id"]
     assert event["outcome"] == "succeeded"
+    repeated = bootstrap_admin(identity_connection, user["id"], now)
+    assert repeated == assignment
+    assert len(identity_connection.execute(select(audit_events)).all()) == 2
 
 
 def test_authlib_rejects_invalid_signature_issuer_audience_nonce_and_expiry() -> None:
@@ -150,12 +153,11 @@ def test_authlib_rejects_invalid_signature_issuer_audience_nonce_and_expiry() ->
     key = generate_key("RSA", 2048, auto_kid=True)
     other_key = generate_key("RSA", 2048, auto_kid=True)
     token = encode({"alg": "RS256"}, claims, key)
-    options = {
-        "iss": {"essential": True, "value": issuer},
-        "aud": {"essential": True, "value": "dataris-web"},
-        "nonce": {"essential": True, "value": "expected-nonce"},
-    }
-    registry = JWTClaimsRegistry(**options)
+    registry = JWTClaimsRegistry(
+        iss={"essential": True, "value": issuer},
+        aud={"essential": True, "value": "dataris-web"},
+        nonce={"essential": True, "value": "expected-nonce"},
+    )
     verified = decode(token, key, algorithms=["RS256"])
     registry.validate(verified.claims)
     with pytest.raises(JoseError):

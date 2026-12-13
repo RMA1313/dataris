@@ -4,6 +4,8 @@ import { Activity, ChevronLeft, ChevronRight, Database, GitBranch, Layers3, Menu
 import { useSystemStatus } from '../api/useSystemStatus'
 import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useNavigate, useParams } from 'react-router-dom'
 
 type Theme = 'light' | 'dark' | 'system'
 const futureItems = [
@@ -20,6 +22,9 @@ export function AppShell() {
   const apiStatus = useSystemStatus()
   const identity = useIdentity()
   const [profileOpen, setProfileOpen] = useMenuState(false)
+  const { workspaceId } = useParams()
+  const navigate = useNavigate()
+  const workspaceQuery = useQuery({ queryKey: ['workspaces'], queryFn: async () => { const response = await fetch('/api/v1/workspaces', { credentials: 'same-origin' }); if (!response.ok) throw new Error('Unable to load workspaces'); return response.json() as Promise<{ items: { id: string; name: string }[] }> } })
 
   useEffect(() => {
     const preference = window.matchMedia('(prefers-color-scheme: dark)')
@@ -46,12 +51,13 @@ export function AppShell() {
           <span className="brand-wordmark">Dataris</span>
           <button className="mobile-close icon-button" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={18} /></button>
         </div>
-        <div className="workspace-switcher"><span className="workspace-avatar">D</span><span className="workspace-copy"><strong>Dataris instance</strong><small>Local workbench</small></span><span className="workspace-chevron">⌄</span></div>
+        <label className="workspace-switcher"><span className="workspace-avatar">D</span><span className="workspace-copy"><strong>Workspace</strong><small>Current context</small></span><select aria-label="Select workspace" value={workspaceId ?? ''} onChange={(event) => navigate(event.target.value ? `/workspaces/${event.target.value}` : '/workspaces')}><option value="">Select…</option>{workspaceQuery.data?.items.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
         <div className="nav-section-label">WORKSPACE</div>
         <nav className="nav-list">
           <NavLink to="/overview" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Overview">
             <Activity size={17} /><span>Overview</span><span className="nav-active-mark" />
           </NavLink>
+          <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Workspaces"><Layers3 size={17} /><span>Workspaces</span></NavLink>
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
               <Icon size={17} /><span>{label}</span><span className="nav-coming">Soon</span>

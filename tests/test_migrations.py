@@ -286,7 +286,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0013_application_identity"
+                == "0014_workspaces_projects"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -324,6 +324,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_permissions",
                 "application_role_permissions",
                 "application_role_assignments",
+                "application_workspaces",
+                "application_workspace_projects",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -394,9 +396,12 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0013_application_identity"
+            assert revision == "0014_workspaces_projects"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
+            assert {"application_workspaces", "application_workspace_projects"} <= set(
+                inspector.get_table_names(schema=schema)
+            )
             assert any(
                 item["name"] == "ix_data_product_product"
                 for item in inspector.get_indexes("data_product_versions", schema=schema)
@@ -466,7 +471,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 34
+            assert rows == 36
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

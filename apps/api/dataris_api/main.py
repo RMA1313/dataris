@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import traceback
 import uuid
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ from .identity import (
 )
 from .models import HealthResponse, SystemStatusResponse
 from .status import DatabaseReadiness, StatusService
+from .workspaces import router as workspace_router
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
@@ -147,6 +149,7 @@ def create_app(
         https_only=selected_settings.cookie_secure,
     )
     application.include_router(api)
+    application.include_router(workspace_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview"):
@@ -227,7 +230,7 @@ def create_app(
                 status_code=303,
             )
 
-    def authenticated(request: Request):
+    def _authenticated_session(request: Request):
         engine = request.app.state.engine
         if engine is None:
             raise HTTPException(503, detail="Identity service is unavailable")
@@ -241,6 +244,14 @@ def create_app(
                 raise HTTPException(401, detail="Authentication required")
         request.state.session = session
         return session
+
+    authenticated = _authenticated_session
+
+    def authenticate_session(request: Request):
+        return _authenticated_session(request)
+
+    application.state.authenticate_session = authenticate_session
+    application.state.csrf_valid = _csrf_valid
 
     @application.get("/api/v1/auth/me", tags=["identity"])
     async def me(request: Request):
@@ -317,10 +328,19 @@ def create_app(
         request.state.correlation_id = correlation_id
         try:
             response = await call_next(request)
-        except Exception:
+        except Exception as error:
             route = request.scope.get("route")
             route_path = getattr(route, "path", "/unmatched")
-            LOGGER.error("API request failed route=%s request_id=%s", route_path, correlation_id)
+            frames = [
+                (frame.name, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)
+            ]
+            LOGGER.error(
+                "API request failed route=%s request_id=%s error_type=%s frames=%s",
+                route_path,
+                correlation_id,
+                type(error).__name__,
+                frames,
+            )
             response = JSONResponse(
                 status_code=500,
                 content={"error": {"code": "internal_error", "message": "Request failed"}},

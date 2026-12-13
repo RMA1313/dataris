@@ -40,10 +40,15 @@ Each stage records separate execution, quality, acceptance, licensing, and deliv
 
 Dataris supports CPython 3.12. From the repository root, install the project and test tools with [uv](https://docs.astral.sh/uv/):
 
-```sh
+The canonical local environment is `.venv-app`. The PowerShell deployment wrapper selects it automatically; select it for direct `uv` commands too:
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path
 uv sync --locked --group test
 uv run dataris --help
 ```
+
+On native Linux, use `export UV_PROJECT_ENVIRONMENT="$PWD/.venv-app"` before the same locked commands.
 
 Validate one of the checked-in configuration examples without connecting to a database:
 
@@ -76,48 +81,40 @@ uv run dataris registry --database-config ./database.yml apply --file config/sou
 
 Registry application writes PostgreSQL state. Storage, processing, acceptance, packaging, and delivery commands require registered identities and their documented configuration. The CLI help is the authoritative command interface; detailed procedures and contracts are linked below.
 
-## Web application development
+## Local development deployment
 
-The first application slice exposes only instance health, readiness, and non-sensitive runtime status. It does not expose projects, registry records, assets, or engine operations. Identity-provider and authorization integration remain M14-B work. Use Node.js 22.13 or newer for the frontend. The API container binds to the host loopback address and reuses the retained `dataris-public-pilot` Compose network, PostgreSQL configuration, and certificate volume. The command below selects only the API service; it does not start, recreate, or migrate PostgreSQL.
-
-In PowerShell from the repository root, start the API in one terminal. This local profile requires the existing ignored `airflow/.env` and `airflow/config/database.yml` deployment configuration:
+Use the permanent `dataris-public-pilot` deployment for the API, PostgreSQL, persistent Keycloak realm, and Airflow. The setup operation checks and resolves CPython 3.12, locked Python groups, Node.js and npm dependencies, creates missing ignored OIDC/session/user configuration without replacing existing values, migrates the retained registry explicitly, and starts the services. Generated identity data stays under ignored, ACL-restricted `airflow/.identity/`.
 
 ```powershell
-$env:DATARIS_API_PORT = '8010'
-docker compose --project-name dataris-public-pilot --env-file airflow/.env --profile application up --build -d api
+./deploy/compose.ps1 setup
+./deploy/compose.ps1 start
+./deploy/compose.ps1 ready
+./deploy/compose.ps1 status
+./deploy/compose.ps1 logs
+./deploy/compose.ps1 credentials
+./deploy/compose.ps1 stop
 ```
 
-In a second terminal, install the locked frontend dependencies and start Vite:
+The workbench is <http://127.0.0.1:5173/>; the API is <http://127.0.0.1:8010/>; Keycloak is <http://127.0.0.1:9080/>. Setup and start are repeatable and preserve the existing database, Airflow metadata and persistent identity volume. Use `credentials` to retrieve local users; keep the displayed output private. Grant Dataris platform permissions only through `./deploy/compose.ps1 bootstrap-admin` after the prepared administrator has signed in. Application startup does not run migrations; the deployment wrapper runs the migration command explicitly before API startup.
+
+Run authenticated M14-C browser acceptance against the ready deployment with `./deploy/compose.ps1 verify-browser`. It checks Chrome, Node/npm, local credentials, API/web readiness and the Keycloak realm before running the real browser journey. Add `--persistence-check` to `npm run verify:m14c` when verifying an existing identity and workspace after a restart.
+
+Run focused registry verification during debugging, browser acceptance for authenticated UI changes, and comprehensive verification at acceptance boundaries. Recover only abandoned stopped containers with the verifier ownership label:
 
 ```powershell
-Set-Location apps/web
-npm ci
-$env:DATARIS_API_ORIGIN = 'http://127.0.0.1:8010'
-npm run dev
+./deploy/compose.ps1 verify-focused
+./deploy/compose.ps1 verify-browser
+./deploy/compose.ps1 verify-full
+./deploy/compose.ps1 recover-verification
 ```
 
-Open the workbench at <http://127.0.0.1:5173/>. The status API is <http://127.0.0.1:8010/api/v1/status>, health is <http://127.0.0.1:8010/api/v1/health>, readiness is <http://127.0.0.1:8010/api/v1/ready>, and OpenAPI docs are at <http://127.0.0.1:8010/docs>. Readiness returns `503` when PostgreSQL is unavailable; health remains a process liveness check. Stop Vite with `Ctrl+C`, then stop only the API service:
-
-```powershell
-$env:DATARIS_API_PORT = '8010'
-docker compose --project-name dataris-public-pilot --env-file airflow/.env --profile application stop api
-```
-
-To rerun the real Chromium status, route-refresh, mobile-navigation, API-outage, and recovery journey while both servers are running, install Google Chrome and use `apps/web` with the exact Compose API container name. The check verifies Compose ownership before stopping/restarting that API container and writes screenshots under `apps/web/artifacts/`:
-
-```powershell
-Set-Location apps/web
-$env:DATARIS_API_CONTAINER = 'dataris-public-pilot-api-1'
-npm run verify:browser
-```
-
-For local API development and focused checks, install the isolated application group with `uv sync --locked --group application --group test`; launch with `uv run --locked --group application python -m dataris_api` from `apps/api` after setting `DATARIS_DATABASE_CONFIG` to an operator-managed YAML file and providing its referenced secret through the environment. The default process bind is `127.0.0.1:8000`. Normal application startup never runs migrations.
+The verifier selects and checks native rclone 1.76.1 from `DATARIS_RCLONE`, `PATH`, or the documented `C:\tools\rclone-v1.76.1` location. Temporary PostgreSQL containers use unique execution labels, tmpfs storage, and bounded readiness/cleanup. Never use global Docker prune commands. Linux contributors use the same locked `uv` and `docker compose` workflows with the repository's native Linux deployment configuration.
 
 ## Architecture
 
 The Python package separates acquisition, preservation, registry persistence, processing, acceptance, packaging, and delivery. PostgreSQL stores operational identities and records; configured local filesystem roots hold preserved assets and derived outputs. Airflow schedules CLI operations but is not a runtime dependency of the package. Packaged JSON Schemas define structural contracts, and examples and synthetic interoperability fixtures live in `schemas/`.
 
-The application foundation provides a loopback-bound FastAPI system-status API and a React/TypeScript engineering workbench. Protected catalog and project data remain outside the unauthenticated API boundary until identity and authorization are implemented. AI agents assist engineering work; they are not required for routine execution, and there is no integrated AI runtime.
+The application provides a loopback-bound FastAPI API and a React/TypeScript workbench with Keycloak sign-in, persisted application identities and sessions, audited platform permissions, workspace/project memberships, and registry project associations. AI agents assist engineering work; they are not required for routine execution, and there is no integrated AI runtime.
 
 ## Documentation
 
@@ -146,12 +143,12 @@ Use `uv run --locked python scripts/verify.py integration` for PostgreSQL integr
 
 The CLI, verification script, and Alembic migration environment require CPython 3.12. Run repository commands through `uv run --locked`; Airflow uses its Python 3.12 image and invokes the installed Dataris executable. The CI wheel smoke test selects Python 3.12 explicitly.
 
-Delivery verification requires a native rclone executable discoverable through `DATARIS_RCLONE` (absolute path recommended) or `PATH`. Set the variable in every shell or CI job that runs delivery tests. The tests require rclone 1.76.1; unset `DATARIS_RCLONE` causes the focused native-transfer tests to skip, and the bounded verifier rejects unexpected skips. Obtain the matching platform archive from the official rclone release, verify its SHA-256 against that release's checksum file before extraction, and keep the extracted executable at a stable path. CI pins Linux amd64 rclone 1.76.1 and verifies the archive SHA-256 before use.
+Delivery verification requires native rclone 1.76.1. The verifier resolves `DATARIS_RCLONE`, `PATH`, or the standard Windows tools location, checks the executable version before tests, and rejects unexpected skips. Keep the official archive checksum verification evidence with the executable installation; CI verifies the Linux archive SHA-256 before use.
 
 For PowerShell, configure the extracted binary once per session and confirm the selected version before verification:
 
 ```powershell
-$env:DATARIS_RCLONE = (Resolve-Path 'C:\tools\rclone-v1.76.1\rclone.exe').Path
+$env:DATARIS_RCLONE = (Resolve-Path 'C:\tools\rclone-v1.76.1\rclone-v1.76.1-windows-amd64\rclone.exe').Path
 & $env:DATARIS_RCLONE version
 uv run --locked --group test python scripts/verify.py offline
 ```

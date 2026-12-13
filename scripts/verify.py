@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,43 +22,119 @@ from sqlalchemy.exc import SQLAlchemyError
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER_LABEL = "org.dataris.verify.execution"
+PROCESS_LABEL = "org.dataris.verify.process"
+RCLONE_VERSION = "1.76.1"
+DOCKER_TIMEOUT_SECONDS = 30
+READINESS_TIMEOUT_SECONDS = 90
+
+
+def docker_command(
+    docker: str, arguments: list[str], *, check: bool = False, capture_output: bool = True
+) -> subprocess.CompletedProcess[str]:
+    """Run a Docker operation with a bounded deadline and a useful phase label."""
+    try:
+        return subprocess.run(
+            [docker, *arguments],
+            cwd=ROOT,
+            capture_output=capture_output,
+            text=True,
+            check=check,
+            timeout=DOCKER_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        phase = arguments[0] if arguments else "command"
+        raise RuntimeError(f"Docker {phase} exceeded {DOCKER_TIMEOUT_SECONDS} seconds") from error
 
 
 def remove_owned_container(docker: str, container_id: str, execution_id: str) -> bool:
-    inspected = subprocess.run(
-        [
+    try:
+        inspected = docker_command(
             docker,
-            "inspect",
-            "--format",
-            f'{{{{ index .Config.Labels "{OWNER_LABEL}" }}}}',
-            container_id,
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+            [
+                "inspect",
+                "--format",
+                f'{{{{ index .Config.Labels "{OWNER_LABEL}" }}}}',
+                container_id,
+            ],
+        )
+    except RuntimeError as error:
+        print(f"Could not verify ownership during cleanup: {error}", file=sys.stderr)
+        return False
     if inspected.returncode or inspected.stdout.strip() != execution_id:
         return False
-    removed = subprocess.run(
-        [docker, "rm", "--force", container_id],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        removed = docker_command(docker, ["rm", "--force", container_id])
+    except RuntimeError as error:
+        print(f"Could not clean up owned PostgreSQL container: {error}", file=sys.stderr)
+        return False
     if removed.returncode:
         print("Could not clean up an owned PostgreSQL container.", file=sys.stderr)
         return False
+    print(f"Removed owned PostgreSQL container {container_id}.")
+    return True
+
+
+def process_is_running(process_id: int) -> bool:
+    try:
+        os.kill(process_id, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
     return True
 
 
 def run(command: list[str], *, env: dict[str, str] | None = None) -> int:
+    label = Path(command[0]).name
+    print(f"Starting {label}: {' '.join(command[1:4])}", flush=True)
     try:
         return subprocess.run(command, cwd=ROOT, env=env, check=False, timeout=900).returncode
     except subprocess.TimeoutExpired:
         print("Verification command exceeded its 15 minute timeout.", file=sys.stderr)
         return 124
+
+
+def stop_process_tree(process: subprocess.Popen[str], phase: str) -> bool:
+    """Stop a timed-out verifier process and the subprocesses it owns."""
+    if process.poll() is not None:
+        return True
+    try:
+        if os.name == "nt":
+            taskkill = shutil.which("taskkill")
+            if taskkill is None:
+                raise OSError("taskkill is unavailable")
+            stopped = subprocess.run(
+                [taskkill, "/PID", str(process.pid), "/T", "/F"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            if stopped.returncode:
+                print(
+                    f"Could not terminate the {phase} process tree: {stopped.stderr.strip()}",
+                    file=sys.stderr,
+                )
+        else:
+            os.killpg(process.pid, signal.SIGTERM)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"Could not terminate the {phase} process tree: {error}", file=sys.stderr)
+    try:
+        process.wait(timeout=15)
+        return True
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            process.wait(timeout=5)
+            print(
+                f"The {phase} parent required a forced kill after tree termination.",
+                file=sys.stderr,
+            )
+            return True
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"The {phase} process did not terminate: {error}", file=sys.stderr)
+            return False
 
 
 def docker_database(execution_id: str) -> tuple[str, str, str]:
@@ -70,11 +147,12 @@ def docker_database(execution_id: str) -> tuple[str, str, str]:
         docker,
         "run",
         "--detach",
-        "--rm",
         "--name",
         name,
         "--label",
         f"{OWNER_LABEL}={execution_id}",
+        "--label",
+        f"{PROCESS_LABEL}={os.getpid()}",
         "--publish",
         "127.0.0.1::5432",
         "--env",
@@ -88,14 +166,20 @@ def docker_database(execution_id: str) -> tuple[str, str, str]:
         "postgres:17.12-bookworm",
     ]
     user = command[command.index("--env") + 1].split("=", 1)[1]
-    result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-    if result.returncode:
-        candidates = subprocess.run(
-            [docker, "ps", "-aq", "--filter", f"label={OWNER_LABEL}={execution_id}"],
+    try:
+        result = subprocess.run(
+            command,
             cwd=ROOT,
             capture_output=True,
             text=True,
             check=False,
+            timeout=DOCKER_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Docker run exceeded 30 seconds while creating PostgreSQL") from error
+    if result.returncode:
+        candidates = docker_command(
+            docker, ["ps", "-aq", "--filter", f"label={OWNER_LABEL}={execution_id}"]
         )
         if candidates.returncode == 0:
             for candidate in candidates.stdout.splitlines():
@@ -103,17 +187,17 @@ def docker_database(execution_id: str) -> tuple[str, str, str]:
         raise RuntimeError("Could not start owned PostgreSQL 17 container")
     container_id = result.stdout.strip()
     try:
-        published = subprocess.run(
-            [docker, "port", container_id, "5432/tcp"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=15,
+        published = docker_command(
+            docker, ["port", container_id, "5432/tcp"], check=True
         ).stdout.strip()
         port = int(published.rsplit(":", 1)[1])
         dsn = f"postgresql+psycopg://{user}:{password}@127.0.0.1:{port}/dataris_verify"
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
         engine = create_engine(dsn, connect_args={"connect_timeout": 2})
+        print(
+            f"Waiting up to {READINESS_TIMEOUT_SECONDS} seconds for owned PostgreSQL readiness.",
+            flush=True,
+        )
         while time.monotonic() < deadline:
             try:
                 with engine.connect() as connection:
@@ -124,7 +208,9 @@ def docker_database(execution_id: str) -> tuple[str, str, str]:
                 pass
             time.sleep(1)
         engine.dispose()
-        raise RuntimeError("Owned PostgreSQL did not become ready within 90 seconds")
+        raise RuntimeError(
+            f"Owned PostgreSQL readiness exceeded {READINESS_TIMEOUT_SECONDS} seconds"
+        )
     except Exception:
         remove_owned_container(docker, container_id, execution_id)
         raise
@@ -135,6 +221,40 @@ def postgres_environment(dsn: str) -> dict[str, str]:
     environment["DATARIS_TEST_DSN"] = dsn
     environment["DATARIS_RUN_POSTGRES_TESTS"] = "1"
     return environment
+
+
+def configure_rclone() -> None:
+    """Resolve and validate the approved native transfer executable once per run."""
+    configured = os.environ.get("DATARIS_RCLONE")
+    candidates = [configured] if configured else []
+    if os.name == "nt":
+        candidates.append(r"C:\tools\rclone-v1.76.1\rclone-v1.76.1-windows-amd64\rclone.exe")
+    path_executable = shutil.which("rclone")
+    if path_executable:
+        candidates.append(path_executable)
+    for candidate in candidates:
+        if not candidate:
+            continue
+        executable = str(Path(candidate).expanduser().resolve())
+        try:
+            result = subprocess.run(
+                [executable, "version"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        first_line = result.stdout.splitlines()[0] if result.stdout.splitlines() else ""
+        if result.returncode == 0 and first_line == f"rclone v{RCLONE_VERSION}":
+            os.environ["DATARIS_RCLONE"] = executable
+            print(f"Verified native rclone {RCLONE_VERSION}: {executable}")
+            return
+    raise RuntimeError(
+        f"Native rclone {RCLONE_VERSION} is required; set DATARIS_RCLONE to its verified executable"
+    )
 
 
 def require_postgres_17(dsn: str) -> None:
@@ -176,12 +296,12 @@ def pytest_run(
             "run",
             "-m",
             "pytest",
-            "-q",
+            "-vv",
             "-m",
             marker,
         ]
     else:
-        command = ["uv", "run", "--locked", "--group", "test", "pytest", "-q", "-m", marker]
+        command = ["uv", "run", "--locked", "--group", "test", "pytest", "-vv", "-m", marker]
     command.extend(pytest_args or [])
     output: list[str] = []
     try:
@@ -193,6 +313,8 @@ def pytest_run(
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
+            start_new_session=os.name != "nt",
         )
     except OSError as error:
         print(f"Could not start pytest: {error}", file=sys.stderr)
@@ -210,12 +332,20 @@ def pytest_run(
     try:
         return_code = process.wait(timeout=900)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        output_thread.join()
-        print("pytest run exceeded its 15 minute timeout.", file=sys.stderr)
+        stopped = stop_process_tree(process, "pytest")
+        output_thread.join(timeout=15)
+        print(
+            "pytest phase exceeded 15 minutes; "
+            "the last verbose test line identifies the active node.",
+            file=sys.stderr,
+        )
+        if not stopped:
+            print("pytest process cleanup failed.", file=sys.stderr)
         return 124
-    output_thread.join()
+    output_thread.join(timeout=15)
+    if output_thread.is_alive():
+        print("Could not drain pytest output after process completion.", file=sys.stderr)
+        return 3
     stdout = "".join(output)
     if require_no_skips:
         skipped = re.search(r"\b(\d+) skipped\b", stdout)
@@ -253,6 +383,7 @@ def pytest_run(
 def integration(pytest_args: list[str] | None = None) -> int:
     docker = None
     container = None
+    result = 2
     dsn = os.environ.get("DATARIS_TEST_DSN")
     execution_id = os.environ["DATARIS_VERIFY_RUN_ID"]
     try:
@@ -262,7 +393,7 @@ def integration(pytest_args: list[str] | None = None) -> int:
         environment = postgres_environment(dsn)
         environment["DATARIS_VERIFY_RUN_ID"] = execution_id
         coverage_path = os.environ.get("DATARIS_VERIFY_COVERAGE")
-        return pytest_run(
+        result = pytest_run(
             "postgres",
             pytest_args=pytest_args,
             env=environment,
@@ -277,13 +408,57 @@ def integration(pytest_args: list[str] | None = None) -> int:
         )
     except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
         print(f"PostgreSQL verification setup failed: {error}", file=sys.stderr)
-        return 2
     except subprocess.TimeoutExpired:
         print("PostgreSQL verification exceeded its timeout.", file=sys.stderr)
-        return 124
-    finally:
-        if docker and container:
-            remove_owned_container(docker, container, execution_id)
+        result = 124
+    if docker and container and not remove_owned_container(docker, container, execution_id):
+        print(
+            "Verification failed because owned PostgreSQL cleanup did not complete.",
+            file=sys.stderr,
+        )
+        return 3
+    return result
+
+
+def recover_abandoned_resources() -> int:
+    """Remove only stopped containers bearing the verifier's ownership label."""
+    docker = shutil.which("docker")
+    if docker is None:
+        print("Docker is required to inspect verifier resources.", file=sys.stderr)
+        return 2
+    try:
+        listed = docker_command(docker, ["ps", "-aq", "--filter", f"label={OWNER_LABEL}"])
+        if listed.returncode:
+            raise RuntimeError("Docker could not list verifier-owned containers")
+        removed_count = 0
+        for container_id in listed.stdout.splitlines():
+            details = docker_command(
+                docker,
+                [
+                    "inspect",
+                    "--format",
+                    (
+                        f'{{{{.State.Running}}}}|{{{{index .Config.Labels "{OWNER_LABEL}"}}}}'
+                        f'|{{{{index .Config.Labels "{PROCESS_LABEL}"}}}}'
+                    ),
+                    container_id,
+                ],
+            )
+            if details.returncode:
+                raise RuntimeError(f"Could not inspect verifier container {container_id}")
+            running, execution_id, process_id = details.stdout.strip().split("|", 2)
+            abandoned = running == "false" or (
+                process_id.isdigit() and not process_is_running(int(process_id))
+            )
+            if abandoned and execution_id:
+                if not remove_owned_container(docker, container_id, execution_id):
+                    return 3
+                removed_count += 1
+        print(f"Removed {removed_count} confirmed stopped verifier container(s).")
+        return 0
+    except RuntimeError as error:
+        print(f"Verifier resource recovery failed: {error}", file=sys.stderr)
+        return 2
 
 
 def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None = None) -> int:
@@ -405,7 +580,7 @@ def main() -> int:
         )
         return 2
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("offline", "integration", "full"))
+    parser.add_argument("mode", choices=("offline", "integration", "full", "recover"))
     parser.add_argument(
         "--coverage", action="store_true", help="collect coverage for offline or integration runs"
     )
@@ -416,9 +591,16 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     mode = arguments.mode
+    if mode == "recover":
+        return recover_abandoned_resources()
     pytest_args = arguments.pytest_args
     if pytest_args[:1] == ["--"]:
         pytest_args = pytest_args[1:]
+    try:
+        configure_rclone()
+    except RuntimeError as error:
+        print(f"Verification prerequisite failed: {error}", file=sys.stderr)
+        return 2
     os.environ["DATARIS_VERIFY_RUN_ID"] = uuid.uuid4().hex
     if mode == "offline":
         if not arguments.coverage:

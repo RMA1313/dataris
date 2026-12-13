@@ -84,6 +84,12 @@ Index(
     assignments.c.scope_type,
     assignments.c.scope_id,
 )
+Index(
+    "ix_application_role_assignments_scope",
+    assignments.c.scope_type,
+    assignments.c.scope_id,
+    assignments.c.role_id,
+)
 
 
 def applicable_permissions(connection: Connection, user_id: UUID) -> list[str]:
@@ -105,6 +111,113 @@ def applicable_permissions(connection: Connection, user_id: UUID) -> list[str]:
 
 def allowed(connection: Connection, user_id: UUID, permission: str) -> bool:
     return permission in applicable_permissions(connection, user_id)
+
+
+def scoped_permissions(
+    connection: Connection, user_id: UUID, scope_type: str, scope_id: str
+) -> list[str]:
+    rows = connection.execute(
+        select(permissions.c.name)
+        .select_from(
+            assignments.join(
+                role_permissions, assignments.c.role_id == role_permissions.c.role_id
+            ).join(permissions, permissions.c.id == role_permissions.c.permission_id)
+        )
+        .where(
+            assignments.c.user_id == user_id,
+            assignments.c.scope_type == scope_type,
+            assignments.c.scope_id.in_([scope_id, "*"]),
+        )
+    ).scalars()
+    return sorted(set(rows))
+
+
+ROLE_PERMISSIONS = {
+    "workspace_owner": (
+        "workspace:read",
+        "workspace:update",
+        "workspace:members",
+        "project:create",
+        "project:read",
+        "project:update",
+        "project:archive",
+        "project:members",
+        "project:associate",
+    ),
+    "workspace_admin": (
+        "workspace:read",
+        "workspace:update",
+        "workspace:members",
+        "project:create",
+        "project:read",
+        "project:update",
+        "project:archive",
+        "project:members",
+    ),
+    "project_admin": ("project:read", "project:update", "project:archive", "project:members"),
+    "project_member": ("project:read",),
+    "viewer": ("project:read", "workspace:read"),
+    "platform_admin": (
+        "workspace:create",
+        "workspace:read",
+        "workspace:update",
+        "workspace:members",
+        "project:create",
+        "project:read",
+        "project:update",
+        "project:archive",
+        "project:members",
+    ),
+}
+
+
+def ensure_role(connection: Connection, role_name: str) -> UUID:
+    from uuid import uuid4
+
+    role = connection.execute(
+        select(roles.c.id).where(roles.c.name == role_name)
+    ).scalar_one_or_none()
+    if role is None:
+        role = uuid4()
+        connection.execute(insert(roles).values(id=role, name=role_name))
+    for permission_name in ROLE_PERMISSIONS[role_name]:
+        permission = connection.execute(
+            select(permissions.c.id).where(permissions.c.name == permission_name)
+        ).scalar_one_or_none()
+        if permission is None:
+            permission = uuid4()
+            connection.execute(insert(permissions).values(id=permission, name=permission_name))
+        connection.execute(
+            pg_insert(role_permissions)
+            .values(role_id=role, permission_id=permission)
+            .on_conflict_do_nothing(index_elements=["role_id", "permission_id"])
+        )
+    return role
+
+
+def assign_scoped_role(
+    connection: Connection,
+    user_id: UUID,
+    role_name: str,
+    scope_type: str,
+    scope_id: str,
+    now: datetime,
+) -> None:
+    from uuid import uuid4
+
+    role_id = ensure_role(connection, role_name)
+    connection.execute(
+        pg_insert(assignments)
+        .values(
+            id=uuid4(),
+            user_id=user_id,
+            role_id=role_id,
+            scope_type=scope_type,
+            scope_id=scope_id,
+            created_at=now,
+        )
+        .on_conflict_do_nothing(constraint="uq_application_role_assignment")
+    )
 
 
 def bootstrap_admin(
@@ -149,7 +262,16 @@ def bootstrap_admin(
         )
     ).scalar_one_or_none()
     if existing is not None:
-        raise ValueError("Administrator assignment already exists")
+        audit(
+            connection,
+            actor_user_id,
+            audit_event,
+            "succeeded",
+            now,
+            target=user_id,
+            details={"assignment": "existing"},
+        )
+        return existing
     assignment_id = uuid4()
     connection.execute(
         insert(assignments).values(

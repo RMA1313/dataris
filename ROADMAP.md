@@ -303,7 +303,7 @@ The browser displays live application/engine versions, the supported CPython run
 | --- | --- | --- |
 | M14-A | Application foundation and first status interface | done |
 | M14-B | Identity, authentication and authorization foundation | done |
-| M14-C | Workspaces and project membership | not started |
+| M14-C | Workspaces and project management | done |
 
 #### M14-B — Identity, authentication and authorization foundation (done)
 
@@ -315,21 +315,21 @@ Real Chrome acceptance used Keycloak, the Dataris API, and a separate PostgreSQL
 
 **Remaining boundary:** Assignments support scope labels for later use, while this slice evaluates platform grants only. Workspace/project memberships, project authorization and project/catalog views remain M14-C. Bootstrap is an explicit trusted-operator command; role revocation and broader administration UX remain future work. OIDC provider certification and provider-wide logout are not claimed.
 
-#### M14-C — Workspaces and project membership (not started)
+#### M14-C — Workspaces and project management (done)
 
 **Objective:** Add the minimum workspace and project membership context needed to authorize real project-scoped application views over existing Dataris project identities.
 
-**Scope:** Add workspace ownership and membership records only where required; associate existing project UUIDs without duplicating or reparenting registry identities; define the minimum scoped roles; expose a read-only authorized project/source/dataset summary; provide access-denied and membership-revocation behavior and explicit audited administration.
+**Scope:** Add persisted workspace identity, description, status, timestamps, memberships through scoped role assignments, and application associations over existing registry project UUIDs. Implement authorized workspace/project create, list, retrieve, descriptive update, archive, member management, and explicit platform-authorized association of retained registry projects. Keep registry projects canonical and audit changes without copying operational records.
 
-**Exclusions:** Catalog duplication, broad membership/RBAC editor, source acquisition, arbitrary engine operations, project lifecycle redesign, and future M15 catalog workflows.
+**Exclusions:** Catalog duplication, billing/invitations/enterprise organization management, destructive project deletion, source acquisition, arbitrary engine operations, and future M15 catalog workflows.
 
 **Dependencies:** Completed M14-B identity/session and persisted permission foundation; review existing project ownership/configuration semantics before adding associations.
 
-**Deliverable and journey:** A signed-in user sees only projects granted through persisted membership and can inspect real associated source/dataset summaries; removal of a grant immediately denies subsequent access.
+**Deliverable and journey:** Authenticated users select bookmarkable workspace/project routes, manage projects and scoped members, and only see resources allowed by persisted membership; removal or archival immediately conceals resources.
 
-**Verification:** Additive PostgreSQL migration and populated-database preservation; real authorization tests for allowed, absent, revoked and adversarial project references; browser journey against actual registered project records; retain existing CLI/Airflow identities and behavior.
+**Verification:** Revision `0014_workspaces_projects` passed empty-to-head and `0013`-to-head upgrades, repeated upgrade, schema drift, and preserved registry project checks. The representative registry integration passed independently; all 32 registry tests passed as a group except the named Windows symlink capability skip. The affected API identity/workspace set passed 9 tests. Real Chrome acceptance passed against the persistent Keycloak realm, API and PostgreSQL: both users authenticated, explicit administration was audited, workspace and project membership were scoped, an existing registry project was associated, cross-scope and direct API denials held, metadata update and archive history were verified, refresh restored the session, and logout revoked sessions. The stop/start persistence check confirmed that Keycloak identity and workspace data remained available. Frontend typecheck, lint, 2 component tests, and production build pass; backend Ruff, format, Pyright and lock checks pass. Final FULL verification passed its offline and PostgreSQL integration suites, coverage reporting and cleanup; the only skips were the explicitly reported Windows symlink capability cases. Combined measured coverage was 74.9% of statements and 63.1% of branches.
 
-M14 remains in progress. Do not mark the milestone complete until M14-C and its acceptance evidence are done.
+M14 is complete at the stated local authenticated application boundary. Broader provider logout, role revocation, enterprise organization management and catalog workflows remain outside this milestone.
 
 ### M15 — Data Catalog
 
