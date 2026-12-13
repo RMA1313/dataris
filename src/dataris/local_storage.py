@@ -205,10 +205,19 @@ def discard_staged_file(root: StorageRootRecord, staged: StagedAsset) -> None:
         raise StorageAccessError("Could not remove operation-owned staging file") from error
 
 
-def stage_stream(staged: StagedAsset, source: BinaryIO, *, chunk_size: int = _CHUNK_SIZE) -> int:
+def stage_stream(
+    staged: StagedAsset,
+    source: BinaryIO,
+    *,
+    chunk_size: int = _CHUNK_SIZE,
+    max_bytes: int | None = None,
+) -> int:
     """Copy a binary stream with bounded memory into the operation-owned file."""
-    if chunk_size < 1:
-        raise ValueError("chunk_size must be positive")
+    if chunk_size < 1 or (
+        max_bytes is not None
+        and (isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 0)
+    ):
+        raise ValueError("Stream copy limits must be non-negative")
     size = 0
     try:
         info = staged.path.lstat()
@@ -216,6 +225,8 @@ def stage_stream(staged: StagedAsset, source: BinaryIO, *, chunk_size: int = _CH
             raise StorageAccessError("Staging target is not a regular owned file")
         with staged.path.open("r+b") as destination:
             while block := source.read(chunk_size):
+                if max_bytes is not None and size + len(block) > max_bytes:
+                    raise ValueError("Stream exceeds configured byte limit")
                 destination.write(block)
                 size += len(block)
             destination.flush()

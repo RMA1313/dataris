@@ -45,7 +45,7 @@ def acquire_distribution(
     connect_timeout: float = 10,
     read_timeout: float = 60,
     retries: int = 2,
-    max_bytes: int | None = None,
+    max_bytes: int = 100_000_000,
     client_factory: Any = httpx.Client,
 ) -> dict[str, Any]:
     if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0:
@@ -80,8 +80,12 @@ def acquire_distribution(
         isinstance(expected_size, bool) or not isinstance(expected_size, int) or expected_size < 0
     ):
         raise AcquisitionError("Registered expected size is invalid")
-    if max_bytes is not None and (isinstance(max_bytes, bool) or max_bytes < 0):
-        raise ValueError("Maximum download size must be non-negative")
+    if (
+        isinstance(max_bytes, bool)
+        or not isinstance(max_bytes, int)
+        or not 1 <= max_bytes <= 100_000_000
+    ):
+        raise ValueError("Maximum download size must be between 1 and 100 MB")
     asset_id, location_id, acquisition_id = uuid4(), uuid4(), uuid4()
     filename = PurePosixPath(parsed.path).name or f"{distribution_id}.bin"
     relative_path = f"{distribution_id}/{asset_id}/{filename}"
@@ -113,89 +117,140 @@ def acquire_distribution(
     response_meta: dict[str, str] = {}
     size = 0
     digest = hashlib.sha256()
+    request_attempts = 0
     try:
         for attempt in range(retries + 1):
             try:
                 timeout = httpx.Timeout(read_timeout, connect=connect_timeout)
-                with (
-                    client_factory(
-                        timeout=timeout,
-                        follow_redirects=True,
-                        max_redirects=5,
-                        trust_env=False,
-                        headers={"Accept-Encoding": "identity"},
-                    ) as client,
-                    client.stream("GET", requested_url) as response,
-                ):
-                    size = 0
-                    digest = hashlib.sha256()
-                    staging.path.write_bytes(b"")
-                    response_meta = {
-                        "status": str(response.status_code),
-                        "content_type": response.headers.get(
-                            "content-type", "application/octet-stream"
-                        ),
-                    }
-                    for header, field in (
-                        ("etag", "etag"),
-                        ("last-modified", "last_modified"),
-                    ):
-                        if value := response.headers.get(header):
-                            response_meta[field] = value
-                    if (
-                        response.status_code in {408, 425, 429, 500, 502, 503, 504}
-                        and attempt < retries
-                    ):
-                        retry_after = response.headers.get("retry-after")
-                        try:
-                            delay = (
-                                min(float(retry_after), 2)
-                                if retry_after
-                                else min(0.25 * (2**attempt), 2)
-                            )
-                        except ValueError:
-                            delay = min(0.25 * (2**attempt), 2)
-                        time.sleep(max(delay, 0))
-                        continue
-                    response.raise_for_status()
-                    final_url = urlsplit(str(response.url))
-                    if (
-                        final_url.scheme not in {"http", "https"}
-                        or final_url.username
-                        or final_url.password
-                        or (parsed.scheme == "https" and final_url.scheme != "https")
-                    ):
-                        raise AcquisitionError("Unsafe redirect target")
-                    length = response.headers.get("content-length")
-                    if length is not None and max_bytes is not None and int(length) > max_bytes:
-                        raise AcquisitionError("Response exceeds configured size limit")
-                    with staging.path.open("wb") as target:
-                        for block in response.iter_bytes(1024 * 1024):
-                            size += len(block)
-                            if max_bytes is not None and size > max_bytes:
+                current_url = requested_url
+                redirects = 0
+                with client_factory(
+                    timeout=timeout,
+                    follow_redirects=False,
+                    trust_env=False,
+                    headers={"Accept-Encoding": "identity"},
+                ) as client:
+                    while True:
+                        request_attempts += 1
+                        if request_attempts > (retries + 1) * 6:
+                            raise AcquisitionError("HTTP request attempt limit exceeded")
+                        with client.stream("GET", current_url) as response:
+                            if response.is_redirect:
+                                if redirects >= 5:
+                                    raise AcquisitionError("Redirect limit exceeded")
+                                location = response.headers.get("location")
+                                if not location:
+                                    raise AcquisitionError("Redirect has no target")
+                                target = response.url.join(location)
+                                original_port = parsed.port or (
+                                    443 if parsed.scheme == "https" else 80
+                                )
+                                target_port = target.port or (
+                                    443 if target.scheme == "https" else 80
+                                )
+                                if (
+                                    target.scheme not in {"http", "https"}
+                                    or target.username
+                                    or target.password
+                                    or target.host is None
+                                    or target.host.lower() != parsed.hostname.lower()
+                                    or (parsed.scheme == "https" and target.scheme != "https")
+                                    or not (
+                                        target_port == original_port
+                                        or (
+                                            parsed.scheme == "http"
+                                            and original_port == 80
+                                            and target.scheme == "https"
+                                            and target_port == 443
+                                        )
+                                    )
+                                ):
+                                    raise AcquisitionError("Unsafe redirect target")
+                                current_url = str(target)
+                                redirects += 1
+                                continue
+                            size = 0
+                            digest = hashlib.sha256()
+                            staging.path.write_bytes(b"")
+                            response_meta = {
+                                "status": str(response.status_code),
+                                "content_type": response.headers.get(
+                                    "content-type", "application/octet-stream"
+                                ),
+                            }
+                            for header, field in (
+                                ("etag", "etag"),
+                                ("last-modified", "last_modified"),
+                            ):
+                                if value := response.headers.get(header):
+                                    response_meta[field] = value
+                            if (
+                                response.status_code in {408, 425, 429, 500, 502, 503, 504}
+                                and attempt < retries
+                            ):
+                                retry_after = response.headers.get("retry-after")
+                                try:
+                                    delay = (
+                                        min(float(retry_after), 2)
+                                        if retry_after
+                                        else min(0.25 * (2**attempt), 2)
+                                    )
+                                except ValueError:
+                                    delay = min(0.25 * (2**attempt), 2)
+                                time.sleep(max(delay, 0))
+                                retry_attempt = True
+                                break
+                            response.raise_for_status()
+                            final_url = urlsplit(str(response.url))
+                            if (
+                                final_url.scheme not in {"http", "https"}
+                                or final_url.username
+                                or final_url.password
+                                or final_url.hostname is None
+                                or final_url.hostname.lower() != parsed.hostname.lower()
+                                or (parsed.scheme == "https" and final_url.scheme != "https")
+                            ):
+                                raise AcquisitionError("Unsafe redirect target")
+                            length = response.headers.get("content-length")
+                            if length is not None and int(length) > max_bytes:
                                 raise AcquisitionError("Response exceeds configured size limit")
-                            target.write(block)
-                            digest.update(block)
-                        target.flush()
-                    headers = {
-                        "content_type": response.headers.get(
-                            "content-type", "application/octet-stream"
-                        ),
-                        "status": str(response.status_code),
-                    }
-                    if response.headers.get("etag"):
-                        headers["etag"] = response.headers["etag"]
-                    if response.headers.get("last-modified"):
-                        headers["last_modified"] = response.headers["last-modified"]
-                    if length and size != int(length):
-                        raise AcquisitionError("Response length does not match its declaration")
-                    if expected_size is not None and size != expected_size:
-                        raise AcquisitionError("Response does not match registered expected size")
-                    if expected_sha and digest.hexdigest() != expected_sha:
-                        raise AcquisitionError(
-                            "Response does not match registered expected checksum"
-                        )
-                    break
+                            with staging.path.open("wb") as target:
+                                for block in response.iter_bytes(1024 * 1024):
+                                    size += len(block)
+                                    if size > max_bytes:
+                                        raise AcquisitionError(
+                                            "Response exceeds configured size limit"
+                                        )
+                                    target.write(block)
+                                    digest.update(block)
+                                target.flush()
+                            headers = {
+                                "content_type": response.headers.get(
+                                    "content-type", "application/octet-stream"
+                                ),
+                                "status": str(response.status_code),
+                            }
+                            if response.headers.get("etag"):
+                                headers["etag"] = response.headers["etag"]
+                            if response.headers.get("last-modified"):
+                                headers["last_modified"] = response.headers["last-modified"]
+                            if length and size != int(length):
+                                raise AcquisitionError(
+                                    "Response length does not match its declaration"
+                                )
+                            if expected_size is not None and size != expected_size:
+                                raise AcquisitionError(
+                                    "Response does not match registered expected size"
+                                )
+                            if expected_sha and digest.hexdigest() != expected_sha:
+                                raise AcquisitionError(
+                                    "Response does not match registered expected checksum"
+                                )
+                            retry_attempt = False
+                            break
+                if retry_attempt:
+                    continue
+                break
             except (
                 httpx.TimeoutException,
                 httpx.NetworkError,

@@ -23,6 +23,28 @@ from dataris.local_storage import (
 from dataris.registry import RegistryError, sources
 
 
+def _same_api_origin(candidate: str, endpoint: Any) -> bool:
+    target = urlsplit(candidate)
+    if (
+        target.scheme not in {"http", "https"}
+        or not target.hostname
+        or target.username
+        or target.password
+        or endpoint.hostname is None
+        or target.hostname.lower() != endpoint.hostname.lower()
+        or (endpoint.scheme == "https" and target.scheme != "https")
+    ):
+        return False
+    endpoint_port = endpoint.port or (443 if endpoint.scheme == "https" else 80)
+    target_port = target.port or (443 if target.scheme == "https" else 80)
+    return target_port == endpoint_port or (
+        endpoint.scheme == "http"
+        and endpoint_port == 80
+        and target.scheme == "https"
+        and target_port == 443
+    )
+
+
 def _sanitized_params(params: dict[str, Any], secret_references: dict[str, str]) -> dict[str, Any]:
     secret_values = {
         reference[6:] for reference in secret_references.values() if reference.startswith("env://")
@@ -46,15 +68,23 @@ def acquire_api(
     query: dict[str, Any],
     max_pages: int = 100,
     retries: int = 2,
+    max_bytes: int = 100_000_000,
     client_factory: Any = httpx.Client,
 ) -> dict[str, Any]:
     if not 1 <= max_pages <= 1000 or not 0 <= retries <= 5:
         raise ValueError("Page or retry limit is outside supported bounds")
+    if (
+        isinstance(max_bytes, bool)
+        or not isinstance(max_bytes, int)
+        or not 1 <= max_bytes <= 100_000_000
+    ):
+        raise ValueError("Maximum API acquisition size must be between 1 and 100 MB")
     endpoint = query.get("endpoint")
     parsed = urlsplit(endpoint) if isinstance(endpoint, str) else None
     if (
         parsed is None
         or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
         or parsed.username
         or parsed.password
     ):
@@ -148,11 +178,12 @@ def acquire_api(
     current_params = dict(params)
     has_next_link = False
     seen_requests: set[str] = set()
+    acquired_bytes = 0
+    request_attempts = 0
     try:
         with client_factory(
             timeout=httpx.Timeout(60, connect=10),
-            follow_redirects=True,
-            max_redirects=5,
+            follow_redirects=False,
             trust_env=False,
             headers=secret_headers,
         ) as client:
@@ -168,50 +199,100 @@ def acquire_api(
                 if pagination["type"] == "offset":
                     current_params[pagination.get("offset_parameter", "offset")] = page_offset
                     current_params[pagination.get("limit_parameter", "limit")] = page_size
-                response = None
+                response_metadata: dict[str, Any] | None = None
+                body = b""
                 for attempt in range(retries + 1):
+                    request_url = str(current_url)
+                    redirect_hops = 0
+                    retry_attempt = False
                     try:
-                        response = client.get(current_url, params=current_params)
-                        if attempt < retries and (
-                            response.status_code == 429
-                            or response.status_code
-                            in {
-                                408,
-                                425,
-                                500,
-                                502,
-                                503,
-                                504,
-                            }
-                        ):
-                            retry = response.headers.get("retry-after", "")
-                            try:
-                                delay = min(float(retry), 2.0)
-                            except ValueError:
-                                try:
-                                    retry_at = datetime.strptime(
-                                        retry, "%a, %d %b %Y %H:%M:%S GMT"
-                                    ).replace(tzinfo=UTC)
-                                    delay = min(
-                                        max((retry_at - datetime.now(UTC)).total_seconds(), 0), 2.0
+                        while True:
+                            request_attempts += 1
+                            if request_attempts > max_pages * (retries + 1) * 6:
+                                raise ValueError("API HTTP request attempt limit exceeded")
+                            with client.stream(
+                                "GET", request_url, params=current_params
+                            ) as response:
+                                if response.is_redirect:
+                                    if redirect_hops >= 5:
+                                        raise ValueError("API redirect limit exceeded")
+                                    location = response.headers.get("location")
+                                    if not location:
+                                        raise ValueError("API redirect has no target")
+                                    target = response.url.join(location)
+                                    if not _same_api_origin(str(target), parsed):
+                                        raise ValueError(
+                                            "API redirect leaves its configured origin"
+                                        )
+                                    request_url = str(target)
+                                    redirect_hops += 1
+                                    continue
+                                if attempt < retries and response.status_code in {
+                                    408,
+                                    425,
+                                    429,
+                                    500,
+                                    502,
+                                    503,
+                                    504,
+                                }:
+                                    retry = response.headers.get("retry-after", "")
+                                    try:
+                                        delay = min(float(retry), 2.0)
+                                    except ValueError:
+                                        try:
+                                            retry_at = datetime.strptime(
+                                                retry, "%a, %d %b %Y %H:%M:%S GMT"
+                                            ).replace(tzinfo=UTC)
+                                            delay = min(
+                                                max(
+                                                    (retry_at - datetime.now(UTC)).total_seconds(),
+                                                    0,
+                                                ),
+                                                2.0,
+                                            )
+                                        except ValueError:
+                                            delay = min(0.25 * (2**attempt), 2.0)
+                                    time.sleep(max(delay, 0))
+                                    retry_attempt = True
+                                    break
+                                response.raise_for_status()
+                                content_length = response.headers.get("content-length")
+                                if content_length is not None and int(content_length) > (
+                                    max_bytes - acquired_bytes
+                                ):
+                                    raise ValueError(
+                                        "API acquisition exceeds configured byte limit"
                                     )
-                                except ValueError:
-                                    delay = min(0.25 * (2**attempt), 2.0)
-                            time.sleep(max(delay, 0))
+                                page_body = bytearray()
+                                for block in response.iter_bytes():
+                                    if acquired_bytes + len(page_body) + len(block) > max_bytes:
+                                        raise ValueError(
+                                            "API acquisition exceeds configured byte limit"
+                                        )
+                                    page_body.extend(block)
+                                body = bytes(page_body)
+                                response_metadata = {
+                                    "status": response.status_code,
+                                    "headers": dict(response.headers),
+                                    "links": response.links,
+                                }
+                                break
+                        if retry_attempt:
                             continue
-                        response.raise_for_status()
                         break
                     except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
                         if attempt >= retries:
                             raise
                         time.sleep(min(0.25 * 2**attempt, 2))
-                if response is None:
+                if response_metadata is None:
                     raise RuntimeError("HTTP client returned no response")
-                body = response.content
+                acquired_bytes += len(body)
                 page_id = uuid4()
                 staging = create_staging_file(root, operation_id=page_id)
                 staging.path.write_bytes(body)
-                media = response.headers.get("content-type", "application/octet-stream").split(
+                response_headers = response_metadata["headers"]
+                media = response_headers.get("content-type", "application/octet-stream").split(
                     ";", 1
                 )[0]
                 extension = {
@@ -269,14 +350,14 @@ def acquire_api(
                         "location_id": location_id,
                         "byte_size": finalized.observed_byte_size,
                         "sha256": finalized.observed_sha256,
-                        "status": response.status_code,
+                        "status": response_metadata["status"],
                         "media_type": media,
-                        "etag": response.headers.get("etag"),
+                        "etag": response_headers.get("etag"),
                     }
                 )
                 if cursor_rule:
                     try:
-                        document = response.json()
+                        document = json.loads(body)
                         observed = document
                         for key in cursor_rule.get("path", []):
                             observed = observed[key]
@@ -291,11 +372,14 @@ def acquire_api(
                     if _page_is_empty(body):
                         break
                 elif pagination["type"] == "next_link":
-                    link = response.links.get("next", {}).get("url")
+                    link = response_metadata["links"].get("next", {}).get("url")
                     has_next_link = bool(link)
                     if not link:
                         break
-                    current_url, current_params = httpx.URL(current_url).join(link), {}
+                    next_url = str(httpx.URL(current_url).join(link))
+                    if not _same_api_origin(next_url, parsed):
+                        raise ValueError("API pagination link leaves its configured origin")
+                    current_url, current_params = next_url, {}
                 else:
                     break
             else:

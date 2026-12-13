@@ -27,9 +27,7 @@ def _run_cli(*arguments: str) -> dict[str, Any]:
     command = ["dataris", *arguments, "--json"]
     process = subprocess.run(command, check=False, capture_output=True, text=True, timeout=1800)  # noqa: S603
     if process.returncode:
-        raise AirflowException(
-            f"Dataris command failed ({process.returncode}): {process.stderr[-1000:]}"
-        )
+        raise AirflowException(f"Dataris command failed ({process.returncode}).")
     try:
         result = json.loads(process.stdout)
     except json.JSONDecodeError as error:
@@ -679,7 +677,15 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
                 python_callable=retrieve_gold_product,
                 op_kwargs={"workflow_settings": settings},
             )
-            integrate >> quality >> acceptance >> product >> package >> gold_publish_task >> retrieve_product
+            (
+                integrate
+                >> quality
+                >> acceptance
+                >> product
+                >> package
+                >> gold_publish_task
+                >> retrieve_product
+            )
             return workflow
         verify = PythonOperator(
             task_id="verify_asset",

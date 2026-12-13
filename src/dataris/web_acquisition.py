@@ -184,12 +184,30 @@ class _ResourceSpider(Spider):
         redirect = response.headers.get(b"Location")
         if response.status in {301, 302, 303, 307, 308} and redirect:
             hops = response.meta.get("redirect_hops", 0)
+            current_url = urlsplit(response.url)
             target = urldefrag(response.urljoin(redirect.decode("latin-1")))[0]
-            target_host = urlsplit(target).hostname
-            allowed = target_host is not None and any(
-                target_host.lower() == domain.lower()
-                or target_host.lower().endswith("." + domain.lower())
-                for domain in self.limits.allowed_domains
+            target_url = urlsplit(target)
+            target_host = target_url.hostname
+            original_port = current_url.port or (443 if current_url.scheme == "https" else 80)
+            target_port = target_url.port or (443 if target_url.scheme == "https" else 80)
+            allowed = (
+                target_host is not None
+                and any(
+                    target_host.lower() == domain.lower()
+                    or target_host.lower().endswith("." + domain.lower())
+                    for domain in self.limits.allowed_domains
+                )
+                and target_url.scheme in {"http", "https"}
+                and not (target_url.username or target_url.password)
+                and (
+                    target_port == original_port
+                    or (
+                        current_url.scheme == "http"
+                        and original_port == 80
+                        and target_url.scheme == "https"
+                        and target_port == 443
+                    )
+                )
             )
             if not allowed:
                 self.resources[canonical]["failure"] = "redirect_outside_allowed_domains"
@@ -502,9 +520,7 @@ def acquire_selected_candidate(
         candidate_path = candidate.get("response_path")
         if isinstance(candidate_path, str):
             with Path(candidate_path).open("rb") as stream:
-                size = stage_stream(staging, stream)
-            if size > max_bytes:
-                raise ValueError("Selected response exceeds configured size limit")
+                size = stage_stream(staging, stream, max_bytes=max_bytes)
         else:
             import httpx
 
@@ -512,6 +528,7 @@ def acquire_selected_candidate(
             attempt = 0
             redirects = 0
             current_url = selected_url
+            max_request_attempts = (retries + 1) * 6
             while attempt <= retries:
                 try:
                     with (
@@ -524,11 +541,29 @@ def acquire_selected_candidate(
                         client.stream("GET", current_url) as response,
                     ):
                         request_attempts += 1
+                    if request_attempts > max_request_attempts:
+                        raise ValueError("Selected resource exceeds HTTP request attempt limit")
                         if response.is_redirect:
                             resolved = response.url.join(response.headers["location"])
                             target_host = resolved.host.lower() if resolved.host else ""
-                            if target_host != selected_host or (
-                                parsed.scheme == "https" and resolved.scheme != "https"
+                            original_port = current_url.port or (
+                                443 if current_url.scheme == "https" else 80
+                            )
+                            target_port = resolved.port or (
+                                443 if resolved.scheme == "https" else 80
+                            )
+                            if (
+                                target_host != selected_host
+                                or (current_url.scheme == "https" and resolved.scheme != "https")
+                                or not (
+                                    target_port == original_port
+                                    or (
+                                        current_url.scheme == "http"
+                                        and original_port == 80
+                                        and resolved.scheme == "https"
+                                        and target_port == 443
+                                    )
+                                )
                             ):
                                 raise ValueError(
                                     "Selected resource redirects outside its allowed host"

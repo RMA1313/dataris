@@ -493,6 +493,8 @@ def test_acceptance_rejects_invalid_or_stale_supporting_evidence(change, scope) 
 
 
 def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
+    from types import SimpleNamespace
+
     from dataris.cli import _delivery_authorization
 
     project_id = "7bff65d4-c8b9-4e15-ae5c-d857379c96ff"
@@ -530,6 +532,7 @@ def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
         },
     }
     acceptance = {
+        "acceptance_id": acceptance_id,
         "decision": "accepted",
         "layer": "Gold",
         "scope": "project_fitness",
@@ -537,7 +540,21 @@ def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
         "policy_ref": "urn:test:gold-acceptance",
         "policy_version": "1",
         "fingerprint": "b" * 64,
-        "subject": {"id": asset_id},
+        "subject": {"id": asset_id, "version": "sha256:" + "a" * 64},
+    }
+    accepted_asset = SimpleNamespace(
+        id=UUID(asset_id),
+        dataset_id=None,
+        state="finalized",
+        role="derived",
+        integrity={"observed_sha256": "a" * 64},
+    )
+    product_version = {
+        "project_ref": project_id,
+        "version": subject["version"],
+        "asset_id": asset_id,
+        "asset_sha256": "a" * 64,
+        "acceptance_id": acceptance_id,
     }
     assert (
         _delivery_authorization(
@@ -546,6 +563,8 @@ def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
             destination=destination,
             destination_id=destination_id,
             acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=product_version,
         )
         is None
     )
@@ -557,8 +576,23 @@ def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
             destination=destination,
             destination_id=destination_id,
             acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=product_version,
         )
         is not None
+    )
+    product_version["asset_sha256"] = "c" * 64
+    assert (
+        _delivery_authorization(
+            subject=subject,
+            package=package,
+            destination=destination,
+            destination_id=destination_id,
+            acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=product_version,
+        )
+        is None
     )
     acceptance["decision"] = "rejected"
     assert (
@@ -568,6 +602,97 @@ def test_gold_delivery_requires_affirmative_scoped_authorization() -> None:
             destination=destination,
             destination_id=destination_id,
             acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=product_version,
+        )
+        is None
+    )
+
+
+def test_silver_delivery_rejects_acceptance_for_a_different_subject_version() -> None:
+    from types import SimpleNamespace
+
+    from dataris.cli import _delivery_authorization
+
+    project_id, dataset_id, asset_id, destination_id = (
+        str(UUID(int=value)) for value in range(1, 5)
+    )
+    subject = {
+        "kind": "dataset",
+        "id": dataset_id,
+        "version": "sha256:" + "a" * 64,
+        "layer": "Silver",
+        "acceptance_ref": str(UUID(int=5)),
+    }
+    package = {"project_id": project_id, "subject": subject, "asset_ids": [asset_id]}
+    destination = {
+        "project_id": project_id,
+        "redistribution_policy": {
+            "policy_id": str(UUID(int=6)),
+            "project_ref": project_id,
+            "destination_ref": destination_id,
+            "authorization_ref": "urn:test:authorization",
+            "redistribution_evidence_ref": "urn:test:rights",
+            "redistribution_decision": "permitted",
+            "acceptance_policy_ref": "urn:test:silver-acceptance",
+            "acceptance_policy_version": "1",
+            "scope": {"datasets": [dataset_id], "layers": ["Silver"]},
+        },
+    }
+    acceptance = {
+        "acceptance_id": str(UUID(int=5)),
+        "decision": "accepted",
+        "layer": "Silver",
+        "scope": "project_fitness",
+        "project_ref": project_id,
+        "policy_ref": "urn:test:silver-acceptance",
+        "policy_version": "1",
+        "fingerprint": "b" * 64,
+        "subject": {"id": asset_id, "version": "sha256:" + "a" * 64},
+    }
+    accepted_asset = SimpleNamespace(
+        id=UUID(asset_id),
+        dataset_id=UUID(dataset_id),
+        state="finalized",
+        role="derived",
+        integrity={"observed_sha256": "a" * 64},
+    )
+    subject["version"] = "sha256:" + "c" * 64
+    assert (
+        _delivery_authorization(
+            subject=subject,
+            package=package,
+            destination=destination,
+            destination_id=UUID(destination_id),
+            acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=None,
+        )
+        is None
+    )
+    subject["version"] = "sha256:" + "a" * 64
+    assert (
+        _delivery_authorization(
+            subject=subject,
+            package=package,
+            destination=destination,
+            destination_id=UUID(destination_id),
+            acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=None,
+        )
+        is not None
+    )
+    accepted_asset.dataset_id = UUID(int=9)
+    assert (
+        _delivery_authorization(
+            subject=subject,
+            package=package,
+            destination=destination,
+            destination_id=UUID(destination_id),
+            acceptance=acceptance,
+            accepted_asset=accepted_asset,
+            product_version=None,
         )
         is None
     )

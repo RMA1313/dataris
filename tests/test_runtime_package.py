@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -94,6 +95,24 @@ def test_unknown_argument_exits_with_usage_error() -> None:
     with pytest.raises(SystemExit) as result:
         cli.create_parser().parse_args(["--unknown"])
     assert result.value.code == 2
+
+
+def test_cli_refuses_unsupported_python_runtime(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli.sys, "version_info", (3, 13, 0, "final", 0))
+
+    assert cli.main() == 2
+    assert "requires CPython 3.12" in capsys.readouterr().err
+
+
+def test_cli_refuses_unsupported_python_implementation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli.sys, "implementation", SimpleNamespace(name="pypy"))
+
+    assert cli.main() == 2
+    assert "requires CPython 3.12" in capsys.readouterr().err
 
 
 def test_version_without_installed_metadata_uses_development_fallback(

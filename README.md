@@ -104,11 +104,23 @@ uv run --locked --group test ruff format --check .
 uv run --locked --group test pyright
 ```
 
-Use `python scripts/verify.py integration` for PostgreSQL integration or `python scripts/verify.py full` for the complete closeout workflow. GitLab CI defines corresponding jobs; runner execution is not asserted by the presence of the configuration.
+Use `uv run --locked python scripts/verify.py integration` for PostgreSQL integration or `uv run --locked python scripts/verify.py full` for the complete closeout workflow. GitLab CI defines corresponding jobs; runner execution is not asserted by the presence of the configuration.
+
+The CLI, verification script, and Alembic migration environment require CPython 3.12. Run repository commands through `uv run --locked`; Airflow uses its Python 3.12 image and invokes the installed Dataris executable. The CI wheel smoke test selects Python 3.12 explicitly.
+
+Delivery verification requires a native rclone executable discoverable through `DATARIS_RCLONE` (absolute path recommended) or `PATH`. Set the variable in every shell or CI job that runs delivery tests. The tests require rclone 1.76.1; unset `DATARIS_RCLONE` causes the focused native-transfer tests to skip, and the bounded verifier rejects unexpected skips. Obtain the matching platform archive from the official rclone release, verify its SHA-256 against that release's checksum file before extraction, and keep the extracted executable at a stable path. CI pins Linux amd64 rclone 1.76.1 and verifies the archive SHA-256 before use.
+
+For PowerShell, configure the extracted binary once per session and confirm the selected version before verification:
+
+```powershell
+$env:DATARIS_RCLONE = (Resolve-Path 'C:\tools\rclone-v1.76.1\rclone.exe').Path
+& $env:DATARIS_RCLONE version
+uv run --locked --group test python scripts/verify.py offline
+```
 
 ## Status and limitations
 
-The registry, acquisition, Bronze, Silver, packaging, local publication, and Airflow capabilities have documented implementation and operational evidence at their stated boundaries. Gold T08 is under development and not accepted. S3 compatibility and GitLab runner execution remain unverified. Pilot measurements do not establish broad scale or production readiness. Refer to [ROADMAP.md](ROADMAP.md) for current status and evidence.
+The registry, acquisition, Bronze, Silver, packaging, local publication, Airflow, and constrained Gold T08–T10 pilot capabilities have documented implementation and operational evidence at their accepted boundaries. Gold publication remains restricted pending source-rights evidence and scoped authorization. S3 compatibility and GitLab runner execution remain unverified. Pilot measurements do not establish broad scale or production readiness. Refer to [ROADMAP.md](ROADMAP.md) for current status and evidence.
 
 ## License
 

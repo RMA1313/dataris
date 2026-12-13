@@ -345,6 +345,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "interrupted",
             "declared_size",
             "changing",
+            "cross_redirect",
         )
     }
     root = tmp_path / "acquisition-root"
@@ -366,6 +367,12 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             )
             if name == "http":
                 self.send_error(404)
+                return
+            if name == "cross_redirect":
+                self.send_response(302)
+                self.send_header("Location", "http://example.invalid/private")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
                 return
             if name == "transient" and counts[name] == 1:
                 self.send_response(503)
@@ -537,7 +544,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         candidate_response.unlink(missing_ok=True)
         oversized_response = root / "oversized.response"
         oversized_response.write_bytes(content)
-        with pytest.raises(ValueError, match="size limit"):
+        with pytest.raises(ValueError, match="byte limit"):
             acquire_selected_candidate(
                 registry,
                 engine.connect,
@@ -567,11 +574,12 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             assert result["sha256"] == hashlib.sha256(content).hexdigest()
             assert counts[name] == 2
         for name, max_bytes in (
-            ("http", None),
-            ("hash", None),
-            ("size", None),
+            ("http", 100_000_000),
+            ("hash", 100_000_000),
+            ("size", 100_000_000),
             ("limit", 10),
-            ("declared_size", None),
+            ("declared_size", 100_000_000),
+            ("cross_redirect", 100_000_000),
         ):
             with pytest.raises(AcquisitionError):
                 acquire_distribution(
@@ -582,11 +590,19 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     retries=0,
                     max_bytes=max_bytes,
                 )
+        with pytest.raises(ValueError, match="Maximum download size"):
+            acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=distribution_ids["success"],
+                storage_id=storage_id,
+                max_bytes=0,
+            )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 14
+            assert len(attempts) == 15
             assert sum(row["status"] == "succeeded" for row in attempts) == 8
-            assert sum(row["status"] == "failed" for row in attempts) == 6
+            assert sum(row["status"] == "failed" for row in attempts) == 7
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
             assert failed_asset_ids == {None}

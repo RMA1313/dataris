@@ -324,6 +324,12 @@ def _json_default(value):
 
 
 def main() -> int:
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        print(
+            "Dataris requires CPython 3.12; run this command with the locked project runtime.",
+            file=sys.stderr,
+        )
+        return 2
     arguments = create_parser().parse_args()
     if arguments.command == "web":
         return _web_command(arguments)
@@ -983,11 +989,31 @@ def _delivery_command(arguments) -> int:
                     connection, arguments.destination_id
                 )
                 acceptance = None
+                accepted_asset = None
+                product_version = None
                 acceptance_reference = (
                     subject.get("acceptance_ref") if isinstance(subject, dict) else None
                 )
                 if acceptance_reference:
                     acceptance = get_acceptance_decision(connection, UUID(acceptance_reference))
+                    if acceptance is not None:
+                        accepted_asset_id = acceptance.get("subject", {}).get("id")
+                        if accepted_asset_id:
+                            accepted_asset = AssetRegistry().get_asset(
+                                connection, UUID(accepted_asset_id)
+                            )
+                if isinstance(subject, dict) and subject.get("kind") == "data_product":
+                    product_ref = subject.get("id")
+                    product_version_ref = subject.get("version")
+                    if isinstance(product_ref, str) and isinstance(product_version_ref, str):
+                        product_version = next(
+                            iter(
+                                get_product_version(
+                                    connection, UUID(product_ref), product_version_ref
+                                )
+                            ),
+                            None,
+                        )
             if package is None or destination is None:
                 raise RegistryError("Unknown package or destination")
             authorization = _delivery_authorization(
@@ -996,6 +1022,8 @@ def _delivery_command(arguments) -> int:
                 destination=destination,
                 destination_id=arguments.destination_id,
                 acceptance=acceptance,
+                accepted_asset=accepted_asset,
+                product_version=product_version,
             )
             if authorization is None:
                 with transaction(engine) as connection:
@@ -1106,6 +1134,8 @@ def _delivery_authorization(
     destination: Mapping[str, Any],
     destination_id: UUID,
     acceptance: Mapping[str, Any] | None,
+    accepted_asset: Any | None,
+    product_version: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
     policy = dict(destination["redistribution_policy"])
     scope = policy.get("scope", {})
@@ -1115,8 +1145,32 @@ def _delivery_authorization(
         and acceptance.get("layer") == subject.get("layer")
         and acceptance.get("scope") == "project_fitness"
         and acceptance.get("project_ref") == str(destination["project_id"])
+        and acceptance.get("acceptance_id") == subject.get("acceptance_ref")
         and acceptance.get("subject", {}).get("id")
         in {str(identity) for identity in package.get("asset_ids", [])}
+        and accepted_asset is not None
+        and str(accepted_asset.id) == acceptance.get("subject", {}).get("id")
+        and accepted_asset.state == "finalized"
+        and accepted_asset.role == "derived"
+        and acceptance.get("subject", {}).get("version")
+        == f"sha256:{accepted_asset.integrity.get('observed_sha256')}"
+        and (
+            (
+                subject.get("kind") == "dataset"
+                and str(accepted_asset.dataset_id) == subject.get("id")
+                and acceptance.get("subject", {}).get("version") == subject.get("version")
+            )
+            or (
+                subject.get("kind") == "data_product"
+                and product_version is not None
+                and product_version.get("project_ref") == str(destination["project_id"])
+                and product_version.get("version") == subject.get("version")
+                and product_version.get("asset_id") == str(accepted_asset.id)
+                and product_version.get("asset_sha256")
+                == accepted_asset.integrity.get("observed_sha256")
+                and product_version.get("acceptance_id") == subject.get("acceptance_ref")
+            )
+        )
         and acceptance.get("policy_ref") == policy.get("acceptance_policy_ref")
         and acceptance.get("policy_version") == policy.get("acceptance_policy_version")
         and isinstance(acceptance.get("fingerprint"), str)

@@ -398,6 +398,12 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
 
 
 def main() -> int:
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+        print(
+            "Verification requires CPython 3.12; invoke it through `uv run --locked`.",
+            file=sys.stderr,
+        )
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("offline", "integration", "full"))
     parser.add_argument(

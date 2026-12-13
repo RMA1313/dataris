@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging.config
 import os
+import sys
 from typing import TYPE_CHECKING
 
 from alembic import context
@@ -20,6 +21,8 @@ if TYPE_CHECKING:
     from sqlalchemy import Engine
 
 config = context.config
+if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 12):
+    raise RuntimeError("Dataris migrations require CPython 3.12")
 if config.config_file_name:
     logging.config.fileConfig(config.config_file_name, disable_existing_loggers=False)
 

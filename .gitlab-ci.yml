@@ -1,6 +1,7 @@
 stages: [validate, integration, package, airflow]
 variables:
   UV_CACHE_DIR: .uv-cache
+  UV_PYTHON: "3.12"
   POSTGRES_DB: dataris_test
   POSTGRES_USER: dataris_test
   POSTGRES_PASSWORD: dataris_test
@@ -11,7 +12,7 @@ cache:
 default:
   image: python:3.12-slim
   before_script:
-    - pip install uv
+    - pip install uv==0.11.28
     - uv sync --locked --group test
 lock:
   stage: validate
@@ -49,7 +50,7 @@ package:
   stage: package
   script:
     - uv build
-    - uv run --no-project --with dist/dataris-0.1.0-py3-none-any.whl python -c "import dataris; from dataris.cli import create_parser; create_parser()"
+    - uv run --no-project --python 3.12 --with dist/dataris-0.1.0-py3-none-any.whl python -c "import dataris; from dataris.cli import create_parser; create_parser()"
 airflow_dag:
   stage: airflow
   script:

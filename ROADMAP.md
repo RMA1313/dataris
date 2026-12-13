@@ -22,8 +22,8 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M09 | Representative Source Pilots | done |
 | M10 | Scale & Continuous Onboarding | done |
 | M11 | Silver Engineering | done |
-| M12 | Gold Engineering | in progress |
-| M13 | Operational Hardening | not started |
+| M12 | Gold Engineering | done |
+| M13 | Operational Hardening | in progress |
 
 Milestone outcomes after M00 are planning-level scope boundaries, not approval to implement future systems early. Refine tasks when a milestone becomes active.
 
@@ -206,7 +206,22 @@ Negative cases cover failed mandatory quality (persisted as `fail`, leading to a
 
 Focused Gold verification passed: 18 offline tests and 5 PostgreSQL tests, with no skips. PostgreSQL coverage includes registered multi-input lineage, product creation and repeat reuse, changed acceptance policy, changed dependency, failed quality, insufficient evidence, descriptor mismatch, and preservation of source assets under database/publication/worker failures. FULL verification passed after adding forward migration `0012_product_version_index`; the already-applied revision `0011_gold_products` remains unchanged. The full run passed `uv lock --check`, Ruff, formatting, Pyright, 263 offline tests, and 65 PostgreSQL tests. It reported only the two named Windows symlink-capability skips (`test_local_storage.py` and `test_registry.py`); third-party deprecation warnings were non-failing. Combined coverage was 75.7% statements and 63.2% branches. The full operational delivery regression used rclone v1.76.1; its archive SHA-256 matched the included checksum manifest. The earlier T08 worker measurements remain recorded above; no additional benchmark campaign was run.
 
-M12 is complete at the accepted, versioned NASA Gold product pilot boundary. The retained product is package-validated and retrievable; publication remains restricted pending source-rights evidence and scoped project authorization. Production Hardening (M13) was not started.
+M12 is complete at the accepted, versioned NASA Gold product pilot boundary. The retained product is package-validated and retrievable; publication remains restricted pending source-rights evidence and scoped project authorization. Production Hardening M13-A is complete; M13-B remains not started.
+
+## M13 — Production Hardening
+
+| Task | Outcome | Status |
+| --- | --- | --- |
+| M13-A | Runtime safety, authorization boundaries, and single-host reliability | done |
+| M13-B | Operational hardening and release readiness | not started |
+
+M13-A closed direct HTTP redirect and byte-limit gaps, Silver delivery version/scope checks, Gold product-version checks, and Airflow task errors that exposed captured stderr. Distribution and API acquisition now default to a 100 MB total byte cap; API responses stream under the cap, redirects and pagination links stay on the configured origin, and actual requests have explicit bounds. Selected-response staging enforces its byte cap while copying. Delivery rechecks the accepted asset's finalized state and checksum, the Silver dataset/version or registered Gold product version, project, and acceptance identity before applying redistribution policy. CLI, verifier, and migrations require Python 3.12; CI pins uv 0.11.28 and selects Python 3.12. Scrapy was corrected from 2.14.1 to 2.14.2 for the applicable high-severity remote `Referrer-Policy` import defect.
+
+Focused verification passed: 21 offline tests (including native rclone 1.76.1), three PostgreSQL integration tests covering bounded API acquisition, interrupted/cross-origin direct acquisition, and direct CLI denial/authorized delivery, plus Ruff, formatting, Pyright, and `uv lock --check`. The verifier-owned PostgreSQL workflow was used. No FULL run was performed. The Windows rclone 1.76.1 archive matched the official SHA-256 manifest (`dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8`); the existing CI Linux amd64 hash also matched that manifest.
+
+Supply-chain review on 2026-12-13: locked runtime audit reports 15 advisory records across Scrapy 2.14.2 and Twisted 25.5.0, including aliases. The remaining Scrapy high findings concern the unused S3FilesStore large-file path (CVE-2017-14158; no fix listed) and S3DownloadHandler signed HTTP (fixed in 2.17, but Dataris configures neither Scrapy S3 handler nor S3 publication). Twisted findings concern `twisted.names`, Conch, IMAP, IRC, `twisted.words`, and the Twisted HTTP server; Dataris configures Scrapy's threaded system resolver and does not expose those server/protocol handlers. The test-only dependency group audit reported no known vulnerabilities in 119 packages. There is no dedicated secret scanner installed; tracked-file checks found no private-key, common token, credentialed PostgreSQL URL, or secret-bearing file matches. Runtime images use versioned tags, but Apache Airflow, rclone, PostgreSQL, GitLab's Python image, and the rclone executable are not all digest-pinned or verified by Dataris at runtime.
+
+Remaining risks: no OS-level memory/CPU isolation is claimed; DuckDB's memory and temp settings are engine limits. Same-host acquisition checks do not pin DNS answers or block private addresses, so configured hosts still rely on trusted operator scope and host egress controls. The low-level Python publication function accepts a caller-supplied authorization record; it validates its shape and scope but cannot establish who supplied it. Keep direct Python callers trusted. M13 remains in progress; M13-B should address immutable image/executable provenance, host egress and execution identity, and single-host recovery/monitoring without adding an application authentication layer.
 
 ## M00 — Engineering Foundation
 

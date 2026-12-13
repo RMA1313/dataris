@@ -87,6 +87,26 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             counts[path] = counts.get(path, 0) + 1
+            if path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/single")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/external-redirect":
+                self.send_response(302)
+                self.send_header("Location", "http://example.invalid/private")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path == "/oversized":
+                body = b"x" * 1024
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if path == "/pages" and race_checkpoint_on_request and race_scope_key is not None:
                 with engine.begin() as connection:
                     connection.execute(
@@ -204,7 +224,9 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 },
             )
 
-        def run(query: dict[str, Any], *, max_pages: int = 10) -> dict[str, Any]:
+        def run(
+            query: dict[str, Any], *, max_pages: int = 10, max_bytes: int = 100_000_000
+        ) -> dict[str, Any]:
             return acquire_api(
                 registry,
                 engine.connect,
@@ -214,6 +236,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 query={"endpoint": base_url + query.pop("path"), **query},
                 max_pages=max_pages,
                 retries=1,
+                max_bytes=max_bytes,
             )
 
         single_body = b'{ "exact" : true }\n'
@@ -226,6 +249,15 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             location = registry.list_locations(connection, single_asset_id)[0]
         assert (root / location.relative_path).read_bytes() == single_body
         assert asset.state == "finalized"
+
+        redirected = run({"path": "/redirect"})
+        assert redirected["pages"][0]["byte_size"] == len(single_body)
+        with pytest.raises(ValueError, match="byte limit"):
+            run({"path": "/oversized"}, max_bytes=64)
+        with pytest.raises(ValueError, match="configured origin"):
+            run({"path": "/external-redirect"})
+        with pytest.raises(ValueError, match="between 1 and 100 MB"):
+            run({"path": "/single"}, max_bytes=0)
 
         csv_body = b"id,value\r\n001,exact\r\n"
         csv_page = run({"path": "/csv"})
@@ -340,7 +372,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 .mappings()
                 .all()
             )
-            assert sum(row["status"] == "succeeded" for row in records) == 4
+            assert sum(row["status"] == "succeeded" for row in records) == 5
             assert any(row["status"] == "failed" for row in records)
             assert all(row["requested_url"].startswith(base_url) for row in records)
         # A snapshot request remains independent of the incremental checkpoint.
