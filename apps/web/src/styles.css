@@ -101,6 +101,31 @@ button:focus-visible, a:focus-visible { outline: 2px solid #18b889; outline-offs
 .theme-button:hover { color: var(--color-ink); }
 .theme-chevron { color: #8793a1; }
 .user-mark { display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid #cce6dc; border-radius: 50%; background: #e8f5ef; color: #12865f; font-size: 10px; font-weight: 700; }
+.profile-menu { position: relative; }
+.profile-trigger { display: flex; align-items: center; gap: 8px; padding: 3px 7px; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; }
+.profile-trigger:hover, .profile-trigger[aria-expanded="true"] { border-color: #dce5e9; background: var(--color-surface); }
+.profile-name { max-width: 150px; overflow: hidden; color: #526173; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.profile-popover { position: absolute; top: calc(100% + 8px); inset-inline-end: 0; z-index: 30; display: grid; gap: 8px; width: 225px; padding: 14px; border: 1px solid #e1e7ec; border-radius: 5px; background: var(--color-surface); box-shadow: 0 12px 30px rgba(20,37,55,.14); }
+.profile-popover strong { font-size: 11px; }
+.profile-popover span { overflow-wrap: anywhere; color: #798796; font-size: 10px; }
+.profile-popover button { margin-top: 4px; padding: 8px; border: 1px solid #e1e7ec; border-radius: 3px; background: transparent; text-align: start; cursor: pointer; }
+.identity-page { display: grid; place-items: center; min-height: 100vh; padding: 24px; background: radial-gradient(ellipse at 50% 0%, #e8f5f0 0, #f4f7f9 48%, #eef2f5 100%); }
+.identity-card { display: grid; justify-items: center; gap: 14px; width: min(100%, 440px); padding: 42px 40px 34px; border: 1px solid #e1e8eb; border-radius: 8px; background: #fff; box-shadow: 0 18px 55px rgba(31,55,68,.09); text-align: center; }
+.identity-logo { width: 48px; height: 48px; padding: 5px; border-radius: 6px; background: #f2f7f5; object-fit: contain; }
+.identity-eyebrow { color: #648074; font-size: 9px; font-weight: 700; letter-spacing: .15em; }
+.identity-card h1 { margin: 2px 0 0; color: #1e2d3c; font-size: 23px; font-weight: 620; letter-spacing: -.04em; }
+.identity-card p { max-width: 330px; margin: 0; color: #738191; font-size: 12px; line-height: 1.65; }
+.identity-signin { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; min-height: 43px; margin-top: 8px; border: 1px solid #137d61; border-radius: 4px; background: #137d61; color: white; font-size: 11px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.identity-signin:hover { background: #0e6f55; }
+.identity-trust { display: flex; align-items: center; gap: 6px; margin-top: 4px; color: #87949f; font-size: 9px; }
+.identity-loading { color: #708090; font-size: 11px; }
+.identity-error { display: flex; align-items: center; gap: 8px; color: #a14537; font-size: 11px; }
+.identity-footer { position: fixed; bottom: 18px; color: #87939f; font-size: 9px; }
+.access-denied { align-items: flex-start; padding-top: 24px; color: #8c4236; }
+.access-denied .page-heading { width: 100%; color: var(--color-ink); }
+.access-denied h1 { margin: 0; color: var(--color-ink); font-size: 22px; }
+.access-denied p { margin: 0; color: #778594; }
+:root[data-theme="dark"] .profile-name { color: #c1ccd6; }
 .main-content { width: min(1180px, 100%); flex: 1; margin: 0 auto; padding: 0 34px 34px; }
 .page-heading { height: 52px; display: flex; align-items: center; border-bottom: 1px solid #e6eaef; }
 :root[data-theme="dark"] .page-heading { border-color: #273443; }
@@ -192,6 +217,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid #18b889; outline-offs
   .mobile-menu { margin-inline-end: 9px; border: 0; color: #697788; background: transparent; }
   .topbar { height: 56px; padding-inline: 14px; }
   .topbar-actions { gap: 10px; }
+  .profile-name { display: none; }
+  .identity-card { padding-inline: 24px; }
   .connection-state span:last-child, .topbar-context, .topbar-divider { display: none; }
   .theme-button { gap: 4px; }
   .main-content { padding: 0 16px 28px; }

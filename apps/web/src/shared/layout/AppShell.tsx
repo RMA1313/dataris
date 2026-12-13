@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { Activity, ChevronLeft, ChevronRight, Database, GitBranch, Layers3, Menu, Moon, Settings2, Sun, Workflow, X } from 'lucide-react'
 import { useSystemStatus } from '../api/useSystemStatus'
+import { useIdentity } from '../../features/identity/identity-context'
+import { useState as useMenuState } from 'react'
 
 type Theme = 'light' | 'dark' | 'system'
 const futureItems = [
@@ -16,6 +18,8 @@ export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('dataris-theme') as Theme) || 'system')
   const apiStatus = useSystemStatus()
+  const identity = useIdentity()
+  const [profileOpen, setProfileOpen] = useMenuState(false)
 
   useEffect(() => {
     const preference = window.matchMedia('(prefers-color-scheme: dark)')
@@ -70,7 +74,12 @@ export function AppShell() {
             <div className={`connection-state ${apiStatus.isError ? 'connection-error' : ''}`} role="status" aria-live="polite"><span className="connection-dot" /><span>{apiStatus.isError ? (apiStatus.data ? 'Reconnecting' : 'API unavailable') : apiStatus.isPending ? 'Connecting' : 'API connected'}</span></div>
             <span className="topbar-divider" />
             <button className="theme-button" onClick={nextTheme} aria-label={`Theme: ${theme}. Change theme`} title={`Theme: ${theme}`}><ThemeIcon size={16} /><span>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</span><span className="theme-chevron">⌄</span></button>
-            <div className="user-mark" aria-label="Local instance">D</div>
+            <div className="profile-menu">
+              <button className="profile-trigger" aria-expanded={profileOpen} aria-haspopup="menu" onClick={() => setProfileOpen(!profileOpen)}>
+                <span className="user-mark" aria-hidden="true">{identity.user?.display_name.slice(0, 1).toUpperCase()}</span><span className="profile-name">{identity.user?.display_name}</span>
+              </button>
+              {profileOpen && <div className="profile-popover" role="menu"><strong>{identity.user?.display_name}</strong>{identity.user?.email && <span>{identity.user.email}</span>}<button role="menuitem" onClick={() => { void identity.signOut(); setProfileOpen(false) }}>Sign out</button></div>}
+            </div>
           </div>
         </header>
         <main className="main-content"><Outlet /></main>

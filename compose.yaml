@@ -1,4 +1,25 @@
 services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.5.5
+    profiles: ["identity-demo"]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${DATARIS_KEYCLOAK_ADMIN_USERNAME:?Set DATARIS_KEYCLOAK_ADMIN_USERNAME in an ignored environment file}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${DATARIS_KEYCLOAK_ADMIN_PASSWORD:?Set DATARIS_KEYCLOAK_ADMIN_PASSWORD in an ignored environment file}
+    ports:
+      - "127.0.0.1:9080:8080"
+    volumes:
+      - type: bind
+        source: ./infra/keycloak/realm-dataris.json
+        target: /opt/keycloak/data/import/realm-dataris.json
+        read_only: true
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000"]
+      interval: 10s
+      timeout: 4s
+      retries: 18
+      start_period: 30s
+
   api:
     profiles: ["application"]
     build:
@@ -10,6 +31,14 @@ services:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_APPLICATION_VERSION: ${DATARIS_APPLICATION_VERSION:-0.1.0}
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
+      DATARIS_OIDC_ISSUER: ${DATARIS_OIDC_ISSUER:-http://127.0.0.1:9080/realms/dataris}
+      DATARIS_OIDC_CLIENT_ID: ${DATARIS_OIDC_CLIENT_ID:-dataris-web}
+      DATARIS_OIDC_CLIENT_SECRET: ${DATARIS_OIDC_CLIENT_SECRET:?Set DATARIS_OIDC_CLIENT_SECRET in an ignored environment file}
+      DATARIS_OIDC_REDIRECT_URI: ${DATARIS_OIDC_REDIRECT_URI:-http://127.0.0.1:8000/api/v1/auth/callback}
+      DATARIS_WEB_ORIGIN: ${DATARIS_WEB_ORIGIN:-http://127.0.0.1:5173}
+      DATARIS_SESSION_SECRET: ${DATARIS_SESSION_SECRET:?Set DATARIS_SESSION_SECRET in an ignored environment file}
+      DATARIS_COOKIE_SECURE: ${DATARIS_COOKIE_SECURE:-false}
+      DATARIS_ALLOWED_ORIGINS: ${DATARIS_ALLOWED_ORIGINS:-http://127.0.0.1:5173}
     ports:
       - "127.0.0.1:${DATARIS_API_PORT:-8000}:8000"
     volumes:

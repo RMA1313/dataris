@@ -1,0 +1,25 @@
+{
+  "realm": "dataris",
+  "enabled": true,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "clients": [
+    {
+      "clientId": "dataris-web",
+      "name": "Dataris",
+      "enabled": true,
+      "redirectUris": ["http://127.0.0.1:8000/api/v1/auth/callback"],
+      "webOrigins": ["http://127.0.0.1:5173"],
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "publicClient": true,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://127.0.0.1:5173/*"
+      }
+    }
+  ]
+}

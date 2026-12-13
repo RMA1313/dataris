@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import uuid
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy import select, update
+from starlette.middleware.sessions import SessionMiddleware
 
 from dataris.configuration import load_yaml
 from dataris.database import DatabaseSettings, create_postgres_engine, dispose_engine
 
+from .authorization import allowed, applicable_permissions
 from .config import ApplicationSettings
+from .identity import (
+    OIDCClient,
+    audit,
+    create_session,
+    current_session,
+    digest,
+    resolve_user,
+    sessions,
+    users,
+)
 from .models import HealthResponse, SystemStatusResponse
 from .status import DatabaseReadiness, StatusService
 
@@ -48,6 +63,17 @@ def _correlation_id(value: str | None) -> str:
         except (ValueError, AttributeError):
             pass
     return str(uuid.uuid4())
+
+
+def _csrf_valid(request: Request, session: Mapping[str, Any]) -> bool:
+    cookie_value = request.cookies.get("dataris_csrf", "")
+    header_value = request.headers.get("X-CSRF-Token", "")
+    return bool(
+        cookie_value
+        and header_value
+        and secrets.compare_digest(digest(cookie_value), digest(header_value))
+        and secrets.compare_digest(digest(cookie_value), session["csrf_hash"])
+    )
 
 
 @api.get("/health", response_model=HealthResponse, tags=["system"])
@@ -93,8 +119,11 @@ def create_app(
             if engine is not None:
                 probe = DatabaseReadiness(engine)
         application.state.engine = engine
+        application.state.oidc = OIDCClient.from_settings(selected_settings)
         application.state.status_service = StatusService(
-            selected_settings.application_version, probe
+            selected_settings.application_version,
+            probe,
+            identity_provider_configured=bool(selected_settings.oidc_issuer),
         )
         try:
             yield
@@ -105,13 +134,182 @@ def create_app(
     application = FastAPI(
         title="Dataris API",
         version=selected_settings.application_version,
-        description="Safe application status endpoints. Identity integration is pending.",
+        description="Dataris application identity and safe status endpoints.",
         lifespan=lifespan,
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
     )
+    application.add_middleware(
+        SessionMiddleware,
+        secret_key=selected_settings.session_secret or secrets.token_urlsafe(32),
+        same_site="lax",
+        https_only=selected_settings.cookie_secure,
+    )
     application.include_router(api)
+
+    @application.get("/api/v1/auth/login", tags=["identity"])
+    async def login(request: Request, next: str = "/overview"):
+        if not selected_settings.oidc_issuer:
+            raise HTTPException(503, detail="Identity provider is not configured")
+        if not next.startswith("/") or next.startswith(("//", "/api/")) or "\\" in next:
+            next = "/overview"
+        request.session["login_next"] = next
+        return await request.app.state.oidc.provider().authorize_redirect(
+            request, selected_settings.oidc_redirect_uri
+        )
+
+    @application.get("/api/v1/auth/callback", tags=["identity"])
+    async def callback(request: Request):
+        if not selected_settings.oidc_issuer:
+            raise HTTPException(503, detail="Identity provider is not configured")
+        try:
+            token = await request.app.state.oidc.provider().authorize_access_token(
+                request, leeway=0
+            )
+            claims = token.get("userinfo")
+            if claims is None:
+                raise ValueError("Verified ID token is missing")
+            if claims.get("iss") != selected_settings.oidc_issuer.rstrip("/") or not claims.get(
+                "sub"
+            ):
+                raise ValueError("Issuer or subject is invalid")
+            engine = request.app.state.engine
+            if engine is None:
+                raise RuntimeError("Identity persistence is unavailable")
+            from datetime import UTC, datetime
+
+            now = datetime.now(UTC)
+            with engine.begin() as connection:
+                user = resolve_user(connection, dict(claims), now)
+                if not user["active"]:
+                    audit(connection, user["id"], "authentication", "disabled", now)
+                    raise HTTPException(403, detail="Account is disabled")
+                raw, csrf, _session_id = create_session(
+                    connection, user["id"], now, selected_settings.session_lifetime_seconds
+                )
+                audit(connection, user["id"], "authentication", "succeeded", now)
+            destination = request.session.pop("login_next", "/overview")
+            response = RedirectResponse(
+                f"{selected_settings.web_origin}/auth/callback?next={quote(destination, safe='/')}",
+                status_code=303,
+            )
+            response.set_cookie(
+                "dataris_session",
+                raw,
+                httponly=True,
+                secure=selected_settings.cookie_secure,
+                samesite="lax",
+                max_age=selected_settings.session_lifetime_seconds,
+                path="/",
+            )
+            response.set_cookie(
+                "dataris_csrf",
+                csrf,
+                httponly=False,
+                secure=selected_settings.cookie_secure,
+                samesite="lax",
+                max_age=selected_settings.session_lifetime_seconds,
+                path="/",
+            )
+            return response
+        except HTTPException:
+            raise
+        except Exception:
+            engine = request.app.state.engine
+            if engine is not None:
+                from datetime import UTC, datetime
+
+                with engine.begin() as connection:
+                    audit(connection, None, "authentication", "failed", datetime.now(UTC))
+            return RedirectResponse(
+                f"{selected_settings.web_origin}/sign-in?error=authentication_failed",
+                status_code=303,
+            )
+
+    def authenticated(request: Request):
+        engine = request.app.state.engine
+        if engine is None:
+            raise HTTPException(503, detail="Identity service is unavailable")
+        from datetime import UTC, datetime
+
+        with engine.begin() as connection:
+            session = current_session(
+                connection, request.cookies.get("dataris_session"), datetime.now(UTC)
+            )
+            if session is None:
+                raise HTTPException(401, detail="Authentication required")
+        request.state.session = session
+        return session
+
+    @application.get("/api/v1/auth/me", tags=["identity"])
+    async def me(request: Request):
+        session = authenticated(request)
+        return {
+            "id": str(session["user_id"]),
+            "display_name": session["display_name"],
+            "email": session["email"],
+            "email_verified": session["email_verified"],
+        }
+
+    @application.get("/api/v1/auth/permissions", tags=["identity"])
+    async def get_permissions(request: Request):
+        session = authenticated(request)
+        with request.app.state.engine.begin() as connection:
+            return {"permissions": applicable_permissions(connection, session["user_id"])}
+
+    @application.get("/api/v1/auth/protected", tags=["authorization"])
+    async def protected(request: Request):
+        session = authenticated(request)
+        with request.app.state.engine.begin() as connection:
+            if not allowed(connection, session["user_id"], "authorization:probe"):
+                raise HTTPException(403, detail="Permission denied")
+        return {"authorized": True}
+
+    @application.post("/api/v1/auth/logout", tags=["identity"])
+    async def logout(request: Request, response: Response):
+        session = authenticated(request)
+        if not _csrf_valid(request, session):
+            raise HTTPException(403, detail="CSRF validation failed")
+        from datetime import UTC, datetime
+
+        with request.app.state.engine.begin() as connection:
+            connection.execute(
+                update(sessions)
+                .where(sessions.c.id == session["session_id"])
+                .values(revoked_at=datetime.now(UTC))
+            )
+            audit(connection, session["user_id"], "logout", "succeeded", datetime.now(UTC))
+        response.delete_cookie("dataris_session", path="/")
+        response.delete_cookie("dataris_csrf", path="/")
+        return {"status": "signed_out"}
+
+    @application.post("/api/v1/admin/users/{user_id}/roles", tags=["authorization"])
+    async def assign_platform_role(user_id: uuid.UUID, request: Request):
+        actor = authenticated(request)
+        if not _csrf_valid(request, actor):
+            raise HTTPException(403, detail="CSRF validation failed")
+        from datetime import UTC, datetime
+
+        engine = request.app.state.engine
+        with engine.begin() as connection:
+            if not allowed(connection, actor["user_id"], "instance:admin"):
+                raise HTTPException(403, detail="Permission denied")
+            target = connection.execute(
+                select(users.c.id).where(users.c.id == user_id, users.c.active.is_(True))
+            ).scalar_one_or_none()
+            if target is None:
+                raise HTTPException(404, detail="Resource not found")
+            from .authorization import bootstrap_admin
+
+            bootstrap_admin(
+                connection,
+                target,
+                datetime.now(UTC),
+                audit_event="role_assignment",
+                actor_user_id=actor["user_id"],
+            )
+        return {"status": "assigned"}
 
     @application.middleware("http")
     async def correlation_and_access_log(request: Request, call_next: Any):

@@ -299,25 +299,37 @@ The browser displays live application/engine versions, the supported CPython run
 
 **Verification:** 11 focused API tests passed; repository Ruff and Pyright checks passed; frontend `npm ci`, typecheck, lint, 2 component tests, production build, and production dependency audit passed; Playwright browser journey passed. `uv lock --check` and engine CLI help passed. A CPython 3.12 wheel build confirmed that FastAPI/Uvicorn remain outside the engine's core `Requires-Dist` metadata. No engine source, migration, Airflow, registry, or acceptance behavior changed. One upstream Starlette deprecation warning remains when its test client selects the existing `httpx` package.
 
-#### Remaining M14 — Identity and authorization (not started)
+| Task | Outcome | Status |
+| --- | --- | --- |
+| M14-A | Application foundation and first status interface | done |
+| M14-B | Identity, authentication and authorization foundation | done |
+| M14-C | Workspaces and project membership | not started |
 
-Continue with the OIDC provider integration, server-side session and CSRF controls, persisted scoped memberships, explicit administrator bootstrap, and authorized project/workspace views defined below. M14 remains in progress and is not accepted as complete.
+#### M14-B — Identity, authentication and authorization foundation (done)
 
-**Objective:** Establish the secure application boundary and deliver the first usable multi-user workspace/project experience over existing records.
+The API uses Authlib 1.9.11 for provider-neutral OIDC Authorization Code flow with S256 PKCE and a backend-managed opaque application session. Verified `(issuer, subject)` pairs resolve to persisted local identities. PostgreSQL revision `0013_application_identity` adds users, hashed sessions, security audit events, role/permission definitions, scoped assignments, foreign keys, uniqueness, checks and indexes. Platform grants are deny-by-default; the explicit `dataris-admin --issuer … --subject …` bootstrap grants the platform administrator role without a default account or first-user privilege. The current protected probe and UI demonstrate permission denial and authorization; no workspace/project data API or duplicate project identity was added.
 
-**Scope:** Inspect current project/registry relationships and identify the minimal additive workspace, membership, permission, user-subject mapping and audit schema; agree module/service ownership and OpenAPI conventions; add FastAPI/Pydantic application transport layer and React/TypeScript/Vite shell; integrate one maintained OIDC provider in a development/deployment profile; implement server-side session and CSRF protection, persisted membership authorization, workspace/project selection, and an authorized read-only project/catalog summary from real registry records. Add explicit additive migration and seed/bootstrap procedure for the first administrator without a default password or automatic migration. Provide Compose wiring, safe configuration examples, generated frontend API types, and focused automated verification.
+The loopback Keycloak development profile and generic issuer/client/callback/web-origin settings are documented in [identity and access](docs/identity-and-access.md). Deployed callbacks require HTTPS and secure cookies. Provider tokens are not persisted; local session cookies are HttpOnly, SameSite=Lax and Secure in deployment, CSRF-protected mutations validate the cookie/header against the stored digest, and logout revokes the local session. Provider SSO logout is not performed.
 
-**Exclusions:** Source registration/acquisition, upload, arbitrary engine operations, new processing semantics, governance workflows, notifications, broad RBAC editor, AI, microservices, and changes to existing runtime models/contracts/migrations.
+Real Chrome acceptance used Keycloak, the Dataris API, and a separate PostgreSQL 17 instance. It passed unauthenticated 401, actual provider redirect and S256/state/nonce, identity persistence/profile, authenticated permission denial, explicit administrator grant, authorized protected access, refresh, logout, and terminated-session replay rejection. Screenshots are retained outside Git under `.cache/m14/`. PostgreSQL verification passed four identity/session/authorization regressions and five migration upgrade/repeat/drift/rollback tests. Focused API tests passed (14); backend Ruff and Pyright passed; frontend typecheck, lint, tests, and production build passed. No existing database volume, Airflow service, migration, engine interface, registry semantics, or stored operational record was changed.
 
-**Dependencies:** Published v0.1.0 and current PostgreSQL/SQLAlchemy/Alembic/Compose baseline; maintainer decision on supported OIDC deployment integration and administrator bootstrap; review of current project ownership and migration compatibility.
+**Remaining boundary:** Assignments support scope labels for later use, while this slice evaluates platform grants only. Workspace/project memberships, project authorization and project/catalog views remain M14-C. Bootstrap is an explicit trusted-operator command; role revocation and broader administration UX remain future work. OIDC provider certification and provider-wide logout are not claimed.
 
-**Deliverable and journey:** A user signs in through the configured provider, selects an authorized workspace/project, and sees actual project-linked source/dataset records with access-denied behavior for an unmembered project. An operator can bootstrap the initial admin and grant/revoke scoped membership using the supported administrative path.
+#### M14-C — Workspaces and project membership (not started)
 
-**Security acceptance:** Reject invalid issuer/audience/signature/nonce/state/expiry; rotate opaque Secure/HttpOnly/SameSite session cookies; protect mutations with CSRF; no tokens in browser storage; deny by default and verify persisted grants on each read; no caller-supplied role/project authorization; cross-project negative tests; no credential or payload logging; migration/bootstrap is explicit and least privilege; web/API identity cannot invoke unrestricted trusted-operator commands.
+**Objective:** Add the minimum workspace and project membership context needed to authorize real project-scoped application views over existing Dataris project identities.
 
-**Verification:** Focused route/service/session tests, real PostgreSQL migration/authorization integration from empty and populated v0.1.0 schema, OpenAPI/type-generation check, frontend accessibility smoke for sign-in and project selection, Compose health/config checks, and applicable Ruff/format/Pyright/lock checks. At M14 acceptance run the standard comprehensive workflow appropriate to changed code plus security-focused review; do not claim external identity-provider certification.
+**Scope:** Add workspace ownership and membership records only where required; associate existing project UUIDs without duplicating or reparenting registry identities; define the minimum scoped roles; expose a read-only authorized project/source/dataset summary; provide access-denied and membership-revocation behavior and explicit audited administration.
 
-**Definition of Done:** The journey is usable in the documented self-hosted profile; API and UI enforce the same persisted authorization; cross-project access is denied at service and data boundaries; old CLI/Airflow flows and migration history remain intact; operations, bootstrap and recovery are documented; evidence and limitations are reviewable.
+**Exclusions:** Catalog duplication, broad membership/RBAC editor, source acquisition, arbitrary engine operations, project lifecycle redesign, and future M15 catalog workflows.
+
+**Dependencies:** Completed M14-B identity/session and persisted permission foundation; review existing project ownership/configuration semantics before adding associations.
+
+**Deliverable and journey:** A signed-in user sees only projects granted through persisted membership and can inspect real associated source/dataset summaries; removal of a grant immediately denies subsequent access.
+
+**Verification:** Additive PostgreSQL migration and populated-database preservation; real authorization tests for allowed, absent, revoked and adversarial project references; browser journey against actual registered project records; retain existing CLI/Airflow identities and behavior.
+
+M14 remains in progress. Do not mark the milestone complete until M14-C and its acceptance evidence are done.
 
 ### M15 — Data Catalog
 

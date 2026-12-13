@@ -23,6 +23,7 @@ dependencies = [
 
 [project.scripts]
 dataris = "dataris.cli:main"
+dataris-admin = "dataris_api.admin:main"
 
 [project.optional-dependencies]
 excel = ["openpyxl==3.1.5"]
@@ -83,6 +84,9 @@ test = [
 ]
 application = [
     "fastapi==0.168.0",
+    "authlib==1.9.11",
+    "joserfc==1.8.0",
+    "itsdangerous==2.2.0",
     "uvicorn==0.56.0",
 ]
 

@@ -8,7 +8,8 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, inspect, text
@@ -21,9 +22,6 @@ from dataris.database import (
     create_postgres_engine,
     dispose_engine,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class _IsolatedPostgres(tuple):
@@ -187,6 +185,7 @@ def _migration_environment(tmp_path: Path, dsn: str, schema: str = "public") -> 
     )
     environment = os.environ.copy()
     environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
+    environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
     environment["DATARIS_TEST_PASSWORD"] = password
     environment["DATARIS_DATABASE_SCHEMA"] = schema
     environment["PGOPTIONS"] = f"-c search_path={schema}"
@@ -209,6 +208,7 @@ def _write_certificate_database_configuration(
     )
     environment = os.environ.copy()
     environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
+    environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
     environment["DATARIS_TEST_PASSWORD"] = password
     return environment
 
@@ -244,6 +244,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         environment["DATARIS_DATABASE_CONFIG"] = str(configuration)
         environment["DATARIS_TEST_PASSWORD"] = password
         environment["DATARIS_DATABASE_SCHEMA"] = schema
+        environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         empty_schema = f"migration_empty_{uuid.uuid4().hex}"
         preserved_schema = f"migration_0005_{uuid.uuid4().hex}"
@@ -251,6 +252,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             connection.execute(text(f'CREATE SCHEMA "{empty_schema}"'))
             connection.execute(text(f'CREATE SCHEMA "{preserved_schema}"'))
         environment["DATARIS_DATABASE_SCHEMA"] = preserved_schema
+        environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
         result = subprocess.run(
             command + ["upgrade", "0005_assets_storage"],
             env=environment,
@@ -284,7 +286,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0012_product_version_index"
+                == "0013_application_identity"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -315,6 +317,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "delivery_attempts",
                 "layer_acceptance_decisions",
                 "data_product_versions",
+                "application_users",
+                "application_sessions",
+                "application_security_audit",
+                "application_roles",
+                "application_permissions",
+                "application_role_permissions",
+                "application_role_assignments",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -385,7 +394,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0012_product_version_index"
+            assert revision == "0013_application_identity"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert any(
@@ -457,7 +466,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 27
+            assert rows == 34
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

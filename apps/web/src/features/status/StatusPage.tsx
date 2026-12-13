@@ -80,7 +80,7 @@ export function StatusPage() {
             <div><h3 id="capabilities-title">Application capabilities</h3><p>Available at this boundary</p></div>
           </div>
           <ul className="capability-list">
-            <Capability label="Identity provider" detail={data.capabilities.identity_provider === 'integration_pending' ? 'Integration pending' : 'Configured'} />
+            <Capability label="Identity provider" detail={data.capabilities.identity_provider === 'configuration_required' ? 'Configuration required' : 'Configured'} />
             <Capability label="Project data API" detail={data.capabilities.project_data_api ? 'Available' : 'Not exposed'} />
             <Capability label="Registry API" detail={data.capabilities.registry_api ? 'Available' : 'Not exposed'} />
           </ul>

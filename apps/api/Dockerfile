@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir uv==0.11.28 \
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/apps/api \
+    DATARIS_APPLICATION_ROOT=/app/apps/api \
     UV_PROJECT_ENVIRONMENT=/opt/dataris \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \

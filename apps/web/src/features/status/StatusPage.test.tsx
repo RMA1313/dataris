@@ -7,7 +7,7 @@ const sampleStatus = {
   application: { status: 'available' as const, version: '0.1.0' },
   engine: { version: '0.1.0', runtime: 'CPython 3.12' },
   database: { status: 'ready' as const },
-  capabilities: { identity_provider: 'integration_pending', project_data_api: false, registry_api: false },
+  capabilities: { identity_provider: 'configuration_required', project_data_api: false, registry_api: false },
 }
 
 function renderPage() {

@@ -17,6 +17,26 @@ from dataris.database import (
 )
 from dataris.registry import registry_metadata_for_schema
 
+
+def _application_metadata():
+    """Load co-deployed API metadata without packaging it into the engine."""
+    package = os.environ.get("DATARIS_API_PACKAGE")
+    if package:
+        sys.path.insert(0, package)
+        from dataris_api.authorization import authorization_metadata
+        from dataris_api.identity import identity_metadata
+
+        return identity_metadata, authorization_metadata
+    application_root = os.environ.get("DATARIS_APPLICATION_ROOT")
+    if application_root:
+        sys.path.insert(0, application_root)
+        from dataris_api.authorization import authorization_metadata
+        from dataris_api.identity import identity_metadata
+
+        return identity_metadata, authorization_metadata
+    return None
+
+
 if TYPE_CHECKING:
     from sqlalchemy import Engine
 
@@ -57,6 +77,14 @@ def run_migrations_online() -> None:
     engine = _database_engine()
     schema = os.environ.get("DATARIS_DATABASE_SCHEMA", "public")
     target_metadata = registry_metadata_for_schema(schema)
+    identity_schema = None if schema == "public" else schema
+    app_metadata = _application_metadata()
+    app_tables = () if app_metadata is None else app_metadata[0].sorted_tables
+    for table in app_tables:
+        if identity_schema is None:
+            table.to_metadata(target_metadata)
+        else:
+            table.to_metadata(target_metadata, schema=identity_schema)
     try:
         with engine.connect() as connection:
             context.configure(

@@ -37,7 +37,7 @@ def test_system_endpoints_reflect_database_readiness_and_hide_catalog() -> None:
             "engine": {"version": "0.1.0", "runtime": "CPython >=3.12,<3.13"},
             "database": {"status": "ready"},
             "capabilities": {
-                "identity_provider": "integration_pending",
+                "identity_provider": "configuration_required",
                 "project_data_api": False,
                 "registry_api": False,
             },
@@ -142,3 +142,46 @@ def test_unexpected_database_error_is_structured_and_redacted(
     assert response.json() == {"error": {"code": "internal_error", "message": "Request failed"}}
     assert "private-database-diagnostic" not in caplog.text
     assert "private-query-value" not in caplog.text
+
+
+def test_identity_routes_require_the_identity_persistence_boundary() -> None:
+    with TestClient(create_app(ApplicationSettings(None))) as client:
+        for endpoint in ("/api/v1/auth/me", "/api/v1/auth/permissions", "/api/v1/auth/protected"):
+            assert client.get(endpoint).status_code == 503
+        assert client.get("/api/v1/auth/login").status_code == 503
+
+
+def test_login_redirect_is_limited_to_local_application_paths(monkeypatch) -> None:
+    from authlib.integrations.starlette_client import StarletteOAuth2App
+
+    async def authorize_redirect(self, request, redirect_uri=None, **kwargs):
+        from starlette.responses import RedirectResponse
+
+        return RedirectResponse("https://id.example/authorize")
+
+    monkeypatch.setattr(StarletteOAuth2App, "authorize_redirect", authorize_redirect)
+    settings = ApplicationSettings(
+        None,
+        oidc_issuer="http://127.0.0.1:9080/realms/dataris",
+        oidc_client_secret="x" * 24,
+        session_secret="x" * 40,
+        cookie_secure=False,
+    )
+    with TestClient(create_app(settings), follow_redirects=False) as client:
+        response = client.get("/api/v1/auth/login?next=https://attacker.example")
+        login_state = client.get("/api/v1/auth/login?next=%2F%2Fevil.example")
+    assert response.status_code == 307
+    assert login_state.status_code == 307
+
+
+def test_oidc_callback_rejects_missing_state_without_exchanging_code() -> None:
+    settings = ApplicationSettings(
+        None,
+        oidc_issuer="http://127.0.0.1:9080/realms/dataris",
+        session_secret="x" * 40,
+        cookie_secure=False,
+    )
+    with TestClient(create_app(settings), follow_redirects=False) as client:
+        response = client.get("/api/v1/auth/callback?code=untrusted-code&state=unissued-state")
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("/sign-in?error=authentication_failed")

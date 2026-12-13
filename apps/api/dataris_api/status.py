@@ -25,9 +25,15 @@ class DatabaseReadiness:
 
 
 class StatusService:
-    def __init__(self, application_version: str, database: ReadinessProbe | None) -> None:
+    def __init__(
+        self,
+        application_version: str,
+        database: ReadinessProbe | None,
+        identity_provider_configured: bool = False,
+    ) -> None:
         self._application_version = application_version
         self._database = database
+        self._identity_provider_configured = identity_provider_configured
 
     def database_ready(self) -> bool:
         if self._database is None:
@@ -51,7 +57,9 @@ class StatusService:
             "engine": {"version": engine_version, "runtime": "CPython >=3.12,<3.13"},
             "database": {"status": "ready" if ready else "unavailable"},
             "capabilities": {
-                "identity_provider": "integration_pending",
+                "identity_provider": "configured"
+                if self._identity_provider_configured
+                else "configuration_required",
                 "project_data_api": False,
                 "registry_api": False,
             },

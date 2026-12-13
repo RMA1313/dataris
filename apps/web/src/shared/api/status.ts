@@ -11,7 +11,7 @@ export interface SystemStatus {
     status: 'ready' | 'unavailable'
   }
   capabilities: {
-    identity_provider: 'integration_pending' | 'configured'
+    identity_provider: 'configuration_required' | 'configured'
     project_data_api: boolean
     registry_api: boolean
   }
