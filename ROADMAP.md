@@ -25,7 +25,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M12 | Gold Engineering | done |
 | M13 | Operational Hardening | done |
 | M14 | Platform Foundation | in progress |
-| M15 | Data Catalog | planned |
+| M15 | Data Catalog | done |
 | M16 | Data Acquisition | planned |
 | M17 | Engineering Studio | planned |
 | M18 | Quality and Data Products | planned |
@@ -333,21 +333,21 @@ M14 is complete at the stated local authenticated application boundary. Broader 
 
 ### M15 — Data Catalog
 
-**Objective:** Make existing canonical source/dataset identities discoverable and safely explorable by authorized project members.
+**Objective:** Make existing canonical registry records discoverable and safely explorable within authorized workspace/project contexts.
 
-**Scope:** Authorized search/list/detail over existing publisher/source/collector/dataset/release/distribution and project associations; bounded filters, sorting, cursor pagination; dataset detail skeleton with registered assets/versions where authorized; metadata views based on existing contracts; catalog UX empty/error states and verification.
+**Delivered API:** `GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}` and `GET .../catalog/{kind}/{entity_id}` cover datasets, sources, publishers, collectors, assets, releases, snapshots, and distributions. The dataset evidence route returns persisted schema, profile, quality, processing, and acceptance evidence. The asset preview route accepts only a registered location ID. Additional routes provide role-derived catalog capabilities, descriptive registration/updates, explicit identity lookup/candidate resolution, shared-record discovery, association/deactivation, and unverified external-identity linking.
 
-**Exclusions:** Duplicate catalog registry, automatic identity resolution/merge, ontology service, enterprise search, inferred ownership/quality/license claims, unrestricted cross-project discovery.
+**Delivered frontend:** Project-context routes provide table-oriented list/search/sort/pagination pages and record detail pages, relationship/version navigation, registry forms, metadata editing, explicit identity resolution, persisted evidence summaries, and registered-asset preview. The URL retains workspace, project, view, search, sort, and offset state. Permission-derived capability responses hide controls the current identity cannot use.
 
-**Dependencies:** M14 identity, workspace/project context, service/API conventions.
+**Security boundary:** Registry queries scope records before search, count, sort, pagination, relationship expansion, and serialization. Shared candidates require existing project/workspace read access and association permission; a known UUID cannot attach a canonical dataset/source through registration. Descriptive candidates never merge records. Source configuration is omitted. Asset content permission is evaluated separately from metadata visibility. Preview requires a registered available/verified local location, checks path containment and SHA-256, reads only bounded CSV/Parquet content, and limits files to 5 MiB, 100 rows, 50 columns, 4,096 cells, 4 KiB per cell, 512 KiB response, and a processing deadline. Unsupported or unauthorized previews return an unavailable state. No processing or network acquisition is triggered.
 
-**Deliverable and journey:** An analyst or engineer selects a project, finds a canonical dataset by identity/verified identifier, and inspects its authorized source and release context.
+**Retained-data and browser evidence (2026-12-13):** The canonical application, Keycloak, and PostgreSQL remained on the existing `dataris-public-pilot` deployment and volumes. A real administrator inspected dataset `dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4` (“M13-C synthetic annual global series”), its retained source/publisher, release, distribution, registered assets, schema/profile results, and accepted quality decision. The registered synthetic `global-series.csv` asset was previewed from its verified location. The browser journey updated a permitted descriptive dataset record, associated the same canonical dataset UUID with the existing second project, refreshed/restored the detail route, and verified the restricted second identity could not search, retrieve, mutate, or cross-workspace access the record. Unauthenticated access returned 401. No duplicate catalog database or canonical dataset was created.
 
-**Security acceptance:** Every list/detail/filter and linked record applies project/resource authorization; suggestions remain descriptive; unknown rights remain unknown; errors do not reveal inaccessible existence or metadata.
+**Verification:** Canonical setup/start/readiness passed with locked `.venv-app` and existing identities. Focused verifier-owned PostgreSQL integration passed for catalog scoping, missing-evidence states, source configuration redaction, verified-location preview, size/cell limits, identity linking/resolution, UUID registration bypass denial, explicit canonical association, content-vs-metadata permissions, and viewer capability flags. Ruff and Pyright passed for affected backend modules. Frontend typecheck, lint, 4 component tests, and production build passed. The real Keycloak browser journey passed and saved current screenshots under ignored `apps/web/artifacts/m15/`.
 
-**Verification:** API contract and pagination boundaries; PostgreSQL query isolation and identifier-resolution cases; browser journey against actual registered records; accessibility and generated type checks.
+**Limitations:** The selected retained dataset has no snapshot record to inspect. The real preview journey demonstrated CSV; the Parquet reader path is implemented but was not demonstrated against a retained Parquet asset. No new migrations, dependencies, acquisition, processing, automatic identity merge, or licensing/quality claims were introduced.
 
-**Definition of Done:** Catalog records resolve to existing engine IDs, project boundaries hold under adversarial IDs/filters, and no data or policy claim is fabricated.
+**Status:** M15 is done at this tested retained-record boundary. M16 remains planned and was not started.
 
 ### M16 — Data Acquisition
 

@@ -2,6 +2,29 @@
 @tailwind components;
 @tailwind utilities;
 
+.catalog-tabs,.catalog-pagination,.catalog-pagination>div{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.catalog-tabs{border-bottom:1px solid var(--border);padding-bottom:.75rem}
+.catalog-search>div{display:flex;gap:.5rem;max-width:44rem}
+.catalog-table-wrap{overflow:auto;border:1px solid var(--border);border-radius:.65rem;background:var(--surface)}
+.catalog-table{width:100%;border-collapse:collapse;text-align:left;font-size:.875rem}
+.catalog-table th,.catalog-table td{padding:.75rem 1rem;border-bottom:1px solid var(--border);vertical-align:top}
+.catalog-table th{font-size:.75rem;color:var(--muted-foreground);font-weight:600;white-space:nowrap}
+.catalog-table tbody tr:last-child td{border-bottom:0}
+.catalog-table code,.catalog-related code,.catalog-candidate code,.catalog-location code{display:block;max-width:22rem;overflow-wrap:anywhere;font-size:.75rem;color:var(--muted-foreground)}
+.catalog-pagination{justify-content:space-between;padding:.75rem 0;color:var(--muted-foreground);font-size:.875rem}
+.catalog-section,.catalog-register{display:grid;gap:.85rem;padding:1rem 0;border-top:1px solid var(--border)}
+.catalog-section h2{margin:0;font-size:1rem}
+.catalog-register summary{cursor:pointer;font-weight:600}
+.catalog-evidence-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:.75rem}
+.catalog-evidence,.catalog-location{min-width:0;padding:.85rem;border:1px solid var(--border);border-radius:.55rem;background:var(--surface)}
+.catalog-evidence h3{margin:.15rem 0 .5rem;font-size:.9rem;text-transform:capitalize}
+.catalog-evidence pre,.project-details pre{max-height:20rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem}
+.catalog-related{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:.5rem}
+.catalog-related a,.catalog-candidate{display:flex;justify-content:space-between;gap:1rem;align-items:center;padding:.75rem;border:1px solid var(--border);border-radius:.5rem;background:var(--surface)}
+.catalog-candidate{margin:.4rem 0}
+.catalog-location{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+@media(max-width:640px){.catalog-search>div,.catalog-pagination{align-items:stretch;flex-direction:column}.catalog-table{min-width:42rem}.catalog-candidate{align-items:flex-start;flex-direction:column}}
+
 :root {
   font-family: var(--font-sans);
   color: #172437;

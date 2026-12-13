@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from datetime import UTC, datetime
@@ -27,12 +28,13 @@ from dataris_api.identity import (
 )
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from dataris.registry import registry_metadata
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from sqlalchemy.engine import Engine
 
@@ -240,6 +242,7 @@ def test_registry_projects_remain_canonical_metadata_contract():
 
 def test_authenticated_api_enforces_scope_and_archives_without_deleting(
     workspace_engine: Engine,
+    tmp_path: Path,
 ) -> None:
     now = datetime.now(UTC)
     with workspace_engine.begin() as connection:
@@ -262,7 +265,7 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
     def authenticate_session(request):
         token = request.cookies.get("dataris_session")
         selected_user = other if token == other_raw else owner
-        selected_csrf = None if selected_user is other else csrf
+        selected_csrf = _other_csrf if selected_user is other else csrf
         request.state.session = {
             "user_id": selected_user["id"],
             "csrf_hash": digest(selected_csrf or ""),
@@ -270,9 +273,11 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         }
 
     app.state.authenticate_session = authenticate_session
+    from dataris_api.catalog import router as catalog_router
     from dataris_api.workspaces import router
 
     app.include_router(router)
+    app.include_router(catalog_router)
     from dataris_api.main import _csrf_valid
 
     app.state.csrf_valid = _csrf_valid
@@ -293,6 +298,326 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert created_project.status_code == 201, created_project.text
         project_id = created_project.json()["id"]
+        owner_capabilities = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities"
+        )
+        assert owner_capabilities.status_code == 200
+        assert owner_capabilities.json() == {
+            "can_associate": True,
+            "can_update": True,
+            "can_read_asset_content": True,
+        }
+        dataset_id = str(uuid.uuid4())
+        registered = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets",
+            json={
+                "document": {
+                    "contract_version": "1.0",
+                    "id": dataset_id,
+                    "kind": "dataset",
+                    "name": "Retained catalog dataset",
+                    "description": "PostgreSQL catalog authorization regression",
+                }
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert registered.status_code == 201, registered.text
+        absent_evidence = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/evidence"
+        )
+        assert absent_evidence.status_code == 200
+        assert {
+            section: absent_evidence.json()[section]["state"]
+            for section in ("schema", "profiling", "quality", "acceptance")
+        } == {
+            "schema": "missing",
+            "profiling": "missing",
+            "quality": "missing",
+            "acceptance": "missing",
+        }
+        from dataris.asset_registry import AssetRegistry
+
+        content = b"year,value\n2022,1.2\n2023,1.3\n"
+        content_sha = hashlib.sha256(content).hexdigest()
+        storage_id, asset_id, location_id = (uuid.uuid4() for _ in range(3))
+        storage_root = tmp_path / "registered-catalog-assets"
+        storage_root.mkdir()
+        (storage_root / "observations.csv").write_bytes(content)
+        now_iso = now.isoformat()
+        with workspace_engine.begin() as connection:
+            registry = AssetRegistry()
+            registry.register_storage_root(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(storage_id),
+                    "type": "local_filesystem",
+                    "role": "preserved_data",
+                    "root": {"uri": str(storage_root)},
+                    "access": {"read": "allowed", "write": "denied"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                },
+            )
+            registry.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(asset_id),
+                    "dataset_ref": dataset_id,
+                    "role": "original",
+                    "original_filename": "observations.csv",
+                    "media_type": "text/csv",
+                    "byte_size": len(content),
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": content_sha,
+                        "observed_byte_size": len(content),
+                        "verified_at": now_iso,
+                        "verification_evidence_ref": "synthetic-test-integrity",
+                    },
+                    "provenance_refs": ["synthetic-test-source"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            registry.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(location_id),
+                    "asset_ref": str(asset_id),
+                    "storage_ref": str(storage_id),
+                    "relative_path": "observations.csv",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "verified_at": now_iso,
+                        "evidence_ref": "synthetic-test-integrity",
+                        "observed_sha256": content_sha,
+                        "observed_byte_size": len(content),
+                    },
+                },
+            )
+        listed = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets?q=Retained&limit=1"
+        )
+        assert listed.status_code == 200
+        assert listed.json()["total"] == 1
+        assert listed.json()["items"][0]["id"] == dataset_id
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets?q={dataset_id}&limit=1&sort=updated_at"
+            ).json()["items"][0]["id"]
+            == dataset_id
+        )
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets?offset=1000001"
+            ).status_code
+            == 422
+        )
+        publisher_id, source_id = str(uuid.uuid4()), str(uuid.uuid4())
+        registered_source = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/sources",
+            json={
+                "document": {
+                    "contract_version": "1.0",
+                    "id": source_id,
+                    "kind": "source",
+                    "name": "Synthetic catalog source",
+                    "access_locations": ["https://data.example.test/catalog"],
+                    "access_method": "manual",
+                    "refresh": {"policy": "manual"},
+                    "acquisition_strategy": "full",
+                    "enabled": False,
+                    "publisher": {
+                        "contract_version": "1.0",
+                        "id": publisher_id,
+                        "kind": "publisher",
+                        "name": "Synthetic catalog publisher",
+                    },
+                }
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert registered_source.status_code == 201, registered_source.text
+        source_record = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/sources/{source_id}"
+        )
+        assert source_record.status_code == 200
+        assert source_record.json()["publisher_id"] == publisher_id
+        assert "configuration" not in source_record.json()
+        linked_identity = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/sources/{source_id}",
+            json={"scheme": "https://example.test/record", "value": "source-1"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert linked_identity.status_code == 201
+        assert linked_identity.json()["verified"] is False
+        assert (
+            client.post(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/sources/{source_id}",
+                json={
+                    "scheme": "https://example.test/record",
+                    "value": "source-1",
+                    "verified": True,
+                },
+                headers={"X-CSRF-Token": csrf},
+            ).status_code
+            == 422
+        )
+        asset_record = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}"
+        )
+        assert asset_record.status_code == 200
+        assert asset_record.json()["dataset"]["id"] == dataset_id
+        assert [item["id"] for item in asset_record.json()["locations"]] == [str(location_id)]
+        assert "configuration" not in asset_record.json()
+        assert str(storage_root) not in asset_record.text
+        updated_source = client.patch(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/sources/{source_id}",
+            json={"name": "Updated synthetic catalog source"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert updated_source.json()["name"] == "Updated synthetic catalog source"
+        resolution = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/resolve/sources?name=Updated%20synthetic%20catalog%20source"
+        )
+        assert resolution.status_code == 200
+        assert resolution.json()["outcome"] == "candidate"
+        assert resolution.json()["automatic_merge"] is False
+        preview_path = (
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+            f"/catalog/assets/{asset_id}/preview?location_id={location_id}"
+        )
+        preview = client.get(preview_path)
+        assert preview.status_code == 200
+        assert preview.json()["state"] == "available"
+        assert preview.json()["rows"] == [
+            {"year": "2022", "value": "1.2"},
+            {"year": "2023", "value": "1.3"},
+        ]
+        assert (
+            client.get(f"{preview_path}&path=../../outside.csv").json()["rows"]
+            == preview.json()["rows"]
+        )
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+                f"/catalog/assets/{asset_id}/preview?location_id={uuid.uuid4()}"
+            ).json()["state"]
+            == "unavailable"
+        )
+        assert client.get(f"{preview_path}&rows=101").status_code == 422
+        assert client.get(f"{preview_path}&rows=100&columns=50").status_code == 422
+        from dataris.registry import asset_locations
+
+        with workspace_engine.begin() as connection:
+            connection.execute(
+                update(asset_locations)
+                .where(asset_locations.c.id == location_id)
+                .values(relative_path="../outside.csv")
+            )
+        assert client.get(preview_path).json()["state"] == "unavailable"
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{uuid.uuid4()}/projects/{project_id}/catalog/datasets?q=Retained&offset=0&limit=1"
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{uuid.uuid4()}"
+            ).status_code
+            == 404
+        )
+        second_project = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects",
+            json={"name": "Association target", "description": "Canonical identity reuse"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert second_project.status_code == 201, second_project.text
+        second_project_id = second_project.json()["id"]
+        uuid_registration_bypass = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets",
+            json={
+                "document": {
+                    "contract_version": "1.0",
+                    "id": dataset_id,
+                    "kind": "dataset",
+                    "name": "Retained catalog dataset",
+                    "description": "PostgreSQL catalog authorization regression",
+                }
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert uuid_registration_bypass.status_code == 404
+        with workspace_engine.begin() as connection:
+            assign_scoped_role(
+                connection,
+                other["id"],
+                "viewer",
+                "project",
+                project_id,
+                now,
+            )
+            assign_scoped_role(
+                connection,
+                other["id"],
+                "viewer",
+                "workspace",
+                str(workspace_id),
+                now,
+            )
+        discovered = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/discovery/datasets/candidates?q=Retained"
+        )
+        assert [item["id"] for item in discovered.json()["items"]] == [dataset_id]
+        unauthorized_association = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/associations",
+            json={"entity_kind": "dataset", "entity_id": str(uuid.uuid4())},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert unauthorized_association.status_code == 404
+        associated = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/associations",
+            json={"entity_kind": "dataset", "entity_id": dataset_id},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert associated.status_code == 201, associated.text
+        assert client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/identity/datasets/{dataset_id}"
+        ).json() == {
+            "outcome": "exact",
+            "entity": {"id": dataset_id, "name": "Retained catalog dataset"},
+        }
+        from dataris.registry import registry_identities
+
+        with workspace_engine.begin() as connection:
+            assert connection.execute(
+                select(registry_identities.c.id).where(
+                    registry_identities.c.id == uuid.UUID(dataset_id)
+                )
+            ).all() == [(uuid.UUID(dataset_id),)]
+        deactivated = client.delete(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/associations/datasets/{dataset_id}",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert deactivated.json()["status"] == "deactivated"
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets"
+            ).json()["total"]
+            == 0
+        )
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets"
+            ).json()["total"]
+            == 1
+        )
         assert (
             client.get(f"/api/v1/workspaces/{workspace_id}/projects/{project_id}").status_code
             == 200
@@ -302,11 +627,59 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             == 404
         )
         client.cookies.set("dataris_session", other_raw)
+        client.cookies.set("dataris_csrf", _other_csrf)
+        viewer_capabilities = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities"
+        )
+        assert viewer_capabilities.json() == {
+            "can_associate": False,
+            "can_update": False,
+            "can_read_asset_content": False,
+        }
         assert (
-            client.get(f"/api/v1/workspaces/{workspace_id}/projects/{project_id}").status_code
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets?q=Retained&offset=0&limit=1"
+            ).json()["items"][0]["id"]
+            == dataset_id
+        )
+        assert client.get(preview_path).json() == {
+            "state": "unavailable",
+            "reason": "Content access is not authorized.",
+        }
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets"
+            ).status_code
             == 404
         )
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets/{dataset_id}"
+            ).status_code
+            == 404
+        )
+        assert (
+            client.patch(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}",
+                json={"name": "Unauthorized metadata mutation"},
+                headers={"X-CSRF-Token": _other_csrf},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/associations",
+                json={"entity_kind": "dataset", "entity_id": dataset_id},
+                headers={"X-CSRF-Token": _other_csrf},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.get(f"/api/v1/workspaces/{workspace_id}/projects/{project_id}").status_code
+            == 200
+        )
         client.cookies.set("dataris_session", raw)
+        client.cookies.set("dataris_csrf", csrf)
         updated = client.patch(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}",
             json={"name": "Updated journey project", "description": "After"},

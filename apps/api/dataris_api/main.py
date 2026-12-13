@@ -35,6 +35,7 @@ from .identity import (
 from .models import HealthResponse, SystemStatusResponse
 from .status import DatabaseReadiness, StatusService
 from .workspaces import router as workspace_router
+from .catalog import router as catalog_router
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
@@ -150,6 +151,7 @@ def create_app(
     )
     application.include_router(api)
     application.include_router(workspace_router)
+    application.include_router(catalog_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview"):

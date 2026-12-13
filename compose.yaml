@@ -51,6 +51,10 @@ services:
         source: ${DATARIS_PILOT_CONFIG_ROOT:-./airflow/config}
         target: /run/config
         read_only: true
+      - type: bind
+        source: ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT to the retained managed-storage directory}/storage
+        target: /var/lib/dataris
+        read_only: true
       - postgres-certificates:/run/certificates:ro
     read_only: true
     tmpfs:

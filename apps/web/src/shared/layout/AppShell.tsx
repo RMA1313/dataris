@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { Activity, ChevronLeft, ChevronRight, Database, GitBranch, Layers3, Menu, Moon, Settings2, Sun, Workflow, X } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X } from 'lucide-react'
 import { useSystemStatus } from '../api/useSystemStatus'
 import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'
@@ -9,8 +9,6 @@ import { useNavigate, useParams } from 'react-router-dom'
 
 type Theme = 'light' | 'dark' | 'system'
 const futureItems = [
-  { label: 'Catalog', icon: Database },
-  { label: 'Sources', icon: GitBranch },
   { label: 'Pipelines', icon: Workflow },
   { label: 'Products', icon: Layers3 },
 ]
@@ -22,7 +20,7 @@ export function AppShell() {
   const apiStatus = useSystemStatus()
   const identity = useIdentity()
   const [profileOpen, setProfileOpen] = useMenuState(false)
-  const { workspaceId } = useParams()
+  const { workspaceId, projectId } = useParams()
   const navigate = useNavigate()
   const workspaceQuery = useQuery({ queryKey: ['workspaces'], queryFn: async () => { const response = await fetch('/api/v1/workspaces', { credentials: 'same-origin' }); if (!response.ok) throw new Error('Unable to load workspaces'); return response.json() as Promise<{ items: { id: string; name: string }[] }> } })
 
@@ -58,6 +56,7 @@ export function AppShell() {
             <Activity size={17} /><span>Overview</span><span className="nav-active-mark" />
           </NavLink>
           <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Workspaces"><Layers3 size={17} /><span>Workspaces</span></NavLink>
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Data catalog"><Database size={17} /><span>Data catalog</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its catalog"><Database size={17} /><span>Data catalog</span><span className="nav-coming">Select project</span></div>}
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
               <Icon size={17} /><span>{label}</span><span className="nav-coming">Soon</span>

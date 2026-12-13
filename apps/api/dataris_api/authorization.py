@@ -154,8 +154,15 @@ ROLE_PERMISSIONS = {
         "project:archive",
         "project:members",
     ),
-    "project_admin": ("project:read", "project:update", "project:archive", "project:members"),
-    "project_member": ("project:read",),
+    "project_admin": (
+        "project:read",
+        "project:update",
+        "project:archive",
+        "project:members",
+        "project:associate",
+        "asset:content:read",
+    ),
+    "project_member": ("project:read", "project:associate", "asset:content:read"),
     "viewer": ("project:read", "workspace:read"),
     "platform_admin": (
         "workspace:create",
@@ -167,6 +174,8 @@ ROLE_PERMISSIONS = {
         "project:update",
         "project:archive",
         "project:members",
+        "project:associate",
+        "asset:content:read",
     ),
 }
 

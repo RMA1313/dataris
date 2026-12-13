@@ -35,7 +35,7 @@ try {
   await page.getByRole('status').filter({ hasText: 'API connected' }).waitFor()
   assert.ok(statusResponses.some((status) => status === 200), 'browser must receive live API status')
   assert.equal(await page.getByRole('link', { name: /Overview/ }).getAttribute('aria-current'), 'page')
-  assert.equal(await page.locator('.nav-item.disabled').filter({ hasText: 'Catalog' }).getAttribute('aria-disabled'), 'true')
+  assert.equal(await page.locator('.nav-item.disabled').filter({ hasText: 'Data catalog' }).getAttribute('aria-disabled'), 'true')
   await page.screenshot({ path: resolve(artifacts, 'status-overview-desktop.png'), fullPage: true })
   console.log('PASS live status: app, engine runtime, database readiness and safe capability information rendered')
 
