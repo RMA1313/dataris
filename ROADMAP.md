@@ -24,6 +24,17 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M11 | Silver Engineering | done |
 | M12 | Gold Engineering | done |
 | M13 | Operational Hardening | done |
+| M14 | Platform Foundation | planned |
+| M15 | Data Catalog | planned |
+| M16 | Data Acquisition | planned |
+| M17 | Engineering Studio | planned |
+| M18 | Quality and Data Products | planned |
+| M19 | Data Intelligence and Lineage | planned |
+| M20 | Operations Center | planned |
+| M21 | Team Collaboration | planned |
+| M22 | Data Governance | planned |
+| M23 | AI Engineering Assistant | deferred |
+| M24 | Platform Stabilization | planned |
 
 Milestone outcomes after M00 are planning-level scope boundaries, not approval to implement future systems early. Refine tasks when a milestone becomes active.
 
@@ -273,3 +284,205 @@ The supported initial pre-1.0 boundary remains a single-host, trusted-operator e
 | M00-T15 | Integrate contracts and verify the baseline | done |
 
 M00-T15 closeout verifies the coherent synthetic acquisition-to-delivery chain, project-isolated fitness and authorization, package/manifest fixity, pinned offline OpenLineage 2.0.2 validation, representative schema compatibility behavior, and the regression baseline. The current locked suite passes (119 tests); Ruff, Pyright, coverage, the measurement interoperability experiment, lock check, and diff checks pass. OpenLineage remains an exchange format; runtime emission, production acquisition/delivery, databases, and orchestration are deferred to their planned runtime work.
+
+## Phase II — Self-hosted application platform
+
+Phase II follows the published v0.1.0 M00–M13 baseline. Existing history above and below is retained as release evidence; these proposed milestones do not reopen completed work. Milestones are ordered by dependency and may overlap only after API, persistence, and security ownership boundaries are agreed. Each milestone is a demonstrable vertical slice, uses real registry/runtime records, and selects focused verification during development; PostgreSQL integration is mandatory whenever its persistence behavior changes. Comprehensive verification belongs at M14 foundation acceptance and M24 closeout, not every small change. Publish smaller compatible releases after usable slices; do not wait for governance or AI.
+
+### M14 — Platform Foundation
+
+**Objective:** Establish the secure application boundary and deliver the first usable multi-user workspace/project experience over existing records.
+
+**Scope:** Inspect current project/registry relationships and identify the minimal additive workspace, membership, permission, user-subject mapping and audit schema; agree module/service ownership and OpenAPI conventions; add FastAPI/Pydantic application transport layer and React/TypeScript/Vite shell; integrate one maintained OIDC provider in a development/deployment profile; implement server-side session and CSRF protection, persisted membership authorization, workspace/project selection, and an authorized read-only project/catalog summary from real registry records. Add explicit additive migration and seed/bootstrap procedure for the first administrator without a default password or automatic migration. Provide Compose wiring, safe configuration examples, generated frontend API types, and focused automated verification.
+
+**Exclusions:** Source registration/acquisition, upload, arbitrary engine operations, new processing semantics, governance workflows, notifications, broad RBAC editor, AI, microservices, and changes to existing runtime models/contracts/migrations.
+
+**Dependencies:** Published v0.1.0 and current PostgreSQL/SQLAlchemy/Alembic/Compose baseline; maintainer decision on supported OIDC deployment integration and administrator bootstrap; review of current project ownership and migration compatibility.
+
+**Deliverable and journey:** A user signs in through the configured provider, selects an authorized workspace/project, and sees actual project-linked source/dataset records with access-denied behavior for an unmembered project. An operator can bootstrap the initial admin and grant/revoke scoped membership using the supported administrative path.
+
+**Security acceptance:** Reject invalid issuer/audience/signature/nonce/state/expiry; rotate opaque Secure/HttpOnly/SameSite session cookies; protect mutations with CSRF; no tokens in browser storage; deny by default and verify persisted grants on each read; no caller-supplied role/project authorization; cross-project negative tests; no credential or payload logging; migration/bootstrap is explicit and least privilege; web/API identity cannot invoke unrestricted trusted-operator commands.
+
+**Verification:** Focused route/service/session tests, real PostgreSQL migration/authorization integration from empty and populated v0.1.0 schema, OpenAPI/type-generation check, frontend accessibility smoke for sign-in and project selection, Compose health/config checks, and applicable Ruff/format/Pyright/lock checks. At M14 acceptance run the standard comprehensive workflow appropriate to changed code plus security-focused review; do not claim external identity-provider certification.
+
+**Definition of Done:** The journey is usable in the documented self-hosted profile; API and UI enforce the same persisted authorization; cross-project access is denied at service and data boundaries; old CLI/Airflow flows and migration history remain intact; operations, bootstrap and recovery are documented; evidence and limitations are reviewable.
+
+### M15 — Data Catalog
+
+**Objective:** Make existing canonical source/dataset identities discoverable and safely explorable by authorized project members.
+
+**Scope:** Authorized search/list/detail over existing publisher/source/collector/dataset/release/distribution and project associations; bounded filters, sorting, cursor pagination; dataset detail skeleton with registered assets/versions where authorized; metadata views based on existing contracts; catalog UX empty/error states and verification.
+
+**Exclusions:** Duplicate catalog registry, automatic identity resolution/merge, ontology service, enterprise search, inferred ownership/quality/license claims, unrestricted cross-project discovery.
+
+**Dependencies:** M14 identity, workspace/project context, service/API conventions.
+
+**Deliverable and journey:** An analyst or engineer selects a project, finds a canonical dataset by identity/verified identifier, and inspects its authorized source and release context.
+
+**Security acceptance:** Every list/detail/filter and linked record applies project/resource authorization; suggestions remain descriptive; unknown rights remain unknown; errors do not reveal inaccessible existence or metadata.
+
+**Verification:** API contract and pagination boundaries; PostgreSQL query isolation and identifier-resolution cases; browser journey against actual registered records; accessibility and generated type checks.
+
+**Definition of Done:** Catalog records resolve to existing engine IDs, project boundaries hold under adversarial IDs/filters, and no data or policy claim is fabricated.
+
+### M16 — Data Acquisition
+
+**Objective:** Let authorized users safely register an approved source configuration, acquire bytes, and inspect preserved acquisition evidence.
+
+**Scope:** Minimal source onboarding and project-scoped enablement/configuration, credential references, safe operation submission/status, bounded approved HTTP acquisition through isolated worker policy, quarantine upload session and verified handoff for permitted file formats, provenance/integrity inspection.
+
+**Exclusions:** Open unrestricted crawler, arbitrary private-network fetch, browser automation, universal format extraction, unbounded archives, credentials stored in app DB, new acquisition engine.
+
+**Dependencies:** M14 IAM/audit/operation conventions; M15 canonical identity; enforceable network egress/DNS/redirect controls, quotas, quarantine storage, parser/archive/resource limits, and approved secret handling.
+
+**Deliverable and journey:** An authorized engineer onboards an approved distribution or bounded file, sees safe preflight feedback, submits acquisition, and inspects the registered asset and provenance.
+
+**Security acceptance:** SSRF/DNS rebinding/private/metadata address, redirects, downgrade, byte/decompression/archive bombs, traversal, quotas, cross-project asset reads and secret leakage have negative tests at worker/network/storage boundaries. If controls are unavailable, the feature remains disabled or limited to explicit trusted admins and approved hosts.
+
+**Verification:** Real local protocol and temporary/quarantine filesystem tests; PostgreSQL persistence and idempotency integration; isolation/resource-boundary tests; bounded synthetic data; no live Internet-dependent test in deterministic regression suite.
+
+**Definition of Done:** Source/file bytes are preserved without overwrite, all operations are scoped and auditable, unsafe inputs fail closed, and acquisition provenance resolves through existing engine records.
+
+### M17 — Engineering Studio
+
+**Objective:** Configure and submit repeatable Bronze/Silver/Gold workflows and inspect inputs, outputs and run evidence.
+
+**Scope:** Project-scoped job/configuration version references, submission to existing Airflow/persisted execution paths, run status, safe logs/evidence, bounded retry/cancel requests, engineering-oriented dataset and execution detail.
+
+**Exclusions:** New scheduler, arbitrary Python/code execution, unrestricted SQL console, DAG replacement, exactly-once claims, broad visual pipeline editor.
+
+**Dependencies:** M14 authorization/operations, M15 catalog, M16 approved assets/acquisition; existing Airflow API/CLI boundary review.
+
+**Deliverable and journey:** An engineer selects an authorized registered input, configures an existing supported processing operation, submits it, and follows the persisted execution to outputs.
+
+**Security acceptance:** Recheck policy when workers start; isolate project inputs/outputs and resources; prevent config path/secret injection; logs are redacted and never treated as data acceptance.
+
+**Verification:** End-to-end synthetic permitted dataset through actual engine persistence boundary; authorization and retry/reuse regression tests; Airflow correlation and bounded operation tests; focused PostgreSQL integration.
+
+**Definition of Done:** UI execution links to canonical evidence and outputs, repeats/retries preserve engine semantics, and success remains distinct from quality and acceptance.
+
+### M18 — Quality and Data Products
+
+**Objective:** Enable reviewers and engineers to inspect quality/acceptance evidence and manage usable versioned products and authorized delivery.
+
+**Scope:** Existing quality/acceptance detail and review request workflow; product/version browsing; package build/validation and delivery request/status using existing authorization and publication; delivery retrieval.
+
+**Exclusions:** New quality engine/policy semantics, automatic acceptance, rights inference, public anonymous distribution, destination credential store.
+
+**Dependencies:** M14 IAM/audit, M15 catalog, M17 execution visibility, destination ownership and secret reference policy.
+
+**Deliverable and journey:** A reviewer examines rule-level evidence and decision basis; a permitted engineer registers an accepted version, validates a package, requests scoped delivery, and retrieves status.
+
+**Security acceptance:** Only authorized reviewers can decide; delivery revalidates acceptance, scope, rights policy and destination authority; denied attempts are auditable; signed links/credentials are protected.
+
+**Verification:** Positive/negative policy integration against real PostgreSQL records, package integrity and retrieval checks, reviewer and delivery UI journeys, no unauthorized publication side effect.
+
+**Definition of Done:** Existing engine decisions remain authoritative, product versions are traceable, and delivery authorization cannot be bypassed by UI/API fields.
+
+### M19 — Data Intelligence and Lineage
+
+**Objective:** Present trustworthy metadata, dependencies and lineage to explain how outputs relate to sources and executions.
+
+**Scope:** Authorized lineage traversal over persisted engine identities/evidence; metadata completeness/provenance displays; export or exchange mapping using existing native/PROV/OpenLineage boundaries when useful.
+
+**Exclusions:** Competing lineage registry, mandatory graph database, ontology platform, inferred causal claims, global graph visibility.
+
+**Dependencies:** M15 catalog, M17 execution evidence, M18 products; measured query/performance requirements.
+
+**Deliverable and journey:** A consumer opens a product or asset and follows authorized upstream sources, inputs, processing and quality evidence.
+
+**Security acceptance:** Each edge and node is authorization-filtered; inaccessible nodes do not leak names/counts; exported provenance contains no secrets or protected payloads.
+
+**Verification:** Graph/reference consistency against persisted records, cross-project leakage tests, representative traversal bounds, exchange conformance where implemented.
+
+**Definition of Done:** Shown relationships are evidence-backed, scope-aware and traceable to authoritative records; no parallel lineage truth is introduced.
+
+### M20 — Operations Center
+
+**Objective:** Help operators and teams detect, diagnose and recover real acquisition, processing and delivery failures.
+
+**Scope:** Unified authorized view of current/historical Dataris operation and Airflow task state, failure category, retry/cancel controls, storage/integrity checks, health and retention guidance; basic operational filters.
+
+**Exclusions:** Mock dashboards, new metrics stack, alerting vendor, distributed tracing infrastructure, unsupported availability promises.
+
+**Dependencies:** M14 admin/security, M16 acquisition, M17 runs, M18 delivery; available operational records and retention policy.
+
+**Deliverable and journey:** An operator finds a failed real run, inspects safe diagnostics and evidence, then performs an authorized retry or recovery action.
+
+**Security acceptance:** Admin actions are separately permissioned and audited; credentials/payloads are redacted; status distinguishes scheduler, execution, quality, acceptance and delivery outcomes.
+
+**Verification:** State mapping tests against actual persisted/Airflow records, unauthorized operation controls, recovery regression and UI accessibility.
+
+**Definition of Done:** Every shown status maps to authoritative runtime evidence and permitted recovery operations; no synthetic metrics are presented as live.
+
+### M21 — Team Collaboration
+
+**Objective:** Coordinate project work and review without copying or weakening domain evidence.
+
+**Scope:** Scoped comments, assignments, mentions and in-app notifications on datasets, runs, quality evidence and products; membership-aware search and retention controls.
+
+**Exclusions:** Chat replacement, email delivery until provider/privacy decisions, public sharing, workflow/approval rules that override engine acceptance.
+
+**Dependencies:** M14 identity/audit, M15–M18 stable resource views; notification and retention decisions.
+
+**Deliverable and journey:** A project member assigns a failed run or quality review, discusses it in context, and the assignee sees a scoped notification.
+
+**Security acceptance:** Comment, mention, search, export and notification payloads recheck current membership; removal revokes access; audit and retention are enforced; no resource content is sent to an unapproved channel.
+
+**Verification:** Project isolation, revoked-membership, notification redaction, retention and user journey tests.
+
+**Definition of Done:** Collaboration records reference authoritative resource IDs, remain project-scoped and do not alter acceptance or delivery policy.
+
+### M22 — Data Governance
+
+**Objective:** Add prioritized, evidence-backed stewardship and review workflows needed by real deployments.
+
+**Scope:** Select a small set of operator/user validated needs (for example ownership/contact, classification, retention review, policy acknowledgement), record authority/effective time/evidence, and integrate views with catalog/delivery decisions without silently overriding source constraints.
+
+**Exclusions:** Universal governance ontology, compliance certification claims, automatic legal interpretation, comprehensive policy engine, speculative model of all governance records.
+
+**Dependencies:** M14 IAM/audit, M15 metadata/catalog, M18 delivery boundary, named deployment stakeholders and authoritative policy decisions.
+
+**Deliverable and journey:** A steward records or reviews a scoped governance assertion and a consumer sees its source, authority, status and effect on permitted actions.
+
+**Security acceptance:** Governed fields have explicit visibility/edit permissions and audit; policy conflicts fail closed; governance assertion cannot manufacture a license, acceptance, or authorization absent evidence.
+
+**Verification:** Stakeholder-approved scenarios, provenance/authority validation, conflicting-policy and cross-project tests, migration and export checks.
+
+**Definition of Done:** Only demonstrated governance requirements are modeled, authority and evidence are visible, and operational decisions consume the right canonical policy.
+
+### M23 — Optional AI Engineering Assistant (deferred)
+
+**Objective:** Evaluate a user-controlled assistant for bounded engineering suggestions after core workflows are stable.
+
+**Scope:** If justified and explicitly approved, opt-in help for documentation, configuration explanation, failure diagnosis or mapping suggestions, with human review and links to evidence.
+
+**Exclusions:** Autonomous source access, code execution, authorization/acceptance/delivery decisions, training on customer data by default, mandatory AI dependency.
+
+**Dependencies:** Demonstrated user need; provider, data-processing/retention, deployment, budget and licensing decisions; mature IAM/audit and user consent controls.
+
+**Deliverable and journey:** A user requests a bounded suggestion on an authorized resource, sees its evidence/context and limitations, and accepts or rejects it explicitly.
+
+**Security acceptance:** Minimize/redact context, enforce resource authorization before retrieval and tool use, disclose external processing, protect against prompt injection from data, isolate any tools, log decision metadata without sensitive payload, require human action for every side effect.
+
+**Verification:** Adversarial prompt/data tests, access isolation, provider retention/configuration checks, deterministic policy tests and clear opt-out; no correctness guarantee from model output.
+
+**Definition of Done:** Feature remains optional and disabled until its privacy/security case is approved; suggestions are reviewable and cannot bypass engine authorization.
+
+### M24 — Platform Stabilization
+
+**Objective:** Close material operational, compatibility and security gaps for the supported self-hosted application profile.
+
+**Scope:** Review supported deployment/upgrade/backup/restore, session and key rotation, audit retention, migration compatibility, dependency/image provenance, accessibility/localization, resource bounds, error recovery, documentation and release evidence; address measured defects.
+
+**Exclusions:** Unbounded scale claims, automatic multi-region, certification without an external assessment, unrelated engine redesign, new modules without evidence.
+
+**Dependencies:** Implemented M14–M22 slices and any explicitly approved M23 capability; representative self-hosted pilot and operator feedback.
+
+**Deliverable and journey:** A new operator installs/upgrades/restores a documented supported instance; a team completes the catalog-to-authorized-delivery journey with recovery and audit evidence.
+
+**Security acceptance:** Threat model and exposure gates re-reviewed; restore and cross-project isolation demonstrated; secrets rotation and incident procedures documented; residual risks and tested deployment envelope stated.
+
+**Verification:** FULL verification at closeout, including actual PostgreSQL and migration paths, runtime/package/deployment checks, representative end-to-end authorized data journey, backup/restore drill, accessibility review and platform-specific security checks. Do not hide mandatory infrastructure failures as skips.
+
+**Definition of Done:** Release artifacts and migrations are reproducible, supported upgrade/recovery works on preserved data, critical user journeys and security controls pass, and scope/limitations are explicit in release documentation.
