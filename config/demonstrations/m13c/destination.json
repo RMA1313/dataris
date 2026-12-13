@@ -1,0 +1,24 @@
+{
+  "project_id": "d408d357-7752-44cd-9238-44d47f048723",
+  "id": "14363540-d3ce-4ff7-80ad-044f639436ab",
+  "name": "M13-C synthetic demonstration local archive",
+  "type": "local_archive",
+  "uri": "file:///var/lib/dataris/delivery/m13c-gold-demo",
+  "redistribution_policy": {
+    "contract_version": "1.0",
+    "kind": "delivery_policy",
+    "policy_id": "fa197806-875c-4ea9-adef-88fd1bc61924",
+    "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+    "destination_ref": "14363540-d3ce-4ff7-80ad-044f639436ab",
+    "authorization_ref": "urn:dataris:m13c:owner-authorized-local-publication",
+    "scope": {"datasets": ["b723cc0f-6640-4328-9c80-610da50144ef"], "layers": ["Gold"], "resources": []},
+    "acceptance_policy_ref": "urn:dataris:m13c:synthetic-gold-acceptance",
+    "acceptance_policy_version": "1",
+    "redistribution_evidence_ref": "urn:dataris:m13c:owner-created-original-data-cc0-1.0",
+    "redistribution_decision": "permitted",
+    "refresh": "manual",
+    "integrity": "full_sha256",
+    "retention": {"policy_ref": "urn:dataris:m13c:immutable-demonstration-publication", "replacement": "immutable_versions"},
+    "conflict_policy": "verify_existing"
+  }
+}

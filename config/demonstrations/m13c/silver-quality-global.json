@@ -1,0 +1,24 @@
+{
+  "contract_version": "1.0",
+  "kind": "silver_quality",
+  "policy_ref": "urn:dataris:m13c:synthetic-silver-global",
+  "policy_version": "1",
+  "input_record_count": 3,
+  "rejected_record_count": 0,
+  "duplicate_record_count": 0,
+  "exact_schema": true,
+  "output_schema": {"fields": [
+    {"name": "year", "type": "int64", "nullable": true},
+    {"name": "value", "type": "decimal128(7, 3)", "nullable": true},
+    {"name": "__dataris_source_record_ordinal", "type": "int64", "nullable": false},
+    {"name": "__dataris_source_line_start", "type": "int64", "nullable": false},
+    {"name": "__dataris_source_line_end", "type": "int64", "nullable": false}
+  ]},
+  "rules": [
+    {"rule_ref": "synthetic-global-schema", "version": "1", "kind": "schema_conformity"},
+    {"rule_ref": "synthetic-global-year-unique", "version": "1", "kind": "unique", "target": "year"},
+    {"rule_ref": "synthetic-global-year-range", "version": "1", "kind": "numeric_range", "target": "year", "parameters": {"minimum": 2022, "maximum": 2024}},
+    {"rule_ref": "synthetic-global-value-present", "version": "1", "kind": "required", "target": "value"},
+    {"rule_ref": "synthetic-global-value-range", "version": "1", "kind": "numeric_range", "target": "value", "parameters": {"minimum": -2, "maximum": 2}}
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "contract_version": "1.0",
+  "kind": "registry_configuration",
+  "publishers": [
+    {"contract_version": "1.0", "id": "9af35c44-33e4-46fb-9915-e1fc622c8ce8", "kind": "publisher", "name": "Dataris synthetic demonstration data owner"}
+  ],
+  "datasets": [
+    {"contract_version": "1.0", "id": "dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4", "kind": "dataset", "name": "M13-C synthetic annual global series", "description": "Three explicitly owned synthetic annual observations for a Gold publication demonstration; values are illustrative, not scientific measurements."},
+    {"contract_version": "1.0", "id": "83c8fcc1-3313-4511-a485-bea97f6a1481", "kind": "dataset", "name": "M13-C synthetic annual reference series", "description": "Three explicitly owned related synthetic annual observations for a Gold publication demonstration; values are illustrative, not scientific measurements."}
+  ],
+  "sources": [
+    {"contract_version": "1.0", "id": "dcbdd98d-13f0-44b1-8f75-34e014c7f74b", "kind": "source", "name": "Dataris M13-C synthetic global CSV", "description": "Short-lived local HTTP endpoint serving an original Dataris-owned demonstration fixture.", "publisher": {"contract_version": "1.0", "id": "9af35c44-33e4-46fb-9915-e1fc622c8ce8", "kind": "publisher"}, "access_locations": ["http://host.docker.internal:38091/global-series.csv"], "access_method": "direct_http", "datasets": [{"id": "dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4"}], "refresh": {"policy": "manual"}, "acquisition_strategy": "snapshot", "execution_constraints": {"timeout_seconds": 60, "max_retries": 1, "max_concurrency": 1}, "restrictions": ["Original Dataris-created synthetic fixture; redistribution is permitted for this demonstration under CC0-1.0."], "enabled": false},
+    {"contract_version": "1.0", "id": "9a963388-0cb9-420b-b406-f8f5d9f181d3", "kind": "source", "name": "Dataris M13-C synthetic reference CSV", "description": "Short-lived local HTTP endpoint serving an original Dataris-owned demonstration fixture.", "publisher": {"contract_version": "1.0", "id": "9af35c44-33e4-46fb-9915-e1fc622c8ce8", "kind": "publisher"}, "access_locations": ["http://host.docker.internal:38091/reference-series.csv"], "access_method": "direct_http", "datasets": [{"id": "83c8fcc1-3313-4511-a485-bea97f6a1481"}], "refresh": {"policy": "manual"}, "acquisition_strategy": "snapshot", "execution_constraints": {"timeout_seconds": 60, "max_retries": 1, "max_concurrency": 1}, "restrictions": ["Original Dataris-created synthetic fixture; redistribution is permitted for this demonstration under CC0-1.0."], "enabled": false}
+  ],
+  "releases": [
+    {"id": "bea94372-3cb3-4e17-9a1f-852508f76b17", "dataset_id": "dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4", "version": "m13c-synthetic-1", "published_at": null, "metadata": {"version_evidence": "urn:dataris:m13c:original-synthetic-fixture"}},
+    {"id": "ec256097-9fbf-4171-8a63-702bc04780ec", "dataset_id": "83c8fcc1-3313-4511-a485-bea97f6a1481", "version": "m13c-synthetic-1", "published_at": null, "metadata": {"version_evidence": "urn:dataris:m13c:original-synthetic-fixture"}}
+  ],
+  "distributions": [
+    {"id": "cd4a4383-3131-4218-b952-ddd61ec17968", "dataset_id": "dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4", "release_id": "bea94372-3cb3-4e17-9a1f-852508f76b17", "source_id": "dcbdd98d-13f0-44b1-8f75-34e014c7f74b", "access_url": "http://host.docker.internal:38091/global-series.csv", "format": "CSV", "media_type": "text/csv", "metadata": {"license": "CC0-1.0", "license_evidence": "urn:dataris:m13c:owner-created-original-data", "redistribution_permission": "permitted", "description": "Three original synthetic annual observations; no external source content."}},
+    {"id": "873fe459-ae98-44da-975f-f929417bf25a", "dataset_id": "83c8fcc1-3313-4511-a485-bea97f6a1481", "release_id": "ec256097-9fbf-4171-8a63-702bc04780ec", "source_id": "9a963388-0cb9-420b-b406-f8f5d9f181d3", "access_url": "http://host.docker.internal:38091/reference-series.csv", "format": "CSV", "media_type": "text/csv", "metadata": {"license": "CC0-1.0", "license_evidence": "urn:dataris:m13c:owner-created-original-data", "redistribution_permission": "permitted", "description": "Three related original synthetic annual observations; no external source content."}}
+  ],
+  "projects": [
+    {"contract_version": "1.0", "id": "d408d357-7752-44cd-9238-44d47f048723", "kind": "project", "name": "Dataris M13-C synthetic Gold publication demonstration", "processing_target": "Gold", "enabled": true, "sources": [{"id": "dcbdd98d-13f0-44b1-8f75-34e014c7f74b"}, {"id": "9a963388-0cb9-420b-b406-f8f5d9f181d3"}], "datasets": [{"id": "dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4"}, {"id": "83c8fcc1-3313-4511-a485-bea97f6a1481"}], "delivery_destinations": [{"id": "14363540-d3ce-4ff7-80ad-044f639436ab", "type": "local_archive", "uri": "file:///var/lib/dataris/delivery/m13c-gold-demo"}]}
+  ]
+}

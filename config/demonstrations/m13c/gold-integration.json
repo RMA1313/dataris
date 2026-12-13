@@ -1,0 +1,41 @@
+{
+  "contract_version": "1.0",
+  "kind": "gold_integration",
+  "definition_id": "fe3a5139-98dd-4cef-835c-1a23866314cf",
+  "operation": "union",
+  "inputs": [
+    {
+      "asset_id": "3d934033-85bf-4fc2-a057-8e5ffb5f87b2",
+      "alias": "global_series",
+      "acceptance_scope": {"scope": "project_fitness", "project_ref": "d408d357-7752-44cd-9238-44d47f048723", "policy_ref": "urn:dataris:m13c:synthetic-silver-global-acceptance", "policy_version": "1", "reference_dependencies": []},
+      "schema": {
+        "year": {"name": "year", "type": "int64"},
+        "value": {"name": "value", "type": "decimal", "precision": 7, "scale": 3},
+        "__dataris_source_record_ordinal": {"name": "__dataris_source_record_ordinal", "type": "int64"},
+        "__dataris_source_line_start": {"name": "__dataris_source_line_start", "type": "int64"},
+        "__dataris_source_line_end": {"name": "__dataris_source_line_end", "type": "int64"}
+      },
+      "columns": {"year": "year", "source_series": {"literal": "M13-C synthetic global series"}, "geographic_grain": {"literal": "global"}, "value": "value"}
+    },
+    {
+      "asset_id": "727cd756-ef71-4183-aa44-fcccfdfe74a8",
+      "alias": "reference_series",
+      "acceptance_scope": {"scope": "project_fitness", "project_ref": "d408d357-7752-44cd-9238-44d47f048723", "policy_ref": "urn:dataris:m13c:synthetic-silver-reference-acceptance", "policy_version": "1", "reference_dependencies": []},
+      "schema": {
+        "year": {"name": "year", "type": "int64"},
+        "value": {"name": "value", "type": "decimal", "precision": 7, "scale": 3},
+        "__dataris_source_record_ordinal": {"name": "__dataris_source_record_ordinal", "type": "int64"},
+        "__dataris_source_line_start": {"name": "__dataris_source_line_start", "type": "int64"},
+        "__dataris_source_line_end": {"name": "__dataris_source_line_end", "type": "int64"}
+      },
+      "columns": {"year": "year", "source_series": {"literal": "M13-C synthetic reference series"}, "geographic_grain": {"literal": "global"}, "value": "value"}
+    }
+  ],
+  "output_schema": [
+    {"name": "year", "type": "int64", "nullable": false},
+    {"name": "source_series", "type": "string", "nullable": false},
+    {"name": "geographic_grain", "type": "string", "nullable": false},
+    {"name": "value", "type": "decimal", "precision": 7, "scale": 3, "nullable": false}
+  ],
+  "limits": {"memory_limit": "64MB", "threads": 1, "max_temp_bytes": 1048576, "max_output_rows": 100, "max_execution_seconds": 60}
+}

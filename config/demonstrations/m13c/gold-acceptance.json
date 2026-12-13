@@ -1,0 +1,12 @@
+{
+  "layer": "Gold",
+  "policy_ref": "urn:dataris:m13c:synthetic-gold-acceptance",
+  "policy_version": "1",
+  "scope": "project_fitness",
+  "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+  "authorization_ref": "urn:dataris:m13c:owner-accepted-synthetic-gold",
+  "required_quality_rules": ["m13c-gold-schema", "m13c-gold-series-required", "m13c-gold-composite-key", "m13c-gold-pair-coverage", "m13c-gold-contributions", "m13c-gold-reconciliation", "m13c-gold-semantic-consistency", "m13c-gold-reference-integrity"],
+  "reference_dependencies": [],
+  "objective": "Accept the integrated six-row synthetic product while retaining its two related input-series identities.",
+  "semantic_contract": {"quantity": "synthetic demonstration value", "unit": "unitless", "period": "2022-2024 inclusive"}
+}

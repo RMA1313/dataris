@@ -1,0 +1,12 @@
+{
+  "layer": "Silver",
+  "policy_ref": "urn:dataris:m13c:synthetic-silver-reference-acceptance",
+  "policy_version": "1",
+  "scope": "project_fitness",
+  "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+  "authorization_ref": "urn:dataris:m13c:owner-accepted-synthetic-reference",
+  "required_quality_rules": ["synthetic-reference-schema", "synthetic-reference-year-unique", "synthetic-reference-year-range", "synthetic-reference-value-present", "synthetic-reference-value-range", "dataris:record-reconciliation"],
+  "reference_dependencies": [],
+  "objective": "Accept the explicitly owned synthetic annual reference series for the demonstration project.",
+  "semantic_contract": {"quantity": "synthetic demonstration value", "unit": "unitless", "period": "2022-2024 inclusive"}
+}

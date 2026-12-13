@@ -25,6 +25,8 @@ dist/
 *.egg-info/
 .compose-test/
 .local-certificates/
+.local-data/
+database.yml
 .wheel-verify/
 .wheel-verify-*/
 .audit-verify/

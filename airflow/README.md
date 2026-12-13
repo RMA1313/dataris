@@ -10,6 +10,44 @@ Keep `airflow/.env` private and preserve existing values. It supplies the Airflo
 
 The existing pilot already has populated databases, certificates, and managed storage. Keep its project names, volume names, database credentials, and certificates. Do not run certificate initialization against an existing certificate volume. For a new host, establish and review TLS certificates and source/network access before starting services; the local certificate initializer in `compose.yaml` is a short-lived development CA, not a production certificate issuer.
 
+## Clean local database first use
+
+This isolated development procedure exercises a clean CPython/CLI installation against a new local PostgreSQL 17 Compose volume. It uses the development-only certificate initializer and is not a production certificate or deployment procedure. Preserve any existing `.env` or `database.yml`; the commands below assume these root-level files do not already exist.
+
+PowerShell:
+
+```powershell
+if ((Test-Path .env) -or (Test-Path database.yml)) { throw 'Preserve existing local configuration; use a new checkout for this first-use example.' }
+$secret = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$content = "DATARIS_POSTGRES_DB=dataris`nDATARIS_POSTGRES_USER=dataris`nDATARIS_POSTGRES_PASSWORD=$secret`nDATARIS_PILOT_ROOT=./.local-data`nDATARIS_PILOT_CONFIG_ROOT=.`n"
+[IO.File]::WriteAllText((Join-Path (Get-Location) '.env'), $content, [Text.UTF8Encoding]::new($false))
+Copy-Item deploy/database.example.yml database.yml
+```
+
+Linux/macOS shell:
+
+```sh
+test ! -e .env && test ! -e database.yml
+umask 077
+local_password=$(openssl rand -hex 32)
+printf 'DATARIS_POSTGRES_DB=dataris\nDATARIS_POSTGRES_USER=dataris\nDATARIS_POSTGRES_PASSWORD=%s\nDATARIS_PILOT_ROOT=./.local-data\nDATARIS_PILOT_CONFIG_ROOT=.\n' "$local_password" > .env
+unset local_password
+cp deploy/database.example.yml database.yml
+```
+
+Then use Compose to initialize only this new development project's certificate volume and database, check connectivity, explicitly migrate, and plan a read-only registry bundle:
+
+```sh
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile certificate-init run --rm certificate-init
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile local-database up -d --wait postgres
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris db check --config /run/config/database.yml
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm --no-deps --entrypoint alembic dataris -c /opt/dataris/lib/python3.12/site-packages/dataris/migrations/alembic.ini upgrade head
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml --profile runtime run --rm dataris registry --database-config /run/config/database.yml plan --file /run/config/config/sources/supply-registry.yml --json
+docker compose --project-name dataris-quickstart --env-file .env -f compose.yaml stop postgres
+```
+
+The local `.env`, `database.yml`, `.local-data/`, and named Compose volumes are ignored/preserved operator state. Normal startup does not migrate. The local CA profile is for this isolated development setup only.
+
 For a first deployment, create the ignored environment file, review all settings, then start the databases, explicitly initialize schemas, and start the application services:
 
 ```powershell
@@ -34,6 +72,52 @@ Certificate initialization is only for a new, empty certificate volume. Existing
 ```
 
 `start` waits for both PostgreSQL health checks and then for the Airflow API, scheduler, and DAG processor checks. It builds the runtime images but does not migrate either database. `stop` drains the Airflow application services before stopping their metadata database and then the registry database. Docker sends a graceful stop signal and allows PostgreSQL one minute to shut down. Use `status` after daemon or host restart.
+
+Linux operators can use native Docker Compose commands without PowerShell. Keep the accepted project names, env file, volumes, and network; first edit `airflow/.env.example` to use this host's paths and existing credentials. Before the first Airflow start, create/check the SimpleAuthManager password map without printing its contents:
+
+```sh
+set -a
+. airflow/.env
+set +a
+install -d -m 700 "$DATARIS_PILOT_ROOT/airflow-secrets"
+python3 - <<'PY'
+import json, os
+from pathlib import Path
+
+path = Path(os.environ["DATARIS_PILOT_ROOT"]) / "airflow-secrets" / "simple_auth_manager_passwords.json"
+expected = {os.environ.get("AIRFLOW_ADMIN_USER", "admin"): os.environ["AIRFLOW_ADMIN_PASSWORD"]}
+if path.exists():
+    if json.loads(path.read_text(encoding="utf-8")) != expected:
+        raise SystemExit("Airflow password map and airflow/.env disagree; preserve or rotate explicitly.")
+else:
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(expected, stream)
+PY
+```
+
+Use the native Compose startup, status, log, and shutdown sequence:
+
+```sh
+docker compose --project-name dataris-public-pilot --env-file airflow/.env -f compose.yaml up -d --build --wait --wait-timeout 180 postgres
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml up -d --wait --wait-timeout 180 airflow-postgres
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml up -d --build --wait --wait-timeout 300 airflow-api-server airflow-scheduler airflow-dag-processor
+docker compose --project-name dataris-public-pilot --env-file airflow/.env -f compose.yaml ps -a
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml ps -a
+docker compose --project-name dataris-public-pilot --env-file airflow/.env -f compose.yaml logs --tail=100 postgres
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml logs --tail=100 airflow-postgres airflow-api-server airflow-scheduler airflow-dag-processor
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml stop airflow-api-server airflow-scheduler airflow-dag-processor
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml stop airflow-postgres
+docker compose --project-name dataris-public-pilot --env-file airflow/.env -f compose.yaml stop postgres
+```
+
+Run the reviewed explicit migrations only after the normal backup procedure. `start` in the recovery section below brings services back in dependency order:
+
+```sh
+docker compose --project-name dataris-public-pilot --env-file airflow/.env -f compose.yaml --profile runtime run --rm --no-deps --build --entrypoint alembic dataris -c /opt/dataris/lib/python3.12/site-packages/dataris/migrations/alembic.ini upgrade head
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml --profile operations run --rm --no-deps --build airflow-init
+docker compose --project-name airflow --env-file airflow/.env -f airflow/compose.yaml up -d --build --wait --wait-timeout 300 airflow-api-server airflow-scheduler airflow-dag-processor
+```
 
 The Airflow API health check reads `/api/v2/monitor/health` and checks its metadata database, scheduler, and DAG processor components. The unused triggerer is not part of this LocalExecutor topology. Scheduler and DAG processor containers also use their own Airflow job-heartbeat checks. Check the persisted health states with:
 
@@ -103,4 +187,4 @@ The low-level Python publication function accepts caller-supplied authorization 
 
 Acquisition redirects and pagination links are constrained to the configured origin, and request bytes/time are bounded. DNS answers are not pinned, private/link-local addresses are not blocked, and a same-origin host can resolve differently between checks and requests. This is not a complete SSRF boundary. Treat configured source hosts and Airflow DAG/config authors as trusted. Enforce outbound destination/port restrictions at the host firewall or controlled egress gateway where the host supports it; allow private-network source access only through explicit reviewed operator configuration and firewall rules. Docker bridge membership alone does not restrict outbound targets. The retained Windows Docker Desktop host has no verified per-container destination egress policy.
 
-S3 delivery remains unavailable. The current NASA Gold product remains publication-restricted because source redistribution rights and scoped project authorization have not been established; it was not published. Focused PostgreSQL verification used synthetic permissioned data for accepted Gold product-version registration and the native-rclone local publication lifecycle, including denial, full SHA-256 readback and retry reuse. A single composed Gold-to-publication record chain remains for M13-C acceptance. See [source onboarding](../docs/source-onboarding.md) for pilot capacity boundaries.
+S3 delivery remains unavailable. The current NASA Gold product remains publication-restricted because source redistribution rights and scoped project authorization have not been established; it was not published. The M13-C synthetic demonstration verifies one composed Gold-to-publication lineage using original owner-created data and explicit local delivery authorization. This retained run is operational evidence, not a production guarantee. See [source onboarding](../docs/source-onboarding.md) for pilot capacity boundaries.

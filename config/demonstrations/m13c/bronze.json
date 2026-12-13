@@ -1,0 +1,12 @@
+{
+  "contract_version": "1.0",
+  "kind": "bronze_processing",
+  "policy_ref": "urn:dataris:m13c:synthetic-bronze",
+  "policy_version": "1",
+  "discovery": {"header": true, "declared_format": "csv"},
+  "rules": [
+    {"rule_ref": "synthetic-year-present", "version": "1", "kind": "required", "target": "year", "parameters": {"minimum_completeness": 1.0}},
+    {"rule_ref": "synthetic-value-present", "version": "1", "kind": "required", "target": "value", "parameters": {"minimum_completeness": 1.0}}
+  ],
+  "limits": {"max_scan_rows": 20, "sample_size": 20, "max_violations": 10, "max_scan_bytes": 65536, "max_unique_values": 100}
+}

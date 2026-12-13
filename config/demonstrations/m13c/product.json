@@ -1,0 +1,23 @@
+{
+  "contract_version": "1.0",
+  "kind": "data_product",
+  "product_ref": "b723cc0f-6640-4328-9c80-610da50144ef",
+  "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+  "purpose": "Demonstrate integration, acceptance, versioning, packaging, and authorized local publication of two related synthetic data inputs.",
+  "intended_use": "Operational verification of the Dataris Gold-to-publication workflow. Values are illustrative and are not scientific measurements.",
+  "output_schema": [
+    {"name": "year", "type": "int64", "nullable": false},
+    {"name": "source_series", "type": "string", "nullable": false},
+    {"name": "geographic_grain", "type": "string", "nullable": false},
+    {"name": "value", "type": "decimal128(7, 3)", "nullable": false}
+  ],
+  "grain": "one observation per year and explicitly named source series; series identities remain distinct.",
+  "input_dependencies": [
+    {"asset_id": "3d934033-85bf-4fc2-a057-8e5ffb5f87b2", "acceptance_id": "61961c91-985b-5abf-9b39-e192d43b6039"},
+    {"asset_id": "727cd756-ef71-4183-aa44-fcccfdfe74a8", "acceptance_id": "22db4956-8e73-569c-bbf5-73de48e0c28b"}
+  ],
+  "integration_policy": {"definition_id": "fe3a5139-98dd-4cef-835c-1a23866314cf", "configuration": "gold-integration.json", "operation": "union"},
+  "quality_policy": {"policy_ref": "urn:dataris:m13c:synthetic-gold-quality", "policy_version": "1"},
+  "access_limitations": ["Owned synthetic demonstration data only; not a source of scientific measurements."],
+  "delivery_policy": {"status": "permitted", "authorization_ref": "urn:dataris:m13c:owner-authorized-local-publication", "redistribution_evidence_ref": "urn:dataris:m13c:owner-created-original-data-cc0-1.0", "reason": "Explicitly authorized local publication of original synthetic demonstration data."}
+}

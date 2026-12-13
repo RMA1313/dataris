@@ -13,10 +13,10 @@ Dataris is a general-purpose, agent-assisted data engineering platform for acqui
 - PostgreSQL-backed registries for sources, datasets, projects, assets, storage locations, processing, acceptance, packages, and delivery records.
 - Bounded direct HTTP, paginated API, and web-candidate acquisition with preserved bytes and provenance.
 - Bronze discovery and profiling, configured CSV-to-Parquet Silver transformations, and Silver quality and acceptance workflows.
-- Package construction and policy-checked local delivery. S3 delivery is not currently available.
+- Versioned Gold data products and policy-checked local delivery. S3 delivery is not currently available.
 - An installable Python CLI and an optional Apache Airflow deployment for scheduling workflows.
 
-Gold provides constrained DuckDB joins and unions over registered, accepted Silver Parquet assets, with immutable output, checksum verification, multi-input lineage, registered Parquet quality evidence, versioned acceptance, and logical data product registration. The [project status](ROADMAP.md) records the operational NASA comparison pilot, its retained evidence, and its delivery restriction.
+Gold provides constrained DuckDB joins and unions over registered, accepted Silver Parquet assets, with immutable output, checksum verification, multi-input lineage, registered Parquet quality evidence, versioned acceptance, and logical data product registration. The [project status](ROADMAP.md) records the NASA comparison pilot and the separately authorized synthetic Gold publication demonstration; NASA publication remains restricted.
 
 ## Lifecycle
 
@@ -26,7 +26,7 @@ flowchart LR
     B --> C[Preserve and verify]
     C --> D[Bronze processing and assessment]
     D --> E[Silver transformation and acceptance]
-    E -. implemented, not accepted .-> F[Gold integration]
+    E --> F[Gold integration and acceptance]
     C --> G[Package accepted version]
     D --> G
     E --> G
@@ -54,10 +54,10 @@ uv run dataris validate --kind registry --file config/sources/supply-registry.ym
 Database-backed operations require PostgreSQL and a secret-free YAML configuration. Start with [`deploy/database.example.yml`](deploy/database.example.yml), provide its password through the referenced environment variable, then check connectivity:
 
 ```sh
-dataris db check --config ./database.yml
+docker compose --project-name dataris-quickstart --env-file .env --profile runtime run --rm dataris db check --config /run/config/database.yml
 ```
 
-Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the canonical single-host Compose entry point, recovery procedures, and Airflow operations, and [source onboarding](docs/source-onboarding.md) for the registry and acquisition workflow.
+For an executable clean local PostgreSQL setup, including secret generation, database configuration, explicit migration, and a basic registry plan, follow [clean local database first use](airflow/README.md#clean-local-database-first-use). These commands use a separate development Compose project and its own new volumes. Schema changes are explicit Alembic operations; normal CLI startup does not migrate. See [deployment and operations](airflow/README.md) for the accepted single-host deployment, recovery procedures, and Airflow operations, and [source onboarding](docs/source-onboarding.md) for the registry and acquisition workflow.
 
 ## Typical workflow
 
@@ -120,8 +120,8 @@ uv run --locked --group test python scripts/verify.py offline
 
 ## Status and limitations
 
-The registry, acquisition, Bronze, Silver, packaging, local publication, Airflow, and constrained Gold T08–T10 pilot capabilities have documented implementation and operational evidence at their accepted boundaries. M13-B documents a recoverable single-host deployment with persistent task logs, explicit database operations, and a completed isolated restore drill. The NASA Gold product remains publication-restricted pending source-rights evidence and scoped authorization; synthetic Gold registration and local rclone delivery paths passed focused integration checks. S3 compatibility and GitLab runner execution remain unverified. Pilot measurements do not establish broad scale or production readiness. Refer to [ROADMAP.md](ROADMAP.md) for current status and evidence.
+The initial supported release boundary is a single-host, trusted-operator engine with CLI and Python runtime interfaces, Airflow orchestration, registered acquisition and preservation, Bronze/Silver/Gold engineering, policy-based acceptance, versioned products, authorized local publication, and documented backup/recovery. The retained deployment and a complete synthetic Gold-to-rclone publication chain are verified. NASA redistribution remains unauthorized and was not published. Multi-user authentication/RBAC, a public application API or dedicated frontend, comprehensive SSRF/egress enforcement, S3 acceptance, distributed scalability, GitLab runner execution, and formal security/compliance certification remain unverified or deferred. Pilot evidence does not establish broad scale or production guarantees. See [ROADMAP.md](ROADMAP.md) for the release evidence and known boundaries.
 
 ## License
 
-No software license has been selected. Public visibility of this repository does not grant redistribution rights.
+No software license has been selected. The project does not claim legal open source status. Public visibility of this repository does not grant redistribution rights.

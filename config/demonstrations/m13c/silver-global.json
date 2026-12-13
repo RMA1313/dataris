@@ -1,0 +1,10 @@
+{
+  "contract_version": "1.0",
+  "kind": "silver_transformation",
+  "invalid_records": "fail",
+  "duplicate_policy": "fail",
+  "columns": [
+    {"source": "year", "name": "year", "type": "int64"},
+    {"source": "value", "name": "value", "type": "decimal", "decimal_precision": 7, "decimal_scale": 3}
+  ]
+}
