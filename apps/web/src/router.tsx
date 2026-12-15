@@ -4,6 +4,7 @@ import { ProtectedApplication } from './features/identity/ProtectedApplication'
 import { ProjectPage, WorkspacePage } from './features/projects/WorkspacePages'
 import { AccessDeniedPage, AuthCallbackPage, AuthorizationPage, SignInPage } from './features/identity/IdentityPages'
 import { CatalogPage, DatasetPage, EntityPage } from './features/catalog/CatalogPages'
+import { AcquisitionPage } from './features/catalog/AcquisitionPage'
 
 export const router = createBrowserRouter([
   { path: '/sign-in', element: <SignInPage /> },
@@ -23,6 +24,7 @@ export const router = createBrowserRouter([
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/:kind', element: <CatalogPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/datasets/:datasetId', element: <DatasetPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/:kind/:entityId', element: <EntityPage /> },
+      { path: 'workspaces/:workspaceId/projects/:projectId/acquisitions', element: <AcquisitionPage /> },
     ],
   },
 ])

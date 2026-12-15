@@ -1,21 +1,31 @@
+name: dataris
+
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.5.5
-    profiles: ["application"]
     command: ["start-dev", "--import-realm"]
+    cpus: ${DATARIS_KEYCLOAK_CPUS:-0}
+    mem_limit: ${DATARIS_KEYCLOAK_MEMORY_LIMIT:-0}
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${DATARIS_KEYCLOAK_ADMIN_USERNAME:?Set DATARIS_KEYCLOAK_ADMIN_USERNAME in an ignored environment file}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${DATARIS_KEYCLOAK_ADMIN_PASSWORD:?Set DATARIS_KEYCLOAK_ADMIN_PASSWORD in an ignored environment file}
       KC_HEALTH_ENABLED: "true"
-      KC_HOSTNAME: http://127.0.0.1:9080
+      KC_HOSTNAME: ${DATARIS_OIDC_ISSUER_ORIGIN:-http://127.0.0.1:9080}
     ports:
-      - "127.0.0.1:9080:8080"
+      - "${DATARIS_BIND_ADDRESS:-127.0.0.1}:${DATARIS_KEYCLOAK_PORT:-9080}:8080"
     volumes:
       - type: bind
         source: ${DATARIS_KEYCLOAK_REALM_FILE:-./infra/keycloak/realm-dataris.json}
         target: /opt/keycloak/data/import/realm-dataris.json
         read_only: true
       - keycloak-data:/opt/keycloak/data
+    restart: unless-stopped
+    stop_grace_period: 1m
+    logging: &container-logging
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "5"
     healthcheck:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q ' 200 '"]
       interval: 10s
@@ -24,37 +34,42 @@ services:
       start_period: 30s
 
   api:
-    profiles: ["application"]
     build:
       context: .
       dockerfile: apps/api/Dockerfile
     image: dataris-api:${DATARIS_IMAGE_TAG:-0.1.0}
+    cpus: ${DATARIS_API_CPUS:-0}
+    mem_limit: ${DATARIS_API_MEMORY_LIMIT:-0}
     restart: unless-stopped
     environment:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_APPLICATION_VERSION: ${DATARIS_APPLICATION_VERSION:-0.1.0}
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
-      DATARIS_OIDC_ISSUER: ${DATARIS_OIDC_ISSUER:-http://127.0.0.1:9080/realms/dataris}
+      DATARIS_OIDC_ISSUER: ${DATARIS_OIDC_ISSUER:-${DATARIS_OIDC_ISSUER_ORIGIN:-http://127.0.0.1:9080}/realms/dataris}
       DATARIS_OIDC_METADATA_URL: http://keycloak:8080/realms/dataris/.well-known/openid-configuration
       DATARIS_OIDC_INTERNAL_ORIGIN: http://keycloak:8080
       DATARIS_OIDC_CLIENT_ID: ${DATARIS_OIDC_CLIENT_ID:-dataris-web}
       DATARIS_OIDC_CLIENT_SECRET: ${DATARIS_OIDC_CLIENT_SECRET:?Set DATARIS_OIDC_CLIENT_SECRET in an ignored environment file}
-      DATARIS_OIDC_REDIRECT_URI: ${DATARIS_OIDC_REDIRECT_URI:-http://127.0.0.1:8000/api/v1/auth/callback}
-      DATARIS_WEB_ORIGIN: ${DATARIS_WEB_ORIGIN:-http://127.0.0.1:5173}
+      DATARIS_OIDC_REDIRECT_URI: ${DATARIS_OIDC_REDIRECT_URI:-${DATARIS_PUBLIC_ORIGIN:-http://127.0.0.1:8088}/api/v1/auth/callback}
+      DATARIS_WEB_ORIGIN: ${DATARIS_WEB_ORIGIN:-${DATARIS_PUBLIC_ORIGIN:-http://127.0.0.1:8088}}
       DATARIS_SESSION_SECRET: ${DATARIS_SESSION_SECRET:?Set DATARIS_SESSION_SECRET in an ignored environment file}
       DATARIS_COOKIE_SECURE: ${DATARIS_COOKIE_SECURE:-false}
-      DATARIS_ALLOWED_ORIGINS: ${DATARIS_ALLOWED_ORIGINS:-http://127.0.0.1:5173}
+      DATARIS_ALLOWED_ORIGINS: ${DATARIS_ALLOWED_ORIGINS:-${DATARIS_PUBLIC_ORIGIN:-http://127.0.0.1:8088}}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
     ports:
-      - "127.0.0.1:${DATARIS_API_PORT:-8000}:8000"
+      - "${DATARIS_BIND_ADDRESS:-127.0.0.1}:${DATARIS_API_PORT:-8010}:8000"
     volumes:
       - type: bind
-        source: ${DATARIS_PILOT_CONFIG_ROOT:-./airflow/config}
+        source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to the existing configuration directory}
         target: /run/config
         read_only: true
       - type: bind
-        source: ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT to the retained managed-storage directory}/storage
+        source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
-        read_only: true
       - postgres-certificates:/run/certificates:ro
     read_only: true
     tmpfs:
@@ -68,6 +83,38 @@ services:
       timeout: 4s
       retries: 3
       start_period: 10s
+    stop_grace_period: 30s
+    logging: *container-logging
+
+  frontend:
+    build:
+      context: apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_PUBLIC_ORIGIN: ${DATARIS_PUBLIC_ORIGIN:-http://127.0.0.1:8088}
+    image: dataris-web:${DATARIS_IMAGE_TAG:-0.1.0}
+    cpus: ${DATARIS_FRONTEND_CPUS:-0}
+    mem_limit: ${DATARIS_FRONTEND_MEMORY_LIMIT:-0}
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${DATARIS_BIND_ADDRESS:-127.0.0.1}:${DATARIS_WEB_PORT:-8088}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    logging: *container-logging
 
   dataris:
     image: dataris:${DATARIS_IMAGE_TAG:-0.1.0}
@@ -82,17 +129,18 @@ services:
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
     volumes:
       - type: bind
-        source: ${DATARIS_PILOT_CONFIG_ROOT:-./airflow/config}
+        source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to the existing configuration directory}
         target: /run/config
         read_only: true
       - postgres-certificates:/run/certificates:ro
       - type: bind
-        source: ${DATARIS_PILOT_ROOT:?Set DATARIS_PILOT_ROOT to the retained managed-storage directory}/storage
+        source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
 
   postgres:
-    profiles: ["local-database"]
     image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    cpus: ${DATARIS_POSTGRES_CPUS:-0}
+    mem_limit: ${DATARIS_POSTGRES_MEMORY_LIMIT:-0}
     restart: unless-stopped
     stop_grace_period: 1m
     environment:
@@ -124,6 +172,7 @@ services:
     entrypoint: ["/bin/bash", "-c"]
     command:
       - >-
+        test ! -e /certificates/server.crt && test ! -e /certificates/server.key &&
         apt-get update -qq && apt-get install -y -qq openssl >/dev/null &&
         openssl req -x509 -newkey rsa:2048 -nodes -days 30
         -keyout /certificates/ca.key -out /certificates/ca.crt
@@ -143,7 +192,139 @@ services:
     volumes:
       - postgres-certificates:/certificates
 
+  airflow-postgres:
+    image: postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+    cpus: ${AIRFLOW_POSTGRES_CPUS:-0}
+    mem_limit: ${AIRFLOW_POSTGRES_MEMORY_LIMIT:-0}
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: ${AIRFLOW_DB_USER:-airflow}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?Set AIRFLOW_DB_PASSWORD in the ignored environment file}
+    volumes:
+      - airflow-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    logging: *container-logging
+
+  airflow-init:
+    profiles: ["operations"]
+    image: dataris-airflow:${AIRFLOW_IMAGE_TAG:-3.4.0}
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    user: "999:0"
+    entrypoint: /bin/bash
+    command: -c "airflow db migrate && airflow pools set dataris_io 1 'Dataris filesystem and registry operations'"
+    environment: &airflow-environment
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER:-airflow}:${AIRFLOW_DB_PASSWORD:?Set AIRFLOW_DB_PASSWORD in the ignored environment file}@airflow-postgres/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?Set AIRFLOW_FERNET_KEY in the ignored environment file}
+      AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in the ignored environment file}
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_API_SECRET_KEY:?Set AIRFLOW_API_SECRET_KEY in the ignored environment file}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_MAX_ACQUISITION_BYTES: ${DATARIS_MAX_ACQUISITION_BYTES:-100000000}
+      DATARIS_WORKFLOW_DB_PASSWORD: ${DATARIS_WORKFLOW_DB_PASSWORD:?Set DATARIS_WORKFLOW_DB_PASSWORD in the ignored environment file}
+      DATARIS_BRONZE_CONFIG: /opt/airflow/config/bronze.json
+      DATARIS_SUBJECT_CONFIG: /opt/airflow/config/subject.json
+      DATARIS_PACKAGE_ROOT: /var/lib/dataris/packages
+    volumes: &airflow-mounts
+      - ./airflow/dags:/opt/airflow/dags:ro
+      - ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to the existing configuration directory}:/opt/airflow/config:ro
+      - ./airflow/config/gold-workflow.json:/opt/airflow/gold-workflow.json:ro
+      - ./config/gold:/opt/airflow/gold-config:ro
+      - ./airflow/config/database.yml:/run/config/database.yml:ro
+      - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage:/var/lib/dataris
+      - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
+      - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-logs:/opt/airflow/logs
+      - postgres-certificates:/run/certificates:ro
+    logging: *container-logging
+
+  airflow-api-server:
+    image: dataris-airflow:${AIRFLOW_IMAGE_TAG:-3.4.0}
+    cpus: ${AIRFLOW_API_CPUS:-0}
+    mem_limit: ${AIRFLOW_API_MEMORY_LIMIT:-0}
+    command: api-server
+    user: "999:0"
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment: *airflow-environment
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    volumes: *airflow-mounts
+    ports:
+      - "${DATARIS_BIND_ADDRESS:-127.0.0.1}:${AIRFLOW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; x=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health')); raise SystemExit(any(x.get(name,{}).get('status') != 'healthy' for name in ('metadatabase','scheduler','dag_processor')))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
+
+  airflow-scheduler:
+    image: dataris-airflow:${AIRFLOW_IMAGE_TAG:-3.4.0}
+    cpus: ${AIRFLOW_SCHEDULER_CPUS:-0}
+    mem_limit: ${AIRFLOW_SCHEDULER_MEMORY_LIMIT:-0}
+    command: scheduler
+    user: "999:0"
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment: *airflow-environment
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    volumes: *airflow-mounts
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--local"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
+
+  airflow-dag-processor:
+    image: dataris-airflow:${AIRFLOW_IMAGE_TAG:-3.4.0}
+    cpus: ${AIRFLOW_DAG_PROCESSOR_CPUS:-0}
+    mem_limit: ${AIRFLOW_DAG_PROCESSOR_MEMORY_LIMIT:-0}
+    command: dag-processor
+    user: "999:0"
+    restart: unless-stopped
+    stop_grace_period: 1m
+    environment: *airflow-environment
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    volumes: *airflow-mounts
+    healthcheck:
+      test: ["CMD", "airflow", "jobs", "check", "--job-type", "DagProcessorJob", "--local"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    logging: *container-logging
+
 volumes:
   postgres-data:
+    name: ${DATARIS_REGISTRY_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_postgres-data}
   postgres-certificates:
+    name: ${DATARIS_POSTGRES_CERTIFICATE_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_postgres-certificates}
   keycloak-data:
+    name: ${DATARIS_KEYCLOAK_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_keycloak-data}
+  airflow-postgres-data:
+    name: ${AIRFLOW_POSTGRES_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_airflow-postgres-data}

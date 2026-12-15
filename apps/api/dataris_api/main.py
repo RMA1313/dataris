@@ -20,7 +20,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from dataris.configuration import load_yaml
 from dataris.database import DatabaseSettings, create_postgres_engine, dispose_engine
 
+from .acquisition import router as acquisition_router
 from .authorization import allowed, applicable_permissions
+from .catalog import router as catalog_router
 from .config import ApplicationSettings
 from .identity import (
     OIDCClient,
@@ -35,7 +37,6 @@ from .identity import (
 from .models import HealthResponse, SystemStatusResponse
 from .status import DatabaseReadiness, StatusService
 from .workspaces import router as workspace_router
-from .catalog import router as catalog_router
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
@@ -152,6 +153,7 @@ def create_app(
     application.include_router(api)
     application.include_router(workspace_router)
     application.include_router(catalog_router)
+    application.include_router(acquisition_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview"):
@@ -387,7 +389,7 @@ def create_app(
             if error.status_code == 404
             else (
                 "request_error",
-                "Request could not be completed",
+                error.detail if isinstance(error.detail, str) else "Request could not be completed",
             )
         )
         return JSONResponse(

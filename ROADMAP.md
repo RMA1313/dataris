@@ -1,5 +1,13 @@
 # Roadmap
 
+## R02 — Canonical single-Compose deployment (done)
+
+Root `compose.yaml` now defines the permanent project `dataris`, including the production-built frontend, API, registry PostgreSQL, Keycloak, and Airflow API, scheduler, DAG processor, and metadata PostgreSQL. The retained registry, certificate, Keycloak, and Airflow metadata volumes and external storage/configuration/log roots were reused; no populated database or managed data was copied or recreated. The obsolete duplicate `airflow/compose.yaml` was removed. The stale `dataris_postgres-data` and other unselected volumes remain untouched.
+
+On 2026-12-15, all eight canonical services reached healthy status on Windows Docker Desktop. Setup was repeated; stored credential/realm/password-file hashes remained unchanged and registry identity/count baselines remained intact. A controlled stop/start preserved authenticated Keycloak identity and workspace access. The existing browser acceptance journey passed after restart, and a deep catalog bookmark returned successfully after refresh; a registered permitted asset preview remained available. Airflow history remained accessible. The M13-B recovery set was inspected: all 266 listed file checksums matched; its notes document the quiesced databases, Airflow metadata/logs, and managed storage. No native Linux host was available for live acceptance; portable Compose configuration was validated, but Linux startup is not claimed. Current loopback URL is `http://127.0.0.1:8088/`. The public production profile remains unconfigured; local Keycloak uses `start-dev`.
+
+M15 remains done. M16 implementation work already present in the working tree is preserved and was not continued under R02.
+
 ## Task status
 
 Use one status per task: `not started`, `in progress`, `blocked`, or `done`. Update status here when work begins or its state changes. A blocked task records the specific external dependency or decision needed. Keep details in the task's eventual change or review; this file is the status authority.

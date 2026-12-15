@@ -81,9 +81,11 @@ uv run dataris registry --database-config ./database.yml apply --file config/sou
 
 Registry application writes PostgreSQL state. Storage, processing, acceptance, packaging, and delivery commands require registered identities and their documented configuration. The CLI help is the authoritative command interface; detailed procedures and contracts are linked below.
 
-## Local development deployment
+## Self-hosted application deployment
 
-Use the permanent `dataris-public-pilot` deployment for the API, PostgreSQL, persistent Keycloak realm, and Airflow. The setup operation checks and resolves CPython 3.12, locked Python groups, Node.js and npm dependencies, creates missing ignored OIDC/session/user configuration without replacing existing values, migrates the retained registry explicitly, and starts the services. Generated identity data stays under ignored, ACL-restricted `airflow/.identity/`.
+The root [Compose file](compose.yaml) defines the permanent project `dataris`: the production-built frontend, API, registry PostgreSQL, Keycloak, and Airflow API/scheduler/DAG processor with its metadata PostgreSQL. All services share the private Compose network. Existing databases, certificates, Keycloak data, managed storage, configuration, and Airflow logs are selected by `airflow/.env`; Compose keeps those named volumes and host paths intact. `dataris_postgres-data` from the abandoned local project is not selected.
+
+On Windows, keep the existing ignored `airflow/.env` and `.identity` files, then use the existing wrapper:
 
 ```powershell
 ./deploy/compose.ps1 setup
@@ -95,9 +97,20 @@ Use the permanent `dataris-public-pilot` deployment for the API, PostgreSQL, per
 ./deploy/compose.ps1 stop
 ```
 
-The workbench is <http://127.0.0.1:5173/>; the API is <http://127.0.0.1:8010/>; Keycloak is <http://127.0.0.1:9080/>. Setup and start are repeatable and preserve the existing database, Airflow metadata and persistent identity volume. Use `credentials` to retrieve local users; keep the displayed output private. Grant Dataris platform permissions only through `./deploy/compose.ps1 bootstrap-admin` after the prepared administrator has signed in. Application startup does not run migrations; the deployment wrapper runs the migration command explicitly before API startup.
+The application is <http://127.0.0.1:8088/>. API callback, Keycloak, and Airflow use loopback ports 8010, 9080, and 8080. The API port is retained for the existing OIDC callback; browser API requests use the frontend's same-origin `/api` proxy. Setup preserves existing credentials and creates only missing local configuration. `start` runs the existing explicit registry/Airflow initialization operations and then starts the complete Compose project. `stop`, `status`, `ready`, and `logs` address that same project. Keep the local development profile on loopback; the Keycloak service uses `start-dev` and is not a public production configuration.
 
-Run authenticated M14-C browser acceptance against the ready deployment with `./deploy/compose.ps1 verify-browser`. It checks Chrome, Node/npm, local credentials, API/web readiness and the Keycloak realm before running the real browser journey. Add `--persistence-check` to `npm run verify:m14c` when verifying an existing identity and workspace after a restart.
+For native Linux, install PowerShell 7, Docker Compose, `uv`, and CPython 3.12. Copy `airflow/.env.example` to `airflow/.env`, set secrets and absolute `DATARIS_STORAGE_ROOT` and `DATARIS_CONFIG_ROOT` paths, and provide the deployment's existing configuration files under the configuration root. Preserve the configured database credentials and set volume names to the existing values when reusing a deployment. The example volume names are for a fresh deployment. The same wrapper creates the local identity and Airflow password files with owner-only permissions and performs first-use initialization:
+
+```sh
+pwsh ./deploy/compose.ps1 setup
+docker compose --env-file airflow/.env ps -a
+docker compose --env-file airflow/.env logs --tail=100
+docker compose --env-file airflow/.env stop
+```
+
+After initialization, `docker compose --env-file airflow/.env up -d` is the normal startup command on Windows and Linux. Host Vite remains available through `npm run dev` as an optional development workflow; it is not part of deployment readiness. The engine-only CLI remains available with the `runtime` profile. CPU and memory values are configurable through per-service `DATARIS_<SERVICE>_CPUS`, `DATARIS_<SERVICE>_MEMORY_LIMIT`, `AIRFLOW_<SERVICE>_CPUS`, and `AIRFLOW_<SERVICE>_MEMORY_LIMIT` variables; unset limits do not impose capacity assumptions.
+
+Run the authenticated persistence browser journey against the ready deployment with `./deploy/compose.ps1 verify-browser`. It checks Chrome, Node/npm, local credentials, API/web readiness, Keycloak authentication, and existing workspace access without creating new records.
 
 Run focused registry verification during debugging, browser acceptance for authenticated UI changes, and comprehensive verification at acceptance boundaries. Recover only abandoned stopped containers with the verifier ownership label:
 
@@ -108,7 +121,7 @@ Run focused registry verification during debugging, browser acceptance for authe
 ./deploy/compose.ps1 recover-verification
 ```
 
-The verifier selects and checks native rclone 1.76.1 from `DATARIS_RCLONE`, `PATH`, or the documented `C:\tools\rclone-v1.76.1` location. Temporary PostgreSQL containers use unique execution labels, tmpfs storage, and bounded readiness/cleanup. Never use global Docker prune commands. Linux contributors use the same locked `uv` and `docker compose` workflows with the repository's native Linux deployment configuration.
+The verifier selects and checks native rclone 1.76.1 from `DATARIS_RCLONE`, `PATH`, or the documented `C:\tools\rclone-v1.76.1` location. Temporary PostgreSQL containers use unique execution labels, tmpfs storage, and bounded readiness/cleanup. Never use global Docker prune commands. The canonical deployment does not include a public production profile; it remains a loopback development deployment until HTTPS identity, cookie, ingress, and Airflow operator settings are separately established.
 
 ## Architecture
 

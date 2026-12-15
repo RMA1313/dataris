@@ -7,10 +7,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepositoryRoot = Split-Path -Parent $PSScriptRoot
 $EnvironmentFile = Join-Path $RepositoryRoot 'airflow/.env'
+$ComposeFile = Join-Path $RepositoryRoot 'compose.yaml'
 $IdentityDirectory = Join-Path $RepositoryRoot 'airflow/.identity'
 $IdentityFile = Join-Path $IdentityDirectory 'credentials.json'
 $RealmFile = Join-Path $IdentityDirectory 'realm-dataris.json'
-$WebPidFile = Join-Path $RepositoryRoot '.cache/dataris-web.pid'
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $RepositoryRoot '.venv-app'
 
 if ($Action -ne 'setup' -and -not (Test-Path -LiteralPath $EnvironmentFile -PathType Leaf)) {
@@ -44,7 +44,7 @@ function Set-DeploymentValues {
         $Found = $false
         for ($Index = 0; $Index -lt $Current.Count; $Index++) {
             if ($Current[$Index] -match ('^' + [regex]::Escape($Name) + '=(.*)$')) {
-                if (-not $Matches[1] -or $Matches[1] -match '^replace-' -or ($Name -eq 'DATARIS_OIDC_ISSUER' -and $Matches[1] -eq 'http://host.docker.internal:9080/realms/dataris')) { $Current[$Index] = "$Name=$($Values[$Name])" }
+                if (-not $Matches[1] -or $Matches[1] -match '^replace-' -or ($Name -eq 'DATARIS_OIDC_ISSUER' -and $Matches[1] -eq 'http://host.docker.internal:9080/realms/dataris') -or ($Name -in @('DATARIS_WEB_ORIGIN', 'DATARIS_ALLOWED_ORIGINS') -and $Matches[1] -in @('http://127.0.0.1:5173', 'http://localhost:5173'))) { $Current[$Index] = "$Name=$($Values[$Name])" }
                 $Found = $true
                 break
             }
@@ -63,25 +63,32 @@ function Protect-LocalIdentityFiles {
             & icacls.exe $Path /inheritance:r /grant:r "${Principal}:(M)" 'SYSTEM:(F)' 'BUILTIN\Administrators:(F)' *> $null
             if ($LASTEXITCODE -ne 0) { throw "Could not restrict local configuration access: $Path" }
         }
+    } else {
+        & chmod 700 $IdentityDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restrict local identity directory access.' }
+        foreach ($Path in @($IdentityFile, $RealmFile, $EnvironmentFile)) {
+            & chmod 600 $Path
+            if ($LASTEXITCODE -ne 0) { throw "Could not restrict local configuration access: $Path" }
+        }
     }
 }
 
 function Initialize-DevelopmentEnvironment {
-    foreach ($Name in @('docker', 'uv', 'node', 'npm')) {
+    foreach ($Name in @('docker', 'uv')) {
         if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) { throw "Required setup command is unavailable: $Name" }
     }
     $Python = & uv python find '3.12'
     if ($LASTEXITCODE -ne 0 -or -not $Python) { throw 'uv could not resolve the supported CPython 3.12 runtime.' }
     $PythonInfo = & $Python -c 'import platform,sys; print(platform.python_implementation(),sys.version_info.major,sys.version_info.minor)'
     if ($LASTEXITCODE -ne 0 -or $PythonInfo -ne 'CPython 3 12') { throw 'Resolved Python is not CPython 3.12.' }
-    $NodeVersion = (& node --version).Trim().TrimStart('v').Split('.')[0]
-    if ([int]$NodeVersion -lt 22) { throw 'Node.js 22.13 or newer is required.' }
     if (-not (Test-Path -LiteralPath $EnvironmentFile -PathType Leaf)) {
         Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'airflow/.env.example') -Destination $EnvironmentFile
     }
     New-Item -ItemType Directory -Path $IdentityDirectory -Force | Out-Null
     if (-not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) {
-        $KeycloakVolume = & docker volume inspect --format '{{.Name}}' dataris-public-pilot_keycloak-data 2>$null
+        $KeycloakVolumeName = Get-DeploymentValue -Name 'DATARIS_KEYCLOAK_VOLUME'
+        if (-not $KeycloakVolumeName) { $KeycloakVolumeName = 'dataris_keycloak_data' }
+        $KeycloakVolume = & docker volume inspect --format '{{.Name}}' $KeycloakVolumeName 2>$null
         if ($LASTEXITCODE -eq 0 -and $KeycloakVolume) {
             throw 'Persistent Keycloak data exists but the local credential file is missing. Preserve that realm and restore the owner credential file before setup.'
         }
@@ -103,18 +110,35 @@ function Initialize-DevelopmentEnvironment {
         [System.IO.File]::WriteAllText($IdentityFile, ($Initial | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
     }
     $Local = Get-Content -LiteralPath $IdentityFile -Raw | ConvertFrom-Json
+    $StorageRoot = Get-DeploymentValue -Name 'DATARIS_STORAGE_ROOT'
+    $ConfigRoot = Get-DeploymentValue -Name 'DATARIS_CONFIG_ROOT'
+    if (-not $StorageRoot -or $StorageRoot -match '^replace-') { throw 'Set DATARIS_STORAGE_ROOT to the persistent data directory in airflow/.env.' }
+    if (-not $ConfigRoot -or $ConfigRoot -match '^replace-') { throw 'Set DATARIS_CONFIG_ROOT to the protected configuration directory in airflow/.env.' }
+    $StorageRoot = [System.IO.Path]::GetFullPath($StorageRoot, $RepositoryRoot)
+    $ConfigRoot = [System.IO.Path]::GetFullPath($ConfigRoot, $RepositoryRoot)
+    New-Item -ItemType Directory -Path $StorageRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $StorageRoot 'storage') -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $StorageRoot 'airflow-logs') -Force | Out-Null
+    New-Item -ItemType Directory -Path $ConfigRoot -Force | Out-Null
+    $DatabaseConfig = Join-Path $ConfigRoot 'database.yml'
+    if (-not (Test-Path -LiteralPath $DatabaseConfig -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'airflow/config/database.yml') -Destination $DatabaseConfig
+    }
     $Values = @{
         DATARIS_KEYCLOAK_ADMIN_USERNAME = 'local-operator'
         DATARIS_KEYCLOAK_ADMIN_PASSWORD = $Local.administrator_password
         DATARIS_OIDC_CLIENT_SECRET = $Local.oidc_client_secret
         DATARIS_SESSION_SECRET = $Local.session_secret
         DATARIS_KEYCLOAK_REALM_FILE = './airflow/.identity/realm-dataris.json'
+        DATARIS_STORAGE_ROOT = $StorageRoot
+        DATARIS_CONFIG_ROOT = $ConfigRoot
+        DATARIS_OIDC_ISSUER_ORIGIN = 'http://127.0.0.1:9080'
         DATARIS_OIDC_ISSUER = 'http://127.0.0.1:9080/realms/dataris'
         DATARIS_OIDC_CLIENT_ID = 'dataris-web'
         DATARIS_OIDC_REDIRECT_URI = 'http://127.0.0.1:8010/api/v1/auth/callback'
-        DATARIS_API_PORT = '8010'
-        DATARIS_WEB_ORIGIN = 'http://127.0.0.1:5173'
-        DATARIS_ALLOWED_ORIGINS = 'http://127.0.0.1:5173'
+        DATARIS_PUBLIC_ORIGIN = 'http://127.0.0.1:8088'
+        DATARIS_WEB_ORIGIN = 'http://127.0.0.1:8088'
+        DATARIS_ALLOWED_ORIGINS = 'http://127.0.0.1:8088'
         DATARIS_COOKIE_SECURE = 'false'
     }
     Set-DeploymentValues -Values $Values
@@ -138,42 +162,20 @@ function Initialize-DevelopmentEnvironment {
     Write-Host 'Resolving the locked development and test dependency groups.'
     & uv sync --locked --group application --group test
     if ($LASTEXITCODE -ne 0) { throw 'Locked Python environment setup failed.' }
-    Push-Location (Join-Path $RepositoryRoot 'apps/web')
-    try {
-        if (-not (Test-Path -LiteralPath (Join-Path (Get-Location) 'node_modules'))) {
-            & npm ci
-            if ($LASTEXITCODE -ne 0) { throw 'Locked frontend dependency setup failed.' }
-        } else {
-            & npm ls --depth=0 *> $null
-            if ($LASTEXITCODE -ne 0) {
-                if (Test-Path -LiteralPath $WebPidFile) {
-                    $WebPid = [int](Get-Content -LiteralPath $WebPidFile -Raw)
-                    $WebProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $WebPid" -ErrorAction SilentlyContinue
-                    if ($WebProcess -and $WebProcess.CommandLine -like "*$RepositoryRoot*apps\web\node_modules*vite.js*") {
-                        Stop-Process -Id $WebPid -Force
-                        Remove-Item -LiteralPath $WebPidFile -Force
-                    }
-                }
-                & npm ci
-                if ($LASTEXITCODE -ne 0) { throw 'Locked frontend dependency repair failed.' }
-            }
-        }
-    }
-    finally { Pop-Location }
     & $PSCommandPath start
     if ($LASTEXITCODE -ne 0) { throw 'Canonical development services did not become ready.' }
     & $PSCommandPath ready
     if ($LASTEXITCODE -ne 0) { throw 'Canonical development readiness checks failed.' }
-    Write-Host 'Development configuration and locked dependencies are ready. Local credentials are stored in airflow/.identity/credentials.json.'
+    Write-Host 'Dataris configuration and locked Python dependencies are ready. Local credentials are stored in airflow/.identity/credentials.json.'
 }
 
 function Initialize-AirflowPasswordFile {
-    $PilotRoot = Get-DeploymentValue -Name 'DATARIS_PILOT_ROOT'
+    $PilotRoot = Get-DeploymentValue -Name 'DATARIS_STORAGE_ROOT'
     $AdminUser = Get-DeploymentValue -Name 'AIRFLOW_ADMIN_USER'
     $AdminPassword = Get-DeploymentValue -Name 'AIRFLOW_ADMIN_PASSWORD'
     if (-not $AdminUser) { $AdminUser = 'admin' }
     if (-not $PilotRoot -or -not $AdminPassword -or $AdminPassword -match '^replace-') {
-        throw 'Set DATARIS_PILOT_ROOT and a generated AIRFLOW_ADMIN_PASSWORD in airflow/.env.'
+        throw 'Set DATARIS_STORAGE_ROOT and a generated AIRFLOW_ADMIN_PASSWORD in airflow/.env.'
     }
 
     $SecretDirectory = Join-Path $PilotRoot 'airflow-secrets'
@@ -181,9 +183,14 @@ function Initialize-AirflowPasswordFile {
     if (-not (Test-Path -LiteralPath $SecretDirectory -PathType Container)) {
         New-Item -ItemType Directory -Path $SecretDirectory | Out-Null
     }
-    $Principal = "$env:USERDOMAIN\$env:USERNAME"
-    & icacls.exe $SecretDirectory /inheritance:r /grant:r "${Principal}:(OI)(CI)F" 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' *> $null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password directory access.' }
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        $Principal = "$env:USERDOMAIN\$env:USERNAME"
+        & icacls.exe $SecretDirectory /inheritance:r /grant:r "${Principal}:(OI)(CI)F" 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' *> $null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password directory access.' }
+    } else {
+        & chmod 700 $SecretDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password directory access.' }
+    }
 
     if (Test-Path -LiteralPath $PasswordFile -PathType Leaf) {
         $Current = Get-Content -LiteralPath $PasswordFile -Raw | ConvertFrom-Json
@@ -199,21 +206,23 @@ function Initialize-AirflowPasswordFile {
         [System.IO.File]::WriteAllText($TemporaryFile, $DocumentJson, [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::Move($TemporaryFile, $PasswordFile)
     }
-    & icacls.exe $PasswordFile /inheritance:r /grant:r "${Principal}:(M)" 'SYSTEM:(F)' 'BUILTIN\Administrators:(F)' *> $null
-    if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password file access.' }
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        & icacls.exe $PasswordFile /inheritance:r /grant:r "${Principal}:(M)" 'SYSTEM:(F)' 'BUILTIN\Administrators:(F)' *> $null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password file access.' }
+    } else {
+        & chmod 600 $PasswordFile
+        if ($LASTEXITCODE -ne 0) { throw 'Could not restrict Airflow password file access.' }
+    }
 }
 
 function Invoke-DeploymentCompose {
     param(
-        [Parameter(Mandatory = $true)][string]$Project,
-        [Parameter(Mandatory = $true)][string]$ComposeFile,
         [Parameter(Mandatory = $true)][string[]]$ComposeArguments
     )
 
-    $FilePath = Join-Path $RepositoryRoot $ComposeFile
-    & docker compose --project-name $Project --env-file $EnvironmentFile --file $FilePath @ComposeArguments
+    & docker compose --project-name dataris --env-file $EnvironmentFile --file $ComposeFile @ComposeArguments
     if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose failed for project '$Project' (exit $LASTEXITCODE)."
+        throw "Docker Compose failed for the canonical dataris project (exit $LASTEXITCODE)."
     }
 }
 
@@ -227,51 +236,32 @@ switch ($Action) {
     }
     'start' {
         Initialize-AirflowPasswordFile
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('--profile', 'application', 'up', '-d', '--build', '--wait', '--wait-timeout', '300', 'postgres', 'keycloak')
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--wait', '--wait-timeout', '180', 'postgres', 'keycloak', 'airflow-postgres')
         & $PSCommandPath migrate-registry
         if ($LASTEXITCODE -ne 0) { throw 'Registry migration failed.' }
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('--profile', 'application', 'up', '-d', '--build', '--wait', '--wait-timeout', '300', 'api')
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('up', '-d', '--wait', '--wait-timeout', '180', 'airflow-postgres')
         & $PSCommandPath initialize-airflow
         if ($LASTEXITCODE -ne 0) { throw 'Airflow metadata initialization failed.' }
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
-        $WebPath = Join-Path $RepositoryRoot 'apps/web'
-        if (-not (Test-Path -LiteralPath $WebPidFile)) {
-            $LogPath = Join-Path $RepositoryRoot '.cache/dataris-web.log'
-            $ErrorPath = Join-Path $RepositoryRoot '.cache/dataris-web-error.log'
-            $env:DATARIS_API_ORIGIN = 'http://127.0.0.1:8010'
-            $ViteScript = Join-Path $WebPath 'node_modules/vite/bin/vite.js'
-            $WebProcess = Start-Process -FilePath (Get-Command node).Source -ArgumentList @("`"$ViteScript`"", '--host', '127.0.0.1') -WorkingDirectory $WebPath -RedirectStandardOutput $LogPath -RedirectStandardError $ErrorPath -WindowStyle Hidden -PassThru
-            Set-Content -LiteralPath $WebPidFile -Value $WebProcess.Id -NoNewline
-        }
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300')
     }
     'stop' {
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('stop', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('stop', 'airflow-postgres')
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('--profile', 'application', 'stop', 'api', 'keycloak', 'postgres')
-        if (Test-Path -LiteralPath $WebPidFile) {
-            $WebPid = [int](Get-Content -LiteralPath $WebPidFile -Raw)
-            $WebProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $WebPid" -ErrorAction SilentlyContinue
-            if ($WebProcess -and $WebProcess.CommandLine -like "*$RepositoryRoot*apps\web\node_modules\vite\bin\vite.js*") { Stop-Process -Id $WebPid -Force }
-            Remove-Item -LiteralPath $WebPidFile -Force
-        }
+        Invoke-DeploymentCompose -ComposeArguments @('stop')
     }
     'status' {
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('ps', '-a')
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('ps', '-a')
+        Invoke-DeploymentCompose -ComposeArguments @('ps', '-a')
     }
     'ready' {
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('--profile', 'application', 'ps', '-a')
-        foreach ($Url in @('http://127.0.0.1:8010/api/v1/ready', 'http://127.0.0.1:5173/', 'http://127.0.0.1:9080/realms/dataris/.well-known/openid-configuration')) {
+        Invoke-DeploymentCompose -ComposeArguments @('ps', '-a')
+        $Origin = Get-DeploymentValue -Name 'DATARIS_PUBLIC_ORIGIN'
+        if (-not $Origin) { $Origin = 'http://127.0.0.1:8088' }
+        $IdentityOrigin = Get-DeploymentValue -Name 'DATARIS_OIDC_ISSUER_ORIGIN'
+        if (-not $IdentityOrigin) { $IdentityOrigin = 'http://127.0.0.1:9080' }
+        foreach ($Url in @("$Origin/api/v1/ready", "$Origin/", "$IdentityOrigin/realms/dataris/.well-known/openid-configuration", 'http://127.0.0.1:8080/api/v2/monitor/health')) {
             try { $null = Invoke-WebRequest -Uri $Url -TimeoutSec 5; Write-Host "READY $Url" }
             catch { throw "Readiness check failed for ${Url}: $($_.Exception.Message)" }
         }
     }
     'logs' {
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('logs', '--tail=100', 'postgres', 'keycloak', 'api')
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('logs', '--tail=100', 'airflow-postgres', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
-        if (Test-Path -LiteralPath (Join-Path $RepositoryRoot '.cache/dataris-web.log')) { Get-Content -LiteralPath (Join-Path $RepositoryRoot '.cache/dataris-web.log') -Tail 100 }
-        if (Test-Path -LiteralPath (Join-Path $RepositoryRoot '.cache/dataris-web-error.log')) { Get-Content -LiteralPath (Join-Path $RepositoryRoot '.cache/dataris-web-error.log') -Tail 100 }
+        Invoke-DeploymentCompose -ComposeArguments @('logs', '--tail=100')
     }
     'credentials' {
         if (-not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { throw 'Run setup before retrieving local credentials.' }
@@ -287,7 +277,7 @@ switch ($Action) {
             $ProviderUsers = @(Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:9080/admin/realms/dataris/users?username=$([uri]::EscapeDataString($Local.users.administrator.username))&exact=true" -Headers $Headers -TimeoutSec 10)
         } catch { throw 'Could not retrieve the prepared administrator identity from Keycloak; check service readiness and local credentials.' }
         if ($ProviderUsers.Count -ne 1 -or -not $ProviderUsers[0].id) { throw 'The prepared administrator has not signed in and been persisted by the application yet.' }
-        & docker compose --project-name dataris-public-pilot --env-file $EnvironmentFile --file (Join-Path $RepositoryRoot 'compose.yaml') --profile application exec -T api python -m dataris_api.admin --issuer 'http://127.0.0.1:9080/realms/dataris' --subject $ProviderUsers[0].id --grant-project-association
+        & docker compose --project-name dataris --env-file $EnvironmentFile --file $ComposeFile exec -T api python -m dataris_api.admin --issuer 'http://127.0.0.1:9080/realms/dataris' --subject $ProviderUsers[0].id --grant-project-association
         if ($LASTEXITCODE -ne 0) { throw 'The explicit Dataris administrator grant failed.' }
     }
     'verify-focused' { & uv run --locked --group test python scripts/verify.py offline -k registry; if ($LASTEXITCODE -ne 0) { throw 'Focused verification failed.' } }
@@ -298,21 +288,26 @@ switch ($Action) {
         if (-not (Test-Path -LiteralPath $IdentityFile -PathType Leaf)) { throw 'Run setup before browser verification.' }
         & $PSCommandPath ready
         if ($LASTEXITCODE -ne 0) { throw 'Application or OIDC readiness failed before browser verification.' }
+        $env:DATARIS_WEB_ORIGIN = Get-DeploymentValue -Name 'DATARIS_WEB_ORIGIN'
+        if (-not $env:DATARIS_WEB_ORIGIN) { $env:DATARIS_WEB_ORIGIN = 'http://127.0.0.1:8088' }
+        $ApiPort = Get-DeploymentValue -Name 'DATARIS_API_PORT'
+        if (-not $ApiPort) { $ApiPort = '8010' }
+        $env:DATARIS_API_ORIGIN = "http://127.0.0.1:$ApiPort"
         Push-Location (Join-Path $RepositoryRoot 'apps/web')
-        try { & npm run verify:m14c; if ($LASTEXITCODE -ne 0) { throw 'M14-C browser acceptance failed.' } }
+        try { & npm run verify:m14c -- --persistence-check; if ($LASTEXITCODE -ne 0) { throw 'Persistent authenticated browser acceptance failed.' } }
         finally { Pop-Location }
     }
     'verify-full' { & uv run --locked --group test python scripts/verify.py full; if ($LASTEXITCODE -ne 0) { throw 'FULL verification failed.' } }
     'recover-verification' { & uv run --locked --group test python scripts/verify.py recover; if ($LASTEXITCODE -ne 0) { throw 'Owned verification recovery failed.' } }
     'initialize-airflow' {
         Initialize-AirflowPasswordFile
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('--profile', 'operations', 'run', '--rm', '--no-deps', '--build', 'airflow-init')
+        Invoke-DeploymentCompose -ComposeArguments @('--profile', 'operations', 'run', '--rm', '--no-deps', '--build', 'airflow-init')
     }
     'migrate-registry' {
-        Invoke-DeploymentCompose -Project 'dataris-public-pilot' -ComposeFile 'compose.yaml' -ComposeArguments @('--profile', 'runtime', 'run', '--rm', '--build', '--no-deps', '--entrypoint', 'alembic', 'dataris', '-c', '/opt/dataris/lib/python3.12/site-packages/dataris/migrations/alembic.ini', 'upgrade', 'head')
+        Invoke-DeploymentCompose -ComposeArguments @('--profile', 'runtime', 'run', '--rm', '--build', '--no-deps', '--entrypoint', 'alembic', 'dataris', '-c', '/opt/dataris/lib/python3.12/site-packages/dataris/migrations/alembic.ini', 'upgrade', 'head')
     }
     'recreate-airflow' {
         Initialize-AirflowPasswordFile
-        Invoke-DeploymentCompose -Project 'airflow' -ComposeFile 'airflow/compose.yaml' -ComposeArguments @('up', '-d', '--build', '--force-recreate', '--wait', '--wait-timeout', '300', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--force-recreate', '--wait', '--wait-timeout', '300', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
     }
 }

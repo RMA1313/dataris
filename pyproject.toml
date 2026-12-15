@@ -88,6 +88,7 @@ application = [
     "joserfc==1.8.0",
     "itsdangerous==2.2.0",
     "uvicorn==0.56.0",
+    "python-multipart==0.0.20",
 ]
 
 [tool.pytest.ini_options]
