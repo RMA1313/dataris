@@ -334,7 +334,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')
                 ).scalar_one()
-                == "0020_storage_purposes"
+                == "0021_operation_checkpoints"
             )
             for purpose in (
                 "derived_outputs",
@@ -388,7 +388,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0020_storage_purposes"
+                == "0021_operation_checkpoints"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -428,6 +428,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_role_assignments",
                 "application_workspaces",
                 "application_workspace_projects",
+                "application_operations",
+                "application_operation_checkpoints",
                 "project_storage_policies",
                 "project_storage_locations",
                 "project_storage_quotas",
@@ -504,7 +506,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0020_storage_purposes"
+            assert revision == "0021_operation_checkpoints"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -517,6 +519,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 inspector.get_table_names(schema=schema)
             )
             assert "storage_transfers" in inspector.get_table_names(schema=schema)
+            assert "application_operation_checkpoints" in inspector.get_table_names(schema=schema)
             assert "enabled" in {
                 column["name"] for column in inspector.get_columns("storage_roots", schema=schema)
             }
@@ -589,7 +592,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 42
+            assert rows == 43
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

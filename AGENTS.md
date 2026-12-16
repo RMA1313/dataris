@@ -2,6 +2,15 @@
 
 These rules apply to contributors and coding agents. Agents may make routine implementation and administrative decisions autonomously; production execution must not depend on an agent.
 
+## Repository workspace and hygiene
+
+- Use `C:/Users/Win 10/Documents/project/Dataris` as the single primary working tree. Do not automatically create worktrees, clones, temporary branches, or stashes. All contributors and agents work in that tree; coordinate overlapping files sequentially.
+- Preserve existing user changes and unique work. Inspect tracked, untracked, ignored, and uncommitted content before cleanup. Remove only confirmed redundant, clean worktrees or execution-owned generated resources with supported tools; never force-remove dirty worktrees or infer ownership from a name alone.
+- Keep repository-root files limited to maintained source, configuration, and documentation. Put disposable verification artifacts under `.cache/` (verification scratch under `.cache/verify/`). Do not scatter temporary files through the repository. Keep operational data, backups, and recovery sets in their configured external storage locations.
+- Use the existing locked `.venv-app` environment. Before direct `uv run` or `uv sync` commands, set `UV_PROJECT_ENVIRONMENT` to the repository's `.venv-app` path (PowerShell: `$env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path`; POSIX shells: `export UV_PROJECT_ENVIRONMENT="$PWD/.venv-app"`). Verification scripts select it for nested commands. Do not create redundant project virtual environments. Keep Python modules and functions in `snake_case`, Python classes and React components in `PascalCase`, tests descriptive, and API routes resource-oriented. Rename only when behavior or a clear convention justifies it; never rename an applied migration revision.
+- Keep `.gitignore` precise and organized. Ignore generated artifacts, local runtime state, machine-specific configuration, secrets, and credentials without concealing maintained source, tests, configuration, fixtures, contracts, or canonical evidence. Do not commit generated artifacts or secrets.
+- Clean up only resources owned by the current verification execution, preserving canonical deployments, operational volumes, and unrelated resources. Do not create standalone reports for routine work when existing canonical documentation is sufficient.
+
 ## Required approach
 
 - Prefer working vertical slices over speculative horizontal completeness. Implement the smallest complete solution for current requirements, prioritize real data workflows over development tooling, and defer advanced capabilities until operational needs demonstrate them.

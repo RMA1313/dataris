@@ -624,13 +624,15 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
     if not runtime_packages.is_dir():
         raise AirflowException("Dataris runtime package directory is unavailable")
     sys.path.insert(0, str(runtime_packages))
-    from sqlalchemy import select, update
+    from sqlalchemy import or_, select, update
 
     from dataris.configuration import load_yaml
     from dataris.database import DatabaseSettings, create_postgres_engine
     from dataris.registry import (
+        application_operation_checkpoints,
         application_operations,
         assets,
+        processing_executions,
         project_storage_locations,
         project_storage_policies,
         project_storage_reservations,
@@ -715,7 +717,27 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             )
             asset_id = operation["input_asset_id"]
             output_id = operation["output_storage_id"]
-        result = _run_cli(
+            previous_checkpoint = (
+                connection.execute(
+                    select(application_operation_checkpoints)
+                    .where(application_operation_checkpoints.c.operation_id == operation_id)
+                    .order_by(
+                        application_operation_checkpoints.c.attempt.desc(),
+                        application_operation_checkpoints.c.checkpointed_at.desc(),
+                    )
+                    .limit(1)
+                )
+                .mappings()
+                .one_or_none()
+            )
+            checkpoint_execution_id = (
+                previous_checkpoint["execution_id"]
+                if previous_checkpoint is not None
+                and previous_checkpoint["resume_eligible"]
+                and previous_checkpoint["input_asset_id"] == asset_id
+                else None
+            )
+        cli_arguments = [
             "bronze",
             "--database-config",
             os.environ["DATARIS_DATABASE_CONFIG"],
@@ -725,13 +747,117 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             os.environ["DATARIS_BRONZE_CONFIG"],
             "--evidence-storage-id",
             str(output_id),
-        )
+        ]
+        if checkpoint_execution_id is not None:
+            cli_arguments.extend(["--checkpoint-execution-id", str(checkpoint_execution_id)])
+        result = _run_cli(*cli_arguments)
         if result.get("status") != "succeeded":
             raise AirflowException("Bronze processing did not succeed")
         evidence = result.get("evidence_artifacts", [])
         output_ids = [str(item["asset_id"]) for item in evidence if item.get("asset_id")]
         if not output_ids:
             raise AirflowException("Bronze processing produced no registered output evidence")
+        with database.begin() as connection:
+            execution = (
+                connection.execute(
+                    select(processing_executions).where(
+                        processing_executions.c.id == result["execution_id"],
+                        processing_executions.c.asset_id == asset_id,
+                        processing_executions.c.status == "succeeded",
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            input_record = (
+                connection.execute(
+                    select(assets.c.integrity, assets.c.byte_size, assets.c.state).where(
+                        assets.c.id == asset_id
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                execution is None
+                or input_record is None
+                or input_record["integrity"].get("observed_sha256") is None
+                or input_record["integrity"].get("status") != "verified"
+                or input_record["state"] != "finalized"
+                or execution["evidence_refs"] != evidence
+            ):
+                raise AirflowException("Bronze checkpoint evidence could not be verified")
+            output_rows = (
+                connection.execute(
+                    select(assets.c.id, assets.c.state, assets.c.integrity).where(
+                        assets.c.id.in_(output_ids)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            outputs_by_id = {str(item["id"]): item for item in output_rows}
+            if len(outputs_by_id) != len(output_ids) or any(
+                outputs_by_id.get(item["asset_id"]) is None
+                or outputs_by_id[item["asset_id"]]["state"] != "finalized"
+                or outputs_by_id[item["asset_id"]]["integrity"].get("status") != "verified"
+                or outputs_by_id[item["asset_id"]]["integrity"].get("observed_sha256")
+                != item.get("sha256")
+                for item in evidence
+            ):
+                raise AirflowException("Bronze checkpoint output integrity could not be verified")
+            verified_stage = "verified_processing_execution"
+            attempt_number = int(operation["attempt"]) + 1
+            checkpoint_values = {
+                "id": __import__("uuid").uuid4(),
+                "operation_id": operation_id,
+                "attempt": attempt_number,
+                "execution_id": result["execution_id"],
+                "stage": verified_stage,
+                "input_asset_id": asset_id,
+                "input_sha256": input_record["integrity"]["observed_sha256"],
+                "configuration_identity": execution["configuration_identity"],
+                "fingerprint": execution["fingerprint"],
+                "committed_progress": {
+                    "stages": execution["stage_outcomes"],
+                    "status": execution["status"],
+                    "processing_reused": bool(result.get("reused", False)),
+                },
+                "verified_outputs": evidence,
+                "resume_eligible": bool(evidence),
+                "diagnostics": {},
+                "version": 1,
+            }
+            connection.execute(
+                update(application_operation_checkpoints)
+                .where(
+                    application_operation_checkpoints.c.operation_id == operation_id,
+                    or_(
+                        application_operation_checkpoints.c.input_asset_id
+                        != checkpoint_values["input_asset_id"],
+                        application_operation_checkpoints.c.input_sha256
+                        != checkpoint_values["input_sha256"],
+                        application_operation_checkpoints.c.configuration_identity
+                        != checkpoint_values["configuration_identity"],
+                        application_operation_checkpoints.c.fingerprint
+                        != checkpoint_values["fingerprint"],
+                        application_operation_checkpoints.c.execution_id
+                        != checkpoint_values["execution_id"],
+                    ),
+                )
+                .values(
+                    resume_eligible=False,
+                    diagnostics={"reason": "previous_checkpoint_not_reused_or_identity_changed"},
+                )
+            )
+            connection.execute(
+                application_operation_checkpoints.insert().values(**checkpoint_values)
+            )
+        if (
+            os.environ.get("DATARIS_TEST_FAILURE_INJECTION_ENABLED") == "1"
+            and os.environ.get("DATARIS_TEST_FAIL_AFTER_CHECKPOINT_OPERATION_ID") == operation_id
+        ):
+            raise AirflowException("Test-only interruption after verified checkpoint persistence")
         with database.begin() as connection:
             output_rows = (
                 connection.execute(
@@ -793,20 +919,26 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         }
     except Exception as error:
         with database.begin() as connection:
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.operation_id == str(operation_id),
-                    project_storage_reservations.c.purpose == "bronze_outputs",
-                    project_storage_reservations.c.state == "active",
+            checkpoint_exists = connection.execute(
+                select(application_operation_checkpoints.c.id)
+                .where(application_operation_checkpoints.c.operation_id == operation_id)
+                .limit(1)
+            ).scalar_one_or_none()
+            if checkpoint_exists is None:
+                connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "bronze_outputs",
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(
+                        state="released",
+                        actual_bytes=None,
+                        asset_id=None,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
                 )
-                .values(
-                    state="released",
-                    actual_bytes=None,
-                    asset_id=None,
-                    updated_at=__import__("sqlalchemy").func.now(),
-                )
-            )
             connection.execute(
                 update(application_operations)
                 .where(application_operations.c.id == operation_id)

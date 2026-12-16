@@ -178,6 +178,11 @@ def create_parser() -> argparse.ArgumentParser:
     bronze_run.add_argument("asset_id", type=UUID)
     bronze_run.add_argument("--configuration", required=True, type=Path)
     bronze_run.add_argument("--evidence-storage-id", required=True, type=UUID)
+    bronze_run.add_argument(
+        "--checkpoint-execution-id",
+        type=UUID,
+        help="validate and reuse this execution as an operation checkpoint",
+    )
     add_json_option(bronze_run)
     bronze_result = bronze_commands.add_parser("result", help="retrieve a processing execution")
     bronze_result.add_argument("execution_id", type=UUID)
@@ -632,6 +637,7 @@ def _bronze_command(arguments) -> int:
                 asset_id=arguments.asset_id,
                 evidence_storage_id=arguments.evidence_storage_id,
                 configuration=config,
+                checkpoint_execution_id=arguments.checkpoint_execution_id,
             )
             status = payload["result"]
         elif arguments.bronze_command == "run":
@@ -645,6 +651,7 @@ def _bronze_command(arguments) -> int:
                 asset_id=arguments.asset_id,
                 evidence_storage_id=arguments.evidence_storage_id,
                 configuration=config,
+                checkpoint_execution_id=arguments.checkpoint_execution_id,
             )
             status = payload["status"]
         else:

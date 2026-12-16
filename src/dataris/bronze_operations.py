@@ -42,6 +42,7 @@ def execute_registered_asset(
     asset_id: UUID,
     evidence_storage_id: UUID,
     configuration: Mapping[str, Any],
+    checkpoint_execution_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Verify, inspect, persist evidence and record one Bronze execution."""
     SchemaRegistry().validate(_BRONZE_CONFIG, configuration)
@@ -169,15 +170,26 @@ def execute_registered_asset(
         ("dataris-bronze-operational-v1\0" + before.observed_sha256 + config_identity).encode()
     ).hexdigest()
     with connection_factory() as connection:
-        reusable = registry.find_reusable_processing_execution(
-            connection,
-            asset_id=asset.id,
-            fingerprint=fingerprint,
-            configuration_identity=config_identity,
-        )
-    if (
-        reusable is not None
-        and reusable["result"].get("processing", {}).get("fingerprint", {}).get("reuse_eligibility")
+        if checkpoint_execution_id is not None:
+            reusable = registry.get_processing_execution(connection, checkpoint_execution_id)
+            if (
+                reusable is None
+                or reusable["asset_id"] != asset.id
+                or reusable["fingerprint"] != fingerprint
+                or reusable["configuration_identity"] != config_identity
+                or reusable["status"] != "succeeded"
+            ):
+                reusable = None
+        else:
+            reusable = registry.find_reusable_processing_execution(
+                connection,
+                asset_id=asset.id,
+                fingerprint=fingerprint,
+                configuration_identity=config_identity,
+            )
+    if reusable is not None and (
+        checkpoint_execution_id is not None
+        or reusable["result"].get("processing", {}).get("fingerprint", {}).get("reuse_eligibility")
         == "eligible_for_evaluation"
     ):
         for reference in reusable["evidence_refs"]:

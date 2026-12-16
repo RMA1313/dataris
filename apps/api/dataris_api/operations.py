@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, text, update
 
 from dataris.registry import (
+    application_operation_checkpoints,
     application_operations,
     asset_locations,
     assets,
@@ -313,6 +314,19 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
                 .mappings()
                 .one_or_none()
             )
+        checkpoints = (
+            connection.execute(
+                select(application_operation_checkpoints)
+                .where(application_operation_checkpoints.c.operation_id == operation_id)
+                .order_by(
+                    application_operation_checkpoints.c.attempt.desc(),
+                    application_operation_checkpoints.c.checkpointed_at.desc(),
+                )
+            )
+            .mappings()
+            .all()
+        )
+    checkpoint = checkpoints[0] if checkpoints else None
     return {
         "operation_id": str(row["id"]),
         "status": row["status"],
@@ -322,7 +336,52 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
         "result": dict(execution["result"]) if execution else None,
         "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
         "failure": dict(row["failure"]),
+        "current_checkpoint": _checkpoint_response(checkpoint) if checkpoint else None,
+        "previous_attempts": _attempt_history(checkpoints, row["attempt"]),
+        "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+        "retry_available": row["status"] == "failed",
+        "restart_reason": None
+        if checkpoint
+        else (
+            "No verified processing checkpoint; retry starts at Bronze processing."
+            if row["status"] == "failed"
+            else None
+        ),
     }
+
+
+def _checkpoint_response(checkpoint):
+    return {
+        "attempt": checkpoint["attempt"],
+        "stage": checkpoint["stage"],
+        "execution_id": str(checkpoint["execution_id"]),
+        "input_asset_id": str(checkpoint["input_asset_id"]),
+        "input_sha256": checkpoint["input_sha256"],
+        "configuration_identity": checkpoint["configuration_identity"],
+        "fingerprint": checkpoint["fingerprint"],
+        "committed_progress": dict(checkpoint["committed_progress"]),
+        "verified_outputs": list(checkpoint["verified_outputs"]),
+        "resume_eligible": checkpoint["resume_eligible"],
+        "diagnostics": dict(checkpoint["diagnostics"]),
+        "version": checkpoint["version"],
+        "checkpointed_at": checkpoint["checkpointed_at"].isoformat(),
+    }
+
+
+def _attempt_history(checkpoints, current_attempt):
+    return [
+        {
+            "attempt": item["attempt"],
+            "stage": item["stage"],
+            "execution_id": str(item["execution_id"]),
+            "checkpointed_at": item["checkpointed_at"].isoformat(),
+        }
+        for item in checkpoints
+    ] + [
+        {"attempt": attempt, "checkpoint": None}
+        for attempt in range(1, current_attempt + 1)
+        if all(item["attempt"] != attempt for item in checkpoints)
+    ]
 
 
 @router.get("/workspaces/{workspace_id}/projects/{project_id}/operations")
@@ -343,19 +402,43 @@ def list_operations(workspace_id: UUID, project_id: UUID, request: Request, asse
             .mappings()
             .all()
         )
+        items = [_operation_list_item(connection, row) for row in rows]
+    return {"items": items}
+
+
+def _operation_list_item(connection, row):
+    checkpoints = _operation_checkpoints(connection, row["id"])
     return {
-        "items": [
-            {
-                "operation_id": str(row["id"]),
-                "status": row["status"],
-                "attempt": row["attempt"],
-                "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
-                "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
-                "failure": dict(row["failure"]),
-            }
-            for row in rows
-        ]
+        "operation_id": str(row["id"]),
+        "status": row["status"],
+        "attempt": row["attempt"],
+        "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
+        "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
+        "failure": dict(row["failure"]),
+        "checkpoint": _checkpoint_response(checkpoints[0]) if checkpoints else None,
+        "previous_attempts": _attempt_history(checkpoints, row["attempt"]),
+        "retry_available": row["status"] == "failed",
     }
+
+
+def _operation_checkpoints(connection, operation_id):
+    return (
+        connection.execute(
+            select(application_operation_checkpoints)
+            .where(application_operation_checkpoints.c.operation_id == operation_id)
+            .order_by(
+                application_operation_checkpoints.c.attempt.desc(),
+                application_operation_checkpoints.c.checkpointed_at.desc(),
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+
+def _latest_checkpoint(connection, operation_id):
+    checkpoints = _operation_checkpoints(connection, operation_id)
+    return _checkpoint_response(checkpoints[0]) if checkpoints else None
 
 
 @router.post(
@@ -378,7 +461,6 @@ def redispatch_operation(
                     application_operations.c.id == operation_id,
                     application_operations.c.project_id == project_id,
                     application_operations.c.status == "failed",
-                    application_operations.c.execution_id.is_(None),
                 )
                 .with_for_update()
             )
@@ -386,8 +468,9 @@ def redispatch_operation(
             .one_or_none()
         )
         if operation is None:
-            raise HTTPException(409, "Only unstarted failed submissions can be dispatched again")
+            raise HTTPException(409, "Only failed operations can be retried")
         _authorized_worker(connection, operation)
+        checkpoint = _latest_checkpoint(connection, operation_id)
         connection.execute(
             update(application_operations)
             .where(application_operations.c.id == operation_id)
@@ -413,4 +496,5 @@ def redispatch_operation(
         "operation_id": str(operation_id),
         "status": "queued",
         "airflow_run_id": operation["airflow_run_id"],
+        "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
     }

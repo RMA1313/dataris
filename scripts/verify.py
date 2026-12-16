@@ -22,12 +22,19 @@ from sqlalchemy.exc import SQLAlchemyError
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep every nested `uv run` in the maintained, locked application environment.
-os.environ.setdefault("UV_PROJECT_ENVIRONMENT", str(ROOT / ".venv-app"))
+os.environ["UV_PROJECT_ENVIRONMENT"] = str(ROOT / ".venv-app")
+VERIFY_TEMP_ROOT = ROOT / ".cache" / "verify"
 OWNER_LABEL = "org.dataris.verify.execution"
 PROCESS_LABEL = "org.dataris.verify.process"
 RCLONE_VERSION = "1.76.1"
 DOCKER_TIMEOUT_SECONDS = 30
 READINESS_TIMEOUT_SECONDS = 90
+
+
+def verification_temporary_directory() -> tempfile.TemporaryDirectory[str]:
+    """Keep disposable verification files inside the ignored generated-artifact area."""
+    VERIFY_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(prefix="run-", dir=VERIFY_TEMP_ROOT)
 
 
 def docker_command(
@@ -466,9 +473,7 @@ def recover_abandoned_resources() -> int:
 def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None = None) -> int:
     execution_id = uuid.uuid4().hex
     os.environ["DATARIS_VERIFY_RUN_ID"] = execution_id
-    temporary_directory = (
-        tempfile.TemporaryDirectory(prefix="dataris-verify-") if collect_coverage else None
-    )
+    temporary_directory = verification_temporary_directory() if collect_coverage else None
     try:
         for command in (
             ["uv", "lock", "--check"],
@@ -616,7 +621,7 @@ def main() -> int:
                     else None
                 ),
             )
-        with tempfile.TemporaryDirectory(prefix="dataris-verify-") as directory:
+        with verification_temporary_directory() as directory:
             coverage_path = Path(directory) / ".coverage.offline"
             return pytest_run(
                 "not postgres",
@@ -632,7 +637,7 @@ def main() -> int:
     if mode == "integration":
         if not arguments.coverage:
             return integration(pytest_args)
-        with tempfile.TemporaryDirectory(prefix="dataris-verify-") as directory:
+        with verification_temporary_directory() as directory:
             os.environ["DATARIS_VERIFY_COVERAGE"] = str(Path(directory) / ".coverage.integration")
             return integration(pytest_args)
     return engineering(collect_coverage=True, pytest_args=pytest_args)

@@ -38,7 +38,7 @@ build-backend = "hatchling.build"
 extra-vars = { HATCH_BUILD_CACHE = ".cache/hatch" }
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dataris"]
+packages = ["src/dataris", "apps/api/dataris_api"]
 artifacts = ["src/dataris/migrations/**/*.py", "src/dataris/migrations/alembic.ini"]
 
 [tool.hatch.build.targets.sdist.force-include]
@@ -48,6 +48,7 @@ artifacts = ["src/dataris/migrations/**/*.py", "src/dataris/migrations/alembic.i
 [tool.hatch.build.targets.sdist]
 include = [
     "src/dataris",
+    "apps/api/dataris_api",
     "schemas/*.examples.json",
     "schemas/openlineage-2.0.2.provenance.json",
     "config/demonstrations/m13c/**",

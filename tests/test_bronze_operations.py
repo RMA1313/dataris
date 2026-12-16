@@ -51,6 +51,7 @@ def test_bronze_cli_usage_exposes_execution_and_retrieval() -> None:
     )
     assert result.returncode == 0
     assert "run" in result.stdout and "result" in result.stdout
+    assert "--checkpoint-execution-id" in result.stdout
 
 
 pytestmark = pytest.mark.postgres
@@ -172,6 +173,17 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
             raise RuntimeError("synthetic processing failure")
 
         monkeypatch.setattr(bronze_operations, "process_bronze", fail_processing)
+        checkpoint_reuse = execute_registered_asset(
+            registry,
+            db.connect,
+            asset_id=asset_id,
+            evidence_storage_id=evidence_root_id,
+            configuration=configuration,
+            checkpoint_execution_id=result["execution_id"],
+        )
+        assert checkpoint_reuse["reused"] is True
+        assert checkpoint_reuse["execution_id"] == result["execution_id"]
+        assert checkpoint_reuse["evidence_artifacts"] == result["evidence_artifacts"]
         with pytest.raises(RuntimeError, match="synthetic processing failure"):
             execute_registered_asset(
                 registry,
@@ -198,6 +210,69 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
         )
         assert repeated["execution_id"] != result["execution_id"]
         assert repeated.get("reused", False) is False
+        changed_configuration = {**configuration, "policy_version": "2"}
+        changed_configuration_result = execute_registered_asset(
+            registry,
+            db.connect,
+            asset_id=asset_id,
+            evidence_storage_id=evidence_root_id,
+            configuration=changed_configuration,
+            checkpoint_execution_id=result["execution_id"],
+        )
+        assert changed_configuration_result["execution_id"] != result["execution_id"]
+        assert changed_configuration_result.get("reused", False) is False
+
+        changed_source = input_dir / "changed-observations.csv"
+        changed_source.write_text('"Region","BE0101N1 2024 1"\n"0116",17779\n', encoding="utf-8")
+        changed_asset_id = uuid4()
+        register_existing_file(
+            registry,
+            db.connect,
+            asset_id=changed_asset_id,
+            dataset_id=dataset_id,
+            storage_id=input_root_id,
+            source_path=changed_source,
+            relative_path="changed-observations.csv",
+            provenance_ref="source-record://synthetic-changed-pilot",
+        )
+        changed_input_result = execute_registered_asset(
+            registry,
+            db.connect,
+            asset_id=changed_asset_id,
+            evidence_storage_id=evidence_root_id,
+            configuration=configuration,
+            checkpoint_execution_id=result["execution_id"],
+        )
+        assert changed_input_result["execution_id"] != result["execution_id"]
+        assert changed_input_result.get("reused", False) is False
+
+        evidence_path = evidence_dir / result["evidence_artifacts"][0]["relative_path"]
+        original_evidence = evidence_path.read_bytes()
+        evidence_path.unlink()
+        unavailable_result = execute_registered_asset(
+            registry,
+            db.connect,
+            asset_id=asset_id,
+            evidence_storage_id=evidence_root_id,
+            configuration=configuration,
+            checkpoint_execution_id=result["execution_id"],
+        )
+        assert unavailable_result["execution_id"] != result["execution_id"]
+        assert unavailable_result.get("reused", False) is False
+        evidence_path.write_bytes(original_evidence)
+        evidence_path.write_bytes(b"corrupted checkpoint evidence")
+        corrupted_result = execute_registered_asset(
+            registry,
+            db.connect,
+            asset_id=asset_id,
+            evidence_storage_id=evidence_root_id,
+            configuration=configuration,
+            checkpoint_execution_id=result["execution_id"],
+        )
+        assert corrupted_result["execution_id"] != result["execution_id"]
+        assert corrupted_result.get("reused", False) is False
+        evidence_path.write_bytes(original_evidence)
+
         sampled_configuration = {
             **configuration,
             "limits": {"max_scan_rows": 1, "max_scan_bytes": 10000},

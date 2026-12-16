@@ -18,6 +18,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Index,
+    Integer,
     MetaData,
     String,
     Table,
@@ -775,6 +776,57 @@ application_operations = Table(
     ),
     CheckConstraint("attempt >= 0", name="ck_application_operations_attempt"),
     Index("ix_application_operations_project_created", "project_id", "created_at"),
+)
+application_operation_checkpoints = Table(
+    "application_operation_checkpoints",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "operation_id",
+        Uuid(as_uuid=True),
+        ForeignKey("application_operations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("attempt", BigInteger, nullable=False),
+    Column(
+        "execution_id",
+        Uuid(as_uuid=True),
+        ForeignKey("processing_executions.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("stage", String(64), nullable=False),
+    Column(
+        "input_asset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("assets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("input_sha256", String(64), nullable=False),
+    Column("configuration_identity", String(64), nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("committed_progress", JSONB, nullable=False),
+    Column("verified_outputs", JSONB, nullable=False),
+    Column("resume_eligible", Boolean, nullable=False),
+    Column("diagnostics", JSONB, nullable=False, server_default="{}"),
+    Column("version", Integer, nullable=False, server_default="1"),
+    Column("checkpointed_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint(
+        "operation_id", "attempt", "stage", name="uq_operation_checkpoint_attempt_stage"
+    ),
+    CheckConstraint("attempt > 0", name="ck_operation_checkpoint_attempt"),
+    CheckConstraint("input_sha256 ~ '^[a-f0-9]{64}$'", name="ck_operation_checkpoint_input_sha256"),
+    CheckConstraint(
+        "configuration_identity ~ '^[a-f0-9]{64}$'", name="ck_operation_checkpoint_config_sha256"
+    ),
+    CheckConstraint(
+        "fingerprint ~ '^[a-f0-9]{64}$'", name="ck_operation_checkpoint_fingerprint_sha256"
+    ),
+    Index(
+        "ix_operation_checkpoints_operation",
+        "operation_id",
+        "attempt",
+        "checkpointed_at",
+    ),
 )
 layer_acceptance_decisions = Table(
     "layer_acceptance_decisions",
