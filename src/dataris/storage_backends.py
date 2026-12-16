@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import shutil
+import socket
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -159,6 +161,20 @@ class ResolvedAsset:
             raise StorageAccessError("Registered asset exceeds materialization byte limit")
         temporary_root.mkdir(parents=True, exist_ok=True)
         owner = Path(tempfile.mkdtemp(prefix="dataris-materialize-", dir=temporary_root))
+        owner_manifest = owner / ".dataris-owner.json"
+        owner_manifest.write_text(
+            json.dumps(
+                {
+                    "operation_id": owner.name.removeprefix("dataris-materialize-"),
+                    "asset_id": str(self.asset.id),
+                    "location_id": str(self.location.id),
+                    "owner_pid": os.getpid(),
+                    "owner_host": socket.gethostname(),
+                },
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
         filename = self.asset.original_filename
         if not isinstance(filename, str) or not filename or Path(filename).name != filename:
             filename = "asset"

@@ -679,6 +679,7 @@ def get_entity(
                         "storage_id",
                         "availability",
                         "integrity_status",
+                        "verification",
                         "created_at",
                         "updated_at",
                     )
@@ -988,9 +989,13 @@ def preview_asset(
                 "state": "unavailable",
                 "reason": "Preview processing exceeded its time limit.",
             }
-        if not prefix_only and config["type"] == "object_storage" and (
-            observed.observed_sha256 != expected
-            or observed.observed_byte_size != context["byte_size"]
+        if (
+            not prefix_only
+            and config["type"] == "object_storage"
+            and (
+                observed.observed_sha256 != expected
+                or observed.observed_byte_size != context["byte_size"]
+            )
         ):
             return {
                 "state": "unavailable",

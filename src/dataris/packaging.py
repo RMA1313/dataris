@@ -330,9 +330,7 @@ def _inspect_source(
                         destination.write(block)
                         digest.update(block)
                 if size != expected_size or digest.hexdigest() != expected_hash:
-                    raise PackageError(
-                        "Registered source failed packaging integrity verification"
-                    )
+                    raise PackageError("Registered source failed packaging integrity verification")
                 retained_owner = Path(
                     tempfile.mkdtemp(prefix="dataris-package-source-copy-", dir=temp_root)
                 )

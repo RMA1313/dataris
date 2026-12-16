@@ -21,6 +21,8 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 ROOT = Path(__file__).resolve().parents[1]
+# Keep every nested `uv run` in the maintained, locked application environment.
+os.environ.setdefault("UV_PROJECT_ENVIRONMENT", str(ROOT / ".venv-app"))
 OWNER_LABEL = "org.dataris.verify.execution"
 PROCESS_LABEL = "org.dataris.verify.process"
 RCLONE_VERSION = "1.76.1"

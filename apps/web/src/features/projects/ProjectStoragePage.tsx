@@ -41,6 +41,7 @@ export function ProjectStoragePage() {
   const [validation, setValidation] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [adminError, setAdminError] = useState('')
+  const [recoveryReport, setRecoveryReport] = useState('')
 
   async function save(path: string, body: unknown) {
     setBusy(true); setMessage('')
@@ -63,6 +64,33 @@ export function ProjectStoragePage() {
       const result = await response.json() as { status: string; capacity: { state: string; free_bytes?: number } }
       setValidation((current) => ({ ...current, [rootId]: result.capacity.free_bytes === undefined ? 'Connected · capacity unknown' : `Connected · ${result.capacity.free_bytes.toLocaleString()} bytes free` }))
     } catch (error) { setValidation((current) => ({ ...current, [rootId]: error instanceof Error ? error.message : 'Connectivity validation failed.' })) } finally { setBusy(false) }
+  }
+
+  async function recover(dryRun: boolean) {
+    setBusy(true)
+    try {
+      const response = await fetch(`/api/v1${prefix}/recovery`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() },
+        body: JSON.stringify({ dry_run: dryRun }),
+      })
+      if (!response.ok) throw new Error('Storage recovery inspection failed or is not authorized.')
+      setRecoveryReport(JSON.stringify(await response.json(), null, 2))
+      await quota.refetch()
+    } catch (error) { setRecoveryReport(error instanceof Error ? error.message : 'Recovery failed.') } finally { setBusy(false) }
+  }
+
+  async function recoverWorkspaces(dryRun: boolean) {
+    setBusy(true)
+    try {
+      const response = await fetch(`/api/v1/workspaces/${workspaceId}/storage/recovery/materializations`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() },
+        body: JSON.stringify({ dry_run: dryRun }),
+      })
+      if (!response.ok) throw new Error('Materialization recovery requires workspace administration.')
+      setRecoveryReport(JSON.stringify(await response.json(), null, 2))
+    } catch (error) { setAdminError(error instanceof Error ? error.message : 'Materialization recovery failed.') } finally { setBusy(false) }
   }
 
   const roots = query.data?.items ?? []
@@ -91,6 +119,7 @@ export function ProjectStoragePage() {
         <button className="ui-button ui-button-default">Save quota</button>
       </form>
     </section>
+    <section className="catalog-section"><h2>Recovery diagnostics</h2><p>Inspection identifies active operations with confirmed stopped owner processes. Unknown or active owners remain untouched. Retries restart transfer work and are not resumable byte streams.</p><button className="ui-button ui-button-secondary" disabled={busy} onClick={() => void recover(true)}>Inspect project recovery</button><button className="ui-button ui-button-secondary" disabled={busy} onClick={() => void recover(false)}>Reconcile confirmed abandoned operations</button>{recoveryReport && <pre role="status">{recoveryReport}</pre>}</section>
     <section className="catalog-section"><h2>Registered storage roots</h2>
       {registered.isLoading && <p>Loading registered roots…</p>}{registered.error && <p role="alert">{registered.error.message}</p>}
       {registered.data?.items.length ? <ul>{registered.data.items.map((root) => <li key={root.id}>{root.role} · {root.type} · {root.id} · {root.capabilities.mode} · {root.enabled ? 'enabled' : 'inactive'} <button className="ui-button ui-button-secondary" disabled={busy} onClick={() => void fetch(`/api/v1/workspaces/${workspaceId}/storage/registered/${root.id}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: JSON.stringify({ enabled: !root.enabled }) }).then((response) => { if (!response.ok) throw new Error('Storage root could not be updated.'); return registered.refetch() }).catch((error: unknown) => setAdminError(error instanceof Error ? error.message : 'Storage update failed.'))}>{root.enabled ? 'Deactivate' : 'Enable'}</button></li>)}</ul> : <p>No registered roots are visible.</p>}
@@ -98,7 +127,7 @@ export function ProjectStoragePage() {
         <h3>Register root</h3><label>Backend<select name="type"><option value="local_filesystem">Local filesystem</option><option value="network_filesystem">Mounted filesystem</option><option value="object_storage">S3 compatible object storage</option><option value="rclone_remote">rclone transfer only</option></select></label>
         <label>Role<select name="role">{['preserved_data','derived_outputs','temporary_workspace','archive'].map((value) => <option key={value}>{value}</option>)}</select></label>
         <label>Absolute root path or S3 bucket<input name="root" required /></label><label>rclone remote<input name="remote" /></label><label>Region (S3)<input name="region" defaultValue="us-east-1" /></label><button className="ui-button ui-button-default">Register storage</button>
-      </form>{adminError && <p role="alert">{adminError}</p>}
+      </form><button className="ui-button ui-button-secondary" disabled={busy} onClick={() => void recoverWorkspaces(true)}>Inspect abandoned materializations</button><button className="ui-button ui-button-secondary" disabled={busy} onClick={() => void recoverWorkspaces(false)}>Remove confirmed abandoned materializations</button>{adminError && <p role="alert">{adminError}</p>}
     </section>
     {message && <p role="status">{message}</p>}
   </main>

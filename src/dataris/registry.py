@@ -568,6 +568,8 @@ project_storage_reservations = Table(
     Column("actual_bytes", BigInteger),
     Column("asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")),
     Column("state", String(16), nullable=False),
+    Column("owner_pid", BigInteger),
+    Column("owner_host", String(255)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("project_id", "operation_id", name="uq_project_storage_reservation_operation"),
@@ -582,6 +584,52 @@ project_storage_reservations = Table(
         "(state = 'committed' AND actual_bytes IS NOT NULL AND asset_id IS NOT NULL) "
         "OR (state <> 'committed' AND actual_bytes IS NULL AND asset_id IS NULL)",
         name="ck_project_storage_reservation_commit_evidence",
+    ),
+)
+storage_transfers = Table(
+    "storage_transfers",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column(
+        "source_location_id",
+        Uuid(as_uuid=True),
+        ForeignKey("asset_locations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "destination_storage_id",
+        Uuid(as_uuid=True),
+        ForeignKey("storage_roots.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("destination_path", String(4096), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("attempts", BigInteger, nullable=False, server_default="0"),
+    Column("owner_pid", BigInteger),
+    Column("owner_host", String(255)),
+    Column("integrity", JSONB, nullable=False, server_default="{}"),
+    Column("recovery", JSONB, nullable=False, server_default="{}"),
+    Column(
+        "destination_location_id",
+        Uuid(as_uuid=True),
+        ForeignKey("asset_locations.id", ondelete="RESTRICT"),
+    ),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("kind IN ('replicate','relocate')", name="ck_storage_transfer_kind"),
+    CheckConstraint(
+        "status IN ('pending','running','failed','verified','completed')",
+        name="ck_storage_transfer_status",
     ),
 )
 acquisitions = Table(

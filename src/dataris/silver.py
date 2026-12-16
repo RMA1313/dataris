@@ -1029,17 +1029,21 @@ def execute_silver(
         output_owner = tempfile.TemporaryDirectory(
             prefix=f"dataris-silver-{execution_id.hex}-", dir=temp_root
         )
-        destination = Path(output_owner.name) / Path(rel).name
+        if output_owner is None:
+            raise RuntimeError("Remote Silver output requires an owned temporary directory")
+        output_directory: Path | None = Path(output_owner.name)
+        destination = output_directory / Path(rel).name
         destination.touch(exist_ok=False)
     else:
         output_owner = None
+        output_directory = None
         destination = resolve_local_path(target, rel, allow_missing=True)
         destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".stage-" + execution_id.hex)
     evidence_rel = f"silver/{execution_id}.json"
     evidence_path = (
-        (Path(output_owner.name) / Path(evidence_rel).name)
-        if remote_output
+        output_directory / Path(evidence_rel).name
+        if output_directory is not None
         else resolve_local_path(target, evidence_rel, allow_missing=True)
     )
     evidence_tmp: Path | None = None

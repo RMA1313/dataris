@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import socket
 from uuid import uuid4
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from dataris.asset_registry import StorageRootRecord
 from dataris.local_storage import StorageAccessError
 from dataris.storage_backends import S3StorageBackend, capabilities_for
+from dataris.storage_lifecycle import recover_materialization_directories
 from dataris.validation import SchemaRegistry
 
 
@@ -75,3 +78,32 @@ def test_rclone_storage_contract_is_transfer_only_and_schema_compatible() -> Non
     invalid = {**root, "root": {"uri": "s3://bucket/path", "remote": "archive"}}
     with pytest.raises(ValueError, match="pattern"):
         SchemaRegistry().validate("https://dataris.invalid/schemas/storage.schema.json", invalid)
+
+
+def test_materialization_recovery_uses_operation_owner_and_preserves_unknown(tmp_path, monkeypatch):
+    dead = tmp_path / "dataris-materialize-dead"
+    active = tmp_path / "dataris-materialize-active"
+    unknown = tmp_path / "dataris-materialize-unknown"
+    for path in (dead, active, unknown):
+        path.mkdir()
+    (dead / ".dataris-owner.json").write_text(
+        json.dumps({"operation_id": "dead", "owner_pid": 123, "owner_host": socket.gethostname()}),
+        encoding="utf-8",
+    )
+    (dead / "payload.csv").write_bytes(b"synthetic")
+    (active / ".dataris-owner.json").write_text(
+        json.dumps(
+            {"operation_id": "active", "owner_pid": 456, "owner_host": socket.gethostname()}
+        ),
+        encoding="utf-8",
+    )
+    (unknown / "payload.csv").write_bytes(b"unknown ownership")
+
+    monkeypatch.setattr("dataris.storage_lifecycle._owner_process_stopped", lambda pid: pid == 123)
+    planned = recover_materialization_directories(tmp_path, dry_run=True)
+    assert [item["operation_id"] for item in planned] == ["dead"]
+    assert dead.exists() and active.exists() and unknown.exists()
+    recovered = recover_materialization_directories(tmp_path, dry_run=False)
+    assert recovered == planned
+    assert not dead.exists()
+    assert active.exists() and unknown.exists()

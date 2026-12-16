@@ -217,9 +217,7 @@ def discard_staged_file(root: StorageRootRecord, staged: StagedAsset) -> None:
         from dataris.configuration import materialization_settings
 
         temporary_root, _ = materialization_settings()
-        expected = (
-            temporary_root / "dataris-staging" / str(root.id) / str(staged.operation_id)
-        )
+        expected = temporary_root / "dataris-staging" / str(root.id) / str(staged.operation_id)
     else:
         expected = _configured_root(root) / ".dataris-staging" / str(staged.operation_id)
     try:
@@ -559,6 +557,11 @@ def _safe_destination(root: StorageRootRecord, relative_path: str) -> Path:
     if candidate.is_symlink():
         raise StorageAccessError("Destination cannot be a symlink")
     return candidate
+
+
+def prepare_local_destination(root: StorageRootRecord, relative_path: str) -> Path:
+    """Create contained destination parents and reject symlink based escapes."""
+    return _safe_destination(root, relative_path)
 
 
 def _create_contained_parents(base: Path, parent: Path) -> None:

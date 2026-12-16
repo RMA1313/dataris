@@ -725,18 +725,27 @@ def _persist(
                     "relative_path": rel,
                     "availability": "available",
                     "integrity_status": "unverified" if remote else "verified",
-                    **({} if remote else {"verification": {
-                        "observed_sha256": digest,
-                        "observed_byte_size": len(artifact_bytes),
-                        "verified_at": completed.isoformat(),
-                        "evidence_ref": f"quality:{execution_id}",
-                    }}),
+                    **(
+                        {}
+                        if remote
+                        else {
+                            "verification": {
+                                "observed_sha256": digest,
+                                "observed_byte_size": len(artifact_bytes),
+                                "verified_at": completed.isoformat(),
+                                "evidence_ref": f"quality:{execution_id}",
+                            }
+                        }
+                    ),
                 },
             )
         if remote and staged is not None:
             finalize_staged_asset(
-                registry, connection_factory, asset_id=asset_id,
-                location_id=location_id, staged=staged,
+                registry,
+                connection_factory,
+                asset_id=asset_id,
+                location_id=location_id,
+                staged=staged,
             )
     except Exception:
         if path is not None:

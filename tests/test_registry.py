@@ -5,10 +5,12 @@ import hashlib
 import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,11 +43,15 @@ from dataris.registry import (
     distributions,
     external_identifiers,
     project_datasets,
+    project_storage_locations,
+    projects,
     registry_identities,
     registry_metadata_for_schema,
     source_collectors,
     source_datasets,
+    storage_transfers,
 )
+from dataris.storage_lifecycle import reconcile_project_operations, transfer_asset
 from dataris.web_acquisition import acquire_selected_candidate
 
 pytestmark = pytest.mark.postgres
@@ -760,6 +766,307 @@ def test_inspection_persists_location_scoped_integrity_evidence(tmp_path: Path) 
             locations = asset_registry.list_locations(connection, asset_id)
             assert len(locations) == 1 and locations[0].id == location_id
             assert locations[0].integrity_status == "corrupted"
+    finally:
+        engine.dispose()
+        base_engine.dispose()
+
+
+def test_storage_lifecycle_replicates_verifies_retries_and_relocates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = os.environ.get("DATARIS_TEST_S3_ENDPOINT")
+    if not endpoint:
+        pytest.skip("requires an explicitly configured disposable S3-compatible endpoint")
+    import boto3
+    from botocore.config import Config
+
+    access_name, secret_name = "DATARIS_TEST_S3_ACCESS", "DATARIS_TEST_S3_SECRET"
+    monkeypatch.setenv(access_name, os.environ.get(access_name, "dataris-test-access"))
+    monkeypatch.setenv(secret_name, os.environ.get(secret_name, "dataris-test-secret"))
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        region_name="us-east-1",
+        aws_access_key_id=os.environ[access_name],
+        aws_secret_access_key=os.environ[secret_name],
+        config=Config(s3={"addressing_style": "path"}),
+    )
+    engine, base_engine, _schema = _postgres_engine(tmp_path)
+    registry = AssetRegistry()
+    project_id, dataset_id, asset_id = uuid4(), uuid4(), uuid4()
+    content = b"synthetic lifecycle payload\n"
+    digest = hashlib.sha256(content).hexdigest()
+    source_root = tmp_path / "source"
+    local_replica = tmp_path / "local-replica"
+    local_relocation = tmp_path / "local-relocation"
+    for root in (source_root, local_replica, local_relocation):
+        root.mkdir()
+    source_path = source_root / "payload.csv"
+    source_path.write_bytes(content)
+    root_ids = [uuid4(), uuid4(), uuid4(), uuid4()]
+    bucket = f"dataris-r03c-{uuid4().hex[:16]}"
+    s3.create_bucket(Bucket=bucket)
+
+    def local_root(identity: UUID, path: Path) -> dict[str, Any]:
+        return {
+            "contract_version": "1.0",
+            "storage_id": str(identity),
+            "type": "local_filesystem",
+            "role": "preserved_data",
+            "root": {"uri": str(path)},
+            "access": {"read": "allowed", "write": "allowed"},
+            "capacity": {"minimum_free_bytes": 0},
+            "availability": "required",
+        }
+
+    def s3_root(identity: UUID, prefix: str) -> dict[str, Any]:
+        return {
+            "contract_version": "1.0",
+            "storage_id": str(identity),
+            "type": "object_storage",
+            "role": "preserved_data",
+            "root": {
+                "uri": f"s3://{bucket}/{prefix}",
+                "bucket": bucket,
+                "prefix": prefix,
+                "region": "us-east-1",
+                "endpoint_url": endpoint,
+                "access_key_environment_variable": access_name,
+                "secret_key_environment_variable": secret_name,
+            },
+            "access": {"read": "allowed", "write": "allowed"},
+            "capacity": {"minimum_free_bytes": 0},
+            "availability": "required",
+        }
+
+    locations = [uuid4(), uuid4(), uuid4(), uuid4()]
+    try:
+        with engine.begin() as connection:
+            Registry().register(connection, "dataset", _dataset(str(dataset_id)))
+            connection.execute(registry_identities.insert().values(id=project_id, kind="project"))
+            connection.execute(
+                projects.insert().values(
+                    id=project_id, name="Synthetic transfer project", configuration={}
+                )
+            )
+            for document in (
+                local_root(root_ids[0], source_root),
+                local_root(root_ids[1], local_replica),
+                s3_root(root_ids[2], "first"),
+                s3_root(root_ids[3], "second"),
+            ):
+                registry.register_storage_root(connection, document)
+            registry.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(asset_id),
+                    "dataset_ref": str(dataset_id),
+                    "role": "original",
+                    "original_filename": "payload.csv",
+                    "media_type": "text/csv",
+                    "byte_size": len(content),
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": digest,
+                        "observed_byte_size": len(content),
+                        "verified_at": datetime.now(UTC).isoformat(),
+                        "verification_evidence_ref": "synthetic://r03c/verified",
+                    },
+                    "provenance_refs": ["synthetic://r03c/input"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            registry.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(locations[0]),
+                    "asset_ref": str(asset_id),
+                    "storage_ref": str(root_ids[0]),
+                    "relative_path": "payload.csv",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "verified_at": datetime.now(UTC).isoformat(),
+                        "evidence_ref": "synthetic://r03c/location",
+                        "observed_sha256": digest,
+                        "observed_byte_size": len(content),
+                    },
+                },
+            )
+            for identity in root_ids:
+                connection.execute(
+                    project_storage_locations.insert().values(
+                        project_id=project_id, storage_id=identity
+                    )
+                )
+        permitted = set(root_ids)
+        operation_ids = [uuid4() for _ in range(6)]
+        local_to_s3 = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=locations[0],
+            destination_storage_id=root_ids[2],
+            destination_path="replica/payload.csv",
+            allowed_storage_ids=permitted,
+            operation_id=operation_ids[0],
+        )
+        s3_to_local = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=local_to_s3["destination_location_id"],
+            destination_storage_id=root_ids[1],
+            destination_path="payload.csv",
+            allowed_storage_ids=permitted,
+            operation_id=operation_ids[1],
+        )
+        s3_to_s3 = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=local_to_s3["destination_location_id"],
+            destination_storage_id=root_ids[3],
+            destination_path="replica/payload.csv",
+            allowed_storage_ids=permitted,
+            operation_id=operation_ids[2],
+        )
+        s3.put_object(Bucket=bucket, Key="second/recovered/payload.csv", Body=content)
+        reconciled = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=locations[0],
+            destination_storage_id=root_ids[3],
+            destination_path="recovered/payload.csv",
+            allowed_storage_ids=permitted,
+            operation_id=operation_ids[5],
+        )
+        conflict_path = local_replica / "occupied.csv"
+        conflict_path.write_bytes(b"preserve existing object")
+        try:
+            transfer_asset(
+                registry,
+                engine.connect,
+                project_id=project_id,
+                asset_id=asset_id,
+                source_location_id=locations[0],
+                destination_storage_id=root_ids[1],
+                destination_path="occupied.csv",
+                allowed_storage_ids=permitted,
+                operation_id=operation_ids[3],
+            )
+        except StorageAccessError:
+            pass
+        else:
+            pytest.fail("replication overwrote a conflicting destination")
+        conflict_path.unlink()
+        retried = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=locations[0],
+            destination_storage_id=root_ids[1],
+            destination_path="occupied.csv",
+            allowed_storage_ids=permitted,
+            operation_id=operation_ids[3],
+        )
+        relocated = transfer_asset(
+            registry,
+            engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=locations[0],
+            destination_storage_id=root_ids[1],
+            destination_path="relocated.csv",
+            allowed_storage_ids=permitted,
+            relocate=True,
+            operation_id=operation_ids[4],
+        )
+        assert (
+            local_to_s3["status"]
+            == s3_to_local["status"]
+            == s3_to_s3["status"]
+            == reconciled["status"]
+            == "verified"
+        )
+        assert retried["attempts"] == 2 and retried["status"] == "verified"
+        assert relocated["status"] == "completed"
+        assert not source_path.exists()
+        interrupted_id = uuid4()
+        with engine.begin() as connection:
+            connection.execute(
+                storage_transfers.insert().values(
+                    id=interrupted_id,
+                    project_id=project_id,
+                    asset_id=asset_id,
+                    source_location_id=locations[0],
+                    destination_storage_id=root_ids[1],
+                    destination_path="interrupted.csv",
+                    kind="replicate",
+                    status="running",
+                    attempts=1,
+                    owner_pid=987654321,
+                    owner_host=socket.gethostname(),
+                )
+            )
+
+        monkeypatch.setattr("dataris.storage_lifecycle._owner_process_stopped", lambda _pid: True)
+        with engine.begin() as connection:
+            plan = reconcile_project_operations(connection, project_id, dry_run=True)
+            assert {item["id"] for item in plan["candidates"]} == {str(interrupted_id)}
+            assert (
+                connection.execute(
+                    select(storage_transfers.c.status).where(
+                        storage_transfers.c.id == interrupted_id
+                    )
+                ).scalar_one()
+                == "running"
+            )
+        with engine.begin() as connection:
+            recovered = reconcile_project_operations(connection, project_id, dry_run=False)
+            assert {item["id"] for item in recovered["candidates"]} == {str(interrupted_id)}
+        with engine.connect() as connection:
+            asset = registry.get_asset(connection, asset_id)
+            persisted_locations = registry.list_locations(connection, asset_id)
+            states = connection.execute(
+                select(
+                    storage_transfers.c.id,
+                    storage_transfers.c.status,
+                    storage_transfers.c.integrity,
+                )
+                .where(storage_transfers.c.project_id == project_id)
+                .order_by(storage_transfers.c.id)
+            ).all()
+        assert asset is not None and asset.id == asset_id
+        assert {
+            item.integrity_status
+            for item in persisted_locations
+            if item.availability == "available"
+        } == {"verified"}
+        assert {record[2]["sha256"] for record in states if record[2]} == {digest}
+        print(
+            json.dumps(
+                {
+                    "asset_id": str(asset_id),
+                    "sha256": digest,
+                    "operations": [{"id": str(row[0]), "status": row[1]} for row in states],
+                    "location_count": len(persisted_locations),
+                    "relocation_source_removed": not source_path.exists(),
+                    "recovered_interrupted_operation": str(interrupted_id),
+                },
+                sort_keys=True,
+            )
+        )
     finally:
         engine.dispose()
         base_engine.dispose()

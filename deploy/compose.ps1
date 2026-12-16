@@ -294,7 +294,7 @@ switch ($Action) {
         if (-not $ApiPort) { $ApiPort = '8010' }
         $env:DATARIS_API_ORIGIN = "http://127.0.0.1:$ApiPort"
         Push-Location (Join-Path $RepositoryRoot 'apps/web')
-        try { & npm run verify:m14c -- --persistence-check; if ($LASTEXITCODE -ne 0) { throw 'Persistent authenticated browser acceptance failed.' } }
+        try { & npm run verify:m14c -- --persistence-check --storage-lifecycle-check; if ($LASTEXITCODE -ne 0) { throw 'Persistent authenticated browser acceptance failed.' } }
         finally { Pop-Location }
     }
     'verify-full' { & uv run --locked --group test python scripts/verify.py full; if ($LASTEXITCODE -ne 0) { throw 'FULL verification failed.' } }

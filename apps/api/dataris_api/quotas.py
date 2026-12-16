@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import socket
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
@@ -98,6 +100,8 @@ def reserve(connection, project_id: UUID, operation_id: str, purpose: str, amoun
             purpose=purpose,
             reserved_bytes=amount,
             state="active",
+            owner_pid=os.getpid(),
+            owner_host=socket.gethostname(),
         )
     )
     return identity

@@ -286,7 +286,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0017_storage_quotas"
+                == "0018_storage_transfers"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -330,6 +330,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "project_storage_locations",
                 "project_storage_quotas",
                 "project_storage_reservations",
+                "storage_transfers",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -400,7 +401,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0017_storage_quotas"
+            assert revision == "0018_storage_transfers"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -412,6 +413,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             assert {"project_storage_quotas", "project_storage_reservations"} <= set(
                 inspector.get_table_names(schema=schema)
             )
+            assert "storage_transfers" in inspector.get_table_names(schema=schema)
             assert "enabled" in {
                 column["name"] for column in inspector.get_columns("storage_roots", schema=schema)
             }
@@ -484,7 +486,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 40
+            assert rows == 41
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

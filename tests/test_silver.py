@@ -1069,6 +1069,7 @@ def test_silver_cli_is_exposed():
     assert parsed.silver_command == "run"
 
 
+@pytest.mark.postgres
 def test_registered_silver_quality_enforces_storage_allowlist(tmp_path: Path):
     from test_silver import _postgres_engine, _registered_input
 
@@ -1106,9 +1107,7 @@ def test_registered_silver_quality_enforces_storage_allowlist(tmp_path: Path):
                     "kind": "silver_quality",
                     "policy_ref": "urn:test:allowlist",
                     "policy_version": "1",
-                    "rules": [
-                        {"rule_ref": "required-code", "kind": "required", "target": "code"}
-                    ],
+                    "rules": [{"rule_ref": "required-code", "kind": "required", "target": "code"}],
                 },
                 allowed_storage_ids={uuid4()},
             )
@@ -1122,9 +1121,7 @@ def test_registered_silver_quality_enforces_storage_allowlist(tmp_path: Path):
                 "kind": "silver_quality",
                 "policy_ref": "urn:test:allowlist",
                 "policy_version": "1",
-                "rules": [
-                    {"rule_ref": "required-code", "kind": "required", "target": "code"}
-                ],
+                "rules": [{"rule_ref": "required-code", "kind": "required", "target": "code"}],
             },
             allowed_storage_ids={output_id},
         )

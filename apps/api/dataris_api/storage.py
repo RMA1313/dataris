@@ -12,13 +12,23 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from dataris.asset_registry import AssetRegistry, StorageRootRecord, storage_roots
+from dataris.configuration import materialization_settings
 from dataris.local_storage import resolve_local_path
 from dataris.registry import (
+    asset_locations,
+    assets,
+    project_datasets,
     project_storage_locations,
     project_storage_policies,
     project_storage_quotas,
+    storage_transfers,
 )
 from dataris.storage_backends import S3StorageBackend, capabilities_for
+from dataris.storage_lifecycle import (
+    reconcile_project_operations,
+    recover_materialization_directories,
+    transfer_asset,
+)
 
 from .authorization import allowed
 from .catalog import _authorized_project
@@ -56,6 +66,18 @@ class QuotaConfiguration(BaseModel):
     quota_bytes: int = Field(ge=0)
     operation_limit_bytes: int = Field(ge=0)
     temporary_limit_bytes: int = Field(ge=0)
+
+
+class StorageTransferRequest(BaseModel):
+    source_location_id: UUID
+    destination_storage_id: UUID
+    destination_path: str = Field(min_length=1, max_length=4096)
+    operation_id: UUID = Field(default_factory=uuid4)
+    relocate: bool = False
+
+
+class RecoveryRequest(BaseModel):
+    dry_run: bool = True
 
 
 def authenticate_request(request: Request) -> None:
@@ -325,6 +347,7 @@ def list_project_storage(workspace_id: UUID, project_id: UUID, request: Request)
                 "id": str(row["id"]),
                 "type": row["storage_type"],
                 "role": row["role"],
+                "active": row["enabled"],
                 "configuration": _safe_configuration(row["configuration"]),
                 "selected_for": row["purpose"],
                 "capabilities": capabilities_for(
@@ -509,6 +532,138 @@ def validate_storage_location(
         "status": "available",
         "capabilities": capabilities.__dict__,
         "capacity": capacity,
+    }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/storage/assets/{asset_id}/transfers")
+def create_storage_transfer(
+    workspace_id: UUID,
+    project_id: UUID,
+    asset_id: UUID,
+    body: StorageTransferRequest,
+    request: Request,
+):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit_project(connection, actor, workspace_id, project_id)
+        asset = connection.execute(
+            select(assets.c.id).where(
+                assets.c.id == asset_id,
+                assets.c.dataset_id.in_(
+                    select(project_datasets.c.dataset_id).where(
+                        project_datasets.c.project_id == project_id,
+                        project_datasets.c.enabled.is_(True),
+                    )
+                ),
+            )
+        ).scalar_one_or_none()
+        if asset is None:
+            raise HTTPException(404, "Asset not found")
+        allowed_ids = set(
+            connection.execute(
+                select(project_storage_locations.c.storage_id).where(
+                    project_storage_locations.c.project_id == project_id
+                )
+            ).scalars()
+        )
+        source = (
+            connection.execute(
+                select(asset_locations).where(
+                    asset_locations.c.id == body.source_location_id,
+                    asset_locations.c.asset_id == asset_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if source is None or source["storage_id"] not in allowed_ids:
+            raise HTTPException(404, "Asset location not found")
+        if body.destination_storage_id not in allowed_ids:
+            raise HTTPException(404, "Destination storage not authorized")
+    try:
+        result = transfer_asset(
+            AssetRegistry(),
+            request.app.state.engine.connect,
+            project_id=project_id,
+            asset_id=asset_id,
+            source_location_id=body.source_location_id,
+            destination_storage_id=body.destination_storage_id,
+            destination_path=body.destination_path,
+            allowed_storage_ids=allowed_ids,
+            relocate=body.relocate,
+            operation_id=body.operation_id,
+        )
+    except Exception as error:
+        raise HTTPException(409, "Verified storage transfer could not be completed") from error
+    return _transfer_payload(result)
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/storage/transfers")
+def list_storage_transfers(workspace_id: UUID, project_id: UUID, request: Request):
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        rows = connection.execute(
+            select(storage_transfers)
+            .where(storage_transfers.c.project_id == project_id)
+            .order_by(storage_transfers.c.created_at.desc())
+            .limit(100)
+        ).mappings()
+        return [_transfer_payload(row) for row in rows]
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/storage/recovery")
+def recover_project_storage(
+    workspace_id: UUID, project_id: UUID, body: RecoveryRequest, request: Request
+):
+    actor = request.state.session["user_id"]
+    if not body.dry_run and not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit_project(connection, actor, workspace_id, project_id)
+        return reconcile_project_operations(connection, project_id, dry_run=body.dry_run)
+
+
+@router.post("/workspaces/{workspace_id}/storage/recovery/materializations")
+def recover_materializations(workspace_id: UUID, body: RecoveryRequest, request: Request):
+    actor = request.state.session["user_id"]
+    if not body.dry_run and not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _storage_admin(connection, actor, workspace_id)
+    temporary_root, _ = materialization_settings()
+    diagnostics = recover_materialization_directories(temporary_root, dry_run=body.dry_run)
+    return {
+        "dry_run": body.dry_run,
+        "orphaned_materializations": [
+            {"operation_id": item["operation_id"]} for item in diagnostics
+        ],
+    }
+
+
+def _transfer_payload(row) -> dict:
+    visible = {
+        "id",
+        "project_id",
+        "asset_id",
+        "source_location_id",
+        "destination_storage_id",
+        "destination_path",
+        "kind",
+        "status",
+        "attempts",
+        "integrity",
+        "recovery",
+        "destination_location_id",
+        "created_at",
+        "updated_at",
+    }
+    return {
+        key: (str(value) if isinstance(value, UUID) else value)
+        for key, value in row.items()
+        if key in visible
     }
 
 

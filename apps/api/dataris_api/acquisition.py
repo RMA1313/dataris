@@ -30,6 +30,7 @@ from dataris.registry import (
     project_storage_policies,
     sources,
 )
+from dataris.storage_lifecycle import operation_liveness_lock
 
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
@@ -158,6 +159,14 @@ async def upload_asset(
     filename = _safe_filename(file.filename or "upload.bin")
     media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     staging = create_staging_file(root, operation_id=operation_id)
+    operation_lock = operation_liveness_lock(request.app.state.engine.connect, operation_id)
+    try:
+        operation_lock.__enter__()
+    except Exception:
+        with request.app.state.engine.begin() as connection:
+            settle(connection, reservation_id, 0, commit=False)
+        discard_staged_file(root, staging)
+        raise
     registered = False
     try:
         size = 0
@@ -277,7 +286,10 @@ async def upload_asset(
             discard_staged_file(root, staging)
         raise
     finally:
-        await file.close()
+        try:
+            await file.close()
+        finally:
+            operation_lock.__exit__(None, None, None)
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/acquisitions/url", status_code=501)

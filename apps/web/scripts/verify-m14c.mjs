@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { chromium } from '@playwright/test'
@@ -10,8 +11,11 @@ const credentialPath = resolve('../../airflow/.identity/credentials.json')
 const credentials = JSON.parse(await readFile(credentialPath, 'utf8'))
 const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
 const persistenceCheck = process.argv.includes('--persistence-check')
+const storageLifecycleCheck = process.argv.includes('--storage-lifecycle-check')
 const artifacts = resolve('artifacts/m14c')
+const storageArtifacts = resolve('artifacts/storage-lifecycle')
 await mkdir(artifacts, { recursive: true })
+await mkdir(storageArtifacts, { recursive: true })
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
 
@@ -66,6 +70,111 @@ async function createProject(page, workspaceId, name) {
   return match[1]
 }
 
+async function verifyStorageLifecycle(page) {
+  const workspaceId = await createWorkspace(page, `Storage lifecycle ${stamp}`)
+  const projectId = await createProject(page, workspaceId, `Storage journey ${stamp}`)
+  const sourcePath = `/var/lib/dataris/storage/browser-acceptance-${stamp}/source`
+  const destinationPath = `/var/lib/dataris/storage/browser-acceptance-${stamp}/destination`
+  execFileSync('docker', ['exec', 'dataris-api-1', 'mkdir', '-p', sourcePath, destinationPath], { stdio: 'inherit' })
+  const datasetId = crypto.randomUUID()
+  const dataset = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets`, 'POST', {
+    document: { contract_version: '1.0', id: datasetId, kind: 'dataset', name: `Synthetic lifecycle dataset ${stamp}` },
+  })
+  assert.equal(dataset.status, 201, JSON.stringify(dataset.body))
+
+  const rootConfiguration = (uri) => ({
+    root: { uri },
+    access: { read: 'allowed', write: 'allowed' },
+    capacity: { minimum_free_bytes: 0 },
+    availability: 'required',
+  })
+  const sourceStorageId = crypto.randomUUID()
+  const destinationStorageId = crypto.randomUUID()
+  for (const [storageId, uri] of [[sourceStorageId, sourcePath], [destinationStorageId, destinationPath]]) {
+    const registered = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/storage/registered`, 'POST', {
+      storage_id: storageId,
+      type: 'local_filesystem',
+      role: 'preserved_data',
+      configuration: rootConfiguration(uri),
+    })
+    assert.equal(registered.status, 201, JSON.stringify(registered.body))
+  }
+  const allowedRoots = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/storage/locations`, 'PUT', {
+    storage_ids: [sourceStorageId, destinationStorageId],
+  })
+  assert.equal(allowedRoots.status, 200, JSON.stringify(allowedRoots.body))
+  const policy = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/storage/policies`, 'PUT', {
+    purpose: 'preserved_data',
+    storage_id: sourceStorageId,
+  })
+  assert.equal(policy.status, 200, JSON.stringify(policy.body))
+  const quota = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/storage/quota`, 'PUT', {
+    quota_bytes: 4096,
+    operation_limit_bytes: 2048,
+    temporary_limit_bytes: 1024,
+  })
+  assert.equal(quota.status, 200, JSON.stringify(quota.body))
+
+  const payload = 'record,value\nsynthetic,7\n'
+  const uploaded = await page.evaluate(async ({ path, datasetId, payload }) => {
+    const csrf = decodeURIComponent(document.cookie.split('; ').find((part) => part.startsWith('dataris_csrf='))?.split('=').slice(1).join('=') ?? '')
+    const form = new FormData()
+    form.set('dataset_id', datasetId)
+    form.set('description', 'Synthetic browser replication acceptance')
+    form.set('file', new File([payload], 'browser-payload.csv', { type: 'text/csv' }))
+    const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf }, body: form })
+    return { status: response.status, body: await response.json() }
+  }, { path: `/api/v1/workspaces/${workspaceId}/projects/${projectId}/acquisitions/upload`, datasetId, payload })
+  assert.equal(uploaded.status, 200, JSON.stringify(uploaded.body))
+  const assetId = uploaded.body.asset_id
+  const expectedSha256 = createHash('sha256').update(payload).digest('hex')
+  assert.equal(uploaded.body.sha256, expectedSha256)
+  const finalized = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${assetId}`)
+  assert.equal(finalized.status, 200, JSON.stringify(finalized.body))
+  assert.equal(finalized.body.locations[0].integrity_status, 'verified')
+  assert.equal(finalized.body.locations[0].storage_id, sourceStorageId)
+  await page.goto(`${webOrigin}/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${assetId}`)
+  await page.getByRole('heading', { name: 'Replication and relocation' }).waitFor()
+  await page.getByLabel('Verified source location').selectOption(uploaded.body.location_id)
+  await page.getByLabel('Authorized destination').selectOption(destinationStorageId)
+  await page.getByLabel('Destination relative path').fill('replica.csv')
+  await page.getByRole('button', { name: 'Replicate' }).click()
+  const replicationMessage = page.getByRole('status').filter({ hasText: /Operation .* verified/ })
+  await replicationMessage.waitFor({ timeout: 15_000 })
+  const persistedReplication = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/storage/transfers`)
+  assert.equal(persistedReplication.status, 200)
+  const replication = persistedReplication.body.find((item) => item.asset_id === assetId && item.kind === 'replicate')
+  assert.ok(replication)
+  assert.equal(replication.integrity.sha256, expectedSha256)
+  assert.equal(replication.status, 'verified')
+  await page.screenshot({ path: resolve(storageArtifacts, 'replication-verified.png'), fullPage: true })
+
+  await page.getByLabel('Destination relative path').fill('relocated.csv')
+  await page.getByRole('button', { name: 'Relocate' }).click()
+  await page.getByRole('status').filter({ hasText: /Operation .* completed/ }).waitFor({ timeout: 15_000 })
+  const persistedRelocation = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/storage/transfers`)
+  const relocation = persistedRelocation.body.find((item) => item.asset_id === assetId && item.kind === 'relocate')
+  assert.ok(relocation)
+  assert.equal(relocation.status, 'completed')
+  assert.equal(relocation.integrity.sha256, expectedSha256)
+  const details = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${assetId}`)
+  assert.equal(details.body.id, assetId)
+  assert.equal(details.body.integrity.observed_sha256, expectedSha256)
+  assert.ok(details.body.locations.some((item) => item.availability === 'deleted'))
+  assert.ok(details.body.locations.some((item) => item.availability === 'available' && item.integrity_status === 'verified'))
+  await page.screenshot({ path: resolve(storageArtifacts, 'relocation-completed.png'), fullPage: true })
+  console.log(JSON.stringify({
+    workspace_id: workspaceId,
+    project_id: projectId,
+    asset_id: assetId,
+    sha256: expectedSha256,
+    replication_operation_id: replication.id,
+    relocation_operation_id: relocation.id,
+    replication_state: replication.status,
+    relocation_state: relocation.status,
+  }))
+}
+
 async function signOut(page) {
   const currentSession = (await page.context().cookies(apiOrigin))
     .find((cookie) => cookie.name === 'dataris_session')?.value
@@ -95,6 +204,15 @@ try {
   await memberContext.close()
   if (persistenceCheck) {
     console.log('PASS persisted Keycloak identity and workspace data after restart with a new session')
+    if (storageLifecycleCheck) {
+      const adminContext = await browser.newContext()
+      const adminPage = await adminContext.newPage()
+      await signIn(adminPage, credentials.users.administrator.username, credentials.users.administrator.password)
+      await verifyStorageLifecycle(adminPage)
+      await signOut(adminPage)
+      await adminContext.close()
+      console.log('PASS browser replication and relocation through the existing asset detail page')
+    }
   } else {
   console.log('PASS Keycloak authentication created a real unprivileged second application identity')
 
@@ -177,7 +295,7 @@ try {
   const archived = await applicationRequest(adminPage, `/api/v1/workspaces/${workspaceA}/projects/${projectA}`)
   assert.equal(archived.status, 404)
   const preserved = execFileSync('docker', [
-    'exec', 'dataris-public-pilot-postgres-1', 'psql', '-U', 'dataris_pilot', '-d', 'dataris_pilot', '-Atc',
+    'exec', 'dataris-postgres-1', 'psql', '-U', 'dataris_pilot', '-d', 'dataris_pilot', '-Atc',
     `SELECT count(*) || ':' || (SELECT status FROM application_workspace_projects WHERE workspace_id='${workspaceA}' AND project_id='${projectA}') FROM projects WHERE id='${projectA}'`,
   ], { encoding: 'utf8' }).trim()
   assert.equal(preserved, '1:archived', 'archival must preserve the canonical registry project and history row')

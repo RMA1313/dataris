@@ -78,7 +78,7 @@ class _Registry:
     def list_locations(self, connection, asset_id):
         from types import SimpleNamespace
 
-        return [SimpleNamespace(integrity_status="verified", id=uuid4())]
+        return [SimpleNamespace(integrity_status="verified", availability="available", id=uuid4())]
 
     def load_inspection_context(self, connection_factory, location_id):
         from types import SimpleNamespace

@@ -5,7 +5,6 @@ import json
 import os
 import subprocess
 import sys
-from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -68,7 +67,6 @@ def package_assets(tmp_path: Path):
     engine, base_engine = _postgres_engine(tmp_path)
     registry = AssetRegistry()
     storage_id = UUID("01890f3e-7b2c-7abc-8def-012345678901")
-    remote_storage_id = UUID("00000000-0000-4000-8000-000000000001")
     source_root = tmp_path / "source-root"
     source_root.mkdir()
     bodies = {"first.csv": b"id,value\r\n001,exact\r\n", "second.bin": b"\x00original\xff"}
@@ -93,26 +91,6 @@ def package_assets(tmp_path: Path):
                 "availability": "required",
             },
         )
-        remote_configuration = {
-            "contract_version": "1.0",
-            "storage_id": str(remote_storage_id),
-            "type": "object_storage",
-            "role": "preserved_data",
-            "root": {
-                "uri": "s3://package-fixture",
-                "bucket": "package-fixture",
-                "region": "us-east-1",
-                "endpoint_url": os.environ.get("DATARIS_TEST_S3_ENDPOINT", "http://127.0.0.1:9"),
-                "access_key_environment_variable": "DATARIS_TEST_S3_ACCESS",
-                "secret_key_environment_variable": "DATARIS_TEST_S3_SECRET",
-                "prefix": "package",
-            },
-            "access": {"read": "allowed", "write": "denied"},
-            "capacity": {"minimum_free_bytes": 0},
-            "availability": "required",
-            "access_boundary_ref": "urn:dataris:test:owned-package-fixture",
-        }
-        registry.register_storage_root(connection, remote_configuration)
         for filename, body in bodies.items():
             identity_index = len(asset_ids)
             asset_id = UUID(f"01890f3e-7b2c-7abc-8def-01234567890{identity_index + 2}")
@@ -120,23 +98,6 @@ def package_assets(tmp_path: Path):
             asset_ids.append(asset_id)
             local_path = filename
             (source_root / filename).write_bytes(body)
-            if identity_index == 0 and os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
-                import boto3
-                from botocore.config import Config
-
-                s3_client = boto3.client(
-                    "s3",
-                    endpoint_url=os.environ["DATARIS_TEST_S3_ENDPOINT"],
-                    region_name="us-east-1",
-                    aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris"),
-                    aws_secret_access_key=os.environ.get(
-                        "DATARIS_TEST_S3_SECRET", "dataris-test-secret"
-                    ),
-                    config=Config(s3={"addressing_style": "path"}),
-                )
-                with suppress(s3_client.exceptions.BucketAlreadyOwnedByYou):
-                    s3_client.create_bucket(Bucket="package-fixture")
-                s3_client.put_object(Bucket="package-fixture", Key="package/first.csv", Body=body)
             digest = hashlib.sha256(body).hexdigest()
             registry.register_asset(
                 connection,
@@ -183,27 +144,6 @@ def package_assets(tmp_path: Path):
                     },
                 },
             )
-            if identity_index == 0 and os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
-                remote_location_id = uuid4()
-                registry.register_location(
-                    connection,
-                    {
-                        "contract_version": "1.0",
-                        "location_id": str(remote_location_id),
-                        "asset_ref": str(asset_id),
-                        "storage_ref": str(remote_storage_id),
-                        "relative_path": "first.csv",
-                        "availability": "available",
-                        "integrity_status": "verified",
-                        "verification": {
-                            "verified_at": now,
-                            "evidence_ref": f"test://{remote_location_id}/verification",
-                            "observed_sha256": digest,
-                            "observed_byte_size": len(body),
-                        },
-                    },
-                )
-
     yield engine, base_engine, registry, tuple(asset_ids), bodies, source_root
     schema_name = engine.get_execution_options()["schema_translate_map"][None]
     with base_engine.begin() as connection:

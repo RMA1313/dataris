@@ -1,20 +1,23 @@
 from __future__ import annotations
 
 import os
+import socket
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
 from dataris_api.quotas import reserve, settle, usage
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, text, update
 
 from dataris.registry import (
     assets,
     project_storage_quotas,
+    project_storage_reservations,
     projects,
     registry_identities,
 )
+from dataris.storage_lifecycle import reconcile_project_operations
 
 
 @pytest.mark.postgres
@@ -78,7 +81,7 @@ def test_project_storage_quota_reservations_are_serialized_and_idempotent():
 
 @pytest.mark.postgres
 @pytest.mark.skipif(not os.environ.get("DATARIS_TEST_DSN"), reason="requires isolated PostgreSQL")
-def test_reservation_retries_commit_once_and_release_unused_bytes():
+def test_reservation_retries_commit_once_and_release_unused_bytes(monkeypatch: pytest.MonkeyPatch):
     engine = create_engine(os.environ["DATARIS_TEST_DSN"])
     project_id = uuid4()
     schema = f"quota_test_{uuid4().hex}"
@@ -137,6 +140,19 @@ def test_reservation_retries_commit_once_and_release_unused_bytes():
             reserve(connection, project_id, "too-large", "temporary_workspace", 21)
         unused = reserve(connection, project_id, "unused", "temporary_workspace", 20)
         settle(connection, unused, 0, commit=False)
+        assert usage(connection, project_id)["reserved_bytes"] == 0
+        abandoned = reserve(connection, project_id, "abandoned", "temporary_workspace", 15)
+        connection.execute(
+            update(project_storage_reservations)
+            .where(project_storage_reservations.c.id == abandoned)
+            .values(owner_pid=987654321, owner_host=socket.gethostname())
+        )
+
+        monkeypatch.setattr("dataris.storage_lifecycle._owner_process_stopped", lambda _pid: True)
+        plan = reconcile_project_operations(connection, project_id, dry_run=True)
+        assert {item["id"] for item in plan["candidates"]} == {str(abandoned)}
+        assert usage(connection, project_id)["reserved_bytes"] == 15
+        reconcile_project_operations(connection, project_id, dry_run=False)
         assert usage(connection, project_id)["reserved_bytes"] == 0
     finally:
         if connection is not None and not connection.closed:

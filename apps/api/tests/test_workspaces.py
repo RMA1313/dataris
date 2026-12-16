@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import socket
+import subprocess
+import sys
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -26,11 +29,12 @@ from dataris_api.identity import (
     workspace_projects,
     workspaces,
 )
+from dataris_api.quotas import reserve
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
 
-from dataris.registry import registry_metadata
+from dataris.registry import project_storage_reservations, registry_metadata
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -302,10 +306,65 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert created_project.status_code == 201, created_project.text
         project_id = created_project.json()["id"]
+        quota_response = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/quota",
+            json={
+                "quota_bytes": 4096,
+                "operation_limit_bytes": 2048,
+                "temporary_limit_bytes": 1024,
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert quota_response.status_code == 200, quota_response.text
+        with workspace_engine.begin() as connection:
+            abandoned_reservation = reserve(
+                connection,
+                uuid.UUID(project_id),
+                "synthetic-abandoned-operation",
+                "preserved_data",
+                17,
+            )
+        stopped = subprocess.Popen([sys.executable, "-c", "pass"])
+        stopped.wait(timeout=10)
+        with workspace_engine.begin() as connection:
+            connection.execute(
+                update(project_storage_reservations)
+                .where(project_storage_reservations.c.id == abandoned_reservation)
+                .values(owner_pid=stopped.pid, owner_host=socket.gethostname())
+            )
+        recovery_url = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/recovery"
+        recovery_plan = client.post(recovery_url, json={"dry_run": True})
+        assert recovery_plan.status_code == 200, recovery_plan.text
+        assert recovery_plan.json()["candidates"] == [
+            {"kind": "reservation", "id": str(abandoned_reservation)}
+        ]
+        with workspace_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.id == abandoned_reservation
+                    )
+                ).scalar_one()
+                == "active"
+            )
+        recovery_applied = client.post(
+            recovery_url, json={"dry_run": False}, headers={"X-CSRF-Token": csrf}
+        )
+        assert recovery_applied.status_code == 200, recovery_applied.text
+        with workspace_engine.connect() as connection:
+            assert (
+                connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.id == abandoned_reservation
+                    )
+                ).scalar_one()
+                == "released"
+            )
         from dataris.asset_registry import AssetRegistry
 
         first_storage_id, other_storage_id = uuid.uuid4(), uuid.uuid4()
         remote_storage_id = uuid.uuid4()
+        preview_bucket = f"dataris-preview-{uuid.uuid4().hex[:16]}"
         first_root = tmp_path / "project-storage-one"
         other_root = tmp_path / "project-storage-two"
         first_root.mkdir()
@@ -316,8 +375,8 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             "type": "object_storage",
             "role": "preserved_data",
             "root": {
-                "uri": "s3://catalog-preview",
-                "bucket": "catalog-preview",
+                "uri": f"s3://{preview_bucket}",
+                "bucket": preview_bucket,
                 "region": "us-east-1",
                 "endpoint_url": os.environ.get("DATARIS_TEST_S3_ENDPOINT", "http://127.0.0.1:9"),
                 "access_key_environment_variable": "DATARIS_TEST_S3_ACCESS",
@@ -331,14 +390,15 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         }
         remote_output_id = uuid.uuid4()
         remote_asset_id, remote_location_id = uuid.uuid4(), uuid.uuid4()
+        acquisition_bucket = f"dataris-acquisition-{uuid.uuid4().hex[:16]}"
         remote_output_config = {
             **remote_config,
             "storage_id": str(remote_output_id),
             "role": "preserved_data",
             "root": {
                 **remote_config["root"],
-                "uri": "s3://catalog-acquisition",
-                "bucket": "catalog-acquisition",
+                "uri": f"s3://{acquisition_bucket}",
+                "bucket": acquisition_bucket,
                 "prefix": "acquisition",
             },
             "access": {"read": "allowed", "write": "allowed"},
@@ -360,13 +420,13 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             config=Config(s3={"addressing_style": "path"}),
         )
         if os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
-            s3_client.create_bucket(Bucket="catalog-preview")
-            s3_client.create_bucket(Bucket="catalog-acquisition")
+            s3_client.create_bucket(Bucket=preview_bucket)
+            s3_client.create_bucket(Bucket=acquisition_bucket)
             parquet_path = tmp_path / "remote-preview.parquet"
             pq.write_table(pa.table({"year": [2022, 2023], "value": [1.25, 2.5]}), parquet_path)
             remote_content = parquet_path.read_bytes()
             s3_client.put_object(
-                Bucket="catalog-preview", Key="preview/data.parquet", Body=remote_content
+                Bucket=preview_bucket, Key="preview/data.parquet", Body=remote_content
             )
         with workspace_engine.begin() as connection:
             registry = AssetRegistry()
@@ -492,7 +552,7 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         remote_staging_prefix = "acquisition/.dataris-staging/"
         assert not s3_client.list_objects_v2(
-            Bucket="catalog-acquisition", Prefix=remote_staging_prefix
+            Bucket=acquisition_bucket, Prefix=remote_staging_prefix
         ).get("Contents")
         first_location_id = uuid.UUID(first_upload.json()["location_id"])
         from dataris.registry import asset_locations
@@ -869,6 +929,19 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert second_project.status_code == 201, second_project.text
         second_project_id = second_project.json()["id"]
+        cross_project_transfer = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
+            f"/storage/assets/{remote_asset_id}/transfers",
+            json={
+                "source_location_id": str(remote_location_id),
+                "destination_storage_id": str(remote_output_id),
+                "destination_path": "unauthorized-copy.parquet",
+                "operation_id": str(uuid.uuid4()),
+                "relocate": False,
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert cross_project_transfer.status_code == 404
         assert (
             not client.get(
                 f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
@@ -973,6 +1046,21 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             "can_update": False,
             "can_read_asset_content": False,
         }
+        assert (
+            client.post(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+                f"/storage/assets/{remote_asset_id}/transfers",
+                json={
+                    "source_location_id": str(remote_location_id),
+                    "destination_storage_id": str(remote_output_id),
+                    "destination_path": "unauthorized-copy.parquet",
+                    "operation_id": str(uuid.uuid4()),
+                    "relocate": False,
+                },
+                headers={"X-CSRF-Token": _other_csrf},
+            ).status_code
+            == 404
+        )
         assert (
             client.get(
                 f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets?q=Retained&offset=0&limit=1"
