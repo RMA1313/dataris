@@ -55,6 +55,9 @@ services:
       DATARIS_SESSION_SECRET: ${DATARIS_SESSION_SECRET:?Set DATARIS_SESSION_SECRET in an ignored environment file}
       DATARIS_COOKIE_SECURE: ${DATARIS_COOKIE_SECURE:-false}
       DATARIS_ALLOWED_ORIGINS: ${DATARIS_ALLOWED_ORIGINS:-${DATARIS_PUBLIC_ORIGIN:-http://127.0.0.1:8088}}
+      DATARIS_AIRFLOW_API_ORIGIN: http://airflow-api-server:8080
+      DATARIS_AIRFLOW_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      DATARIS_AIRFLOW_PASSWORD_FILE: /run/secrets/airflow-passwords.json
     depends_on:
       postgres:
         condition: service_healthy
@@ -71,6 +74,7 @@ services:
         source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
       - postgres-certificates:/run/certificates:ro
+      - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/airflow-passwords.json:ro
     read_only: true
     tmpfs:
       - /tmp
@@ -219,7 +223,7 @@ services:
       dockerfile: airflow/Dockerfile
     user: "999:0"
     entrypoint: /bin/bash
-    command: -c "airflow db migrate && airflow pools set dataris_io 1 'Dataris filesystem and registry operations'"
+    command: -c "airflow db migrate && airflow pools set dataris_io 1 'Dataris filesystem and registry operations' && airflow pools set dataris_application 2 'Application Bronze acceptance concurrency limit'"
     environment: &airflow-environment
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager

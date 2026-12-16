@@ -28,6 +28,9 @@ class ApplicationSettings:
     allowed_origins: tuple[str, ...] = ("http://127.0.0.1:5173",)
     oidc_metadata_url: str | None = None
     oidc_internal_origin: str | None = None
+    airflow_api_origin: str | None = None
+    airflow_username: str | None = None
+    airflow_password_file: Path | None = None
 
     @classmethod
     def from_environment(cls) -> ApplicationSettings:
@@ -149,4 +152,9 @@ class ApplicationSettings:
             origins,
             metadata_url,
             internal_origin,
+            os.environ.get("DATARIS_AIRFLOW_API_ORIGIN"),
+            os.environ.get("DATARIS_AIRFLOW_USERNAME"),
+            Path(os.environ["DATARIS_AIRFLOW_PASSWORD_FILE"])
+            if os.environ.get("DATARIS_AIRFLOW_PASSWORD_FILE")
+            else None,
         )

@@ -225,6 +225,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
     schema: str | None = None
     empty_schema: str | None = None
     preserved_schema: str | None = None
+    operations_schema: str | None = None
     try:
         schema = f"migration_test_{uuid.uuid4().hex}"
         with engine.begin() as connection:
@@ -248,9 +249,11 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         empty_schema = f"migration_empty_{uuid.uuid4().hex}"
         preserved_schema = f"migration_0005_{uuid.uuid4().hex}"
+        operations_schema = f"migration_operations_{uuid.uuid4().hex}"
         with engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{empty_schema}"'))
             connection.execute(text(f'CREATE SCHEMA "{preserved_schema}"'))
+            connection.execute(text(f'CREATE SCHEMA "{operations_schema}"'))
         environment["DATARIS_DATABASE_SCHEMA"] = preserved_schema
         environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
         result = subprocess.run(
@@ -269,6 +272,105 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 == "0005_assets_storage"
             )
             assert "acquisitions" not in inspect(connection).get_table_names()
+        environment["DATARIS_DATABASE_SCHEMA"] = operations_schema
+        for revision in ("0019_application_operations", "head"):
+            result = subprocess.run(
+                command + ["upgrade", revision], env=environment, capture_output=True, text=True
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '
+                    "VALUES ('550e8400-e29b-41d4-a716-446655440088', 'project')"
+                )
+            )
+            connection.execute(
+                text(
+                    f'INSERT INTO "{operations_schema}".projects (id, name, configuration) '
+                    "VALUES ('550e8400-e29b-41d4-a716-446655440088', 'Synthetic', '{}')"
+                )
+            )
+            connection.execute(
+                text(
+                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '
+                    "VALUES ('550e8400-e29b-41d4-a716-446655440089', 'storage')"
+                )
+            )
+            connection.execute(
+                text(
+                    f'INSERT INTO "{operations_schema}".storage_roots '
+                    "(id, storage_type, role, configuration) "
+                    "VALUES ('550e8400-e29b-41d4-a716-446655440089', "
+                    "'local_filesystem', 'derived_outputs', '{}')"
+                )
+            )
+            connection.execute(
+                text(
+                    f'INSERT INTO "{operations_schema}".project_storage_policies '
+                    "(project_id, purpose, storage_id) VALUES "
+                    "('550e8400-e29b-41d4-a716-446655440088', 'preserved_data', "
+                    "'550e8400-e29b-41d4-a716-446655440089')"
+                )
+            )
+        result = subprocess.run(
+            command + ["upgrade", "head"], env=environment, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        result = subprocess.run(
+            command + ["upgrade", "head"], env=environment, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        with engine.begin() as connection:
+            existing = connection.execute(
+                text(
+                    f'SELECT purpose, storage_id FROM "{operations_schema}".project_storage_policies '
+                    "WHERE project_id = '550e8400-e29b-41d4-a716-446655440088'"
+                )
+            ).one()
+            assert existing.purpose == "preserved_data"
+            assert str(existing.storage_id) == "550e8400-e29b-41d4-a716-446655440089"
+            assert (
+                connection.execute(
+                    text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')
+                ).scalar_one()
+                == "0020_storage_purposes"
+            )
+            for purpose in (
+                "derived_outputs",
+                "temporary_workspace",
+                "archive",
+                "bronze_outputs",
+                "silver_outputs",
+                "gold_outputs",
+                "supporting_evidence",
+                "packages",
+                "delivery",
+            ):
+                connection.execute(
+                    text(
+                        f'INSERT INTO "{operations_schema}".project_storage_policies '
+                        "(project_id, purpose, storage_id) VALUES "
+                        "('550e8400-e29b-41d4-a716-446655440088', :purpose, "
+                        "'550e8400-e29b-41d4-a716-446655440089')"
+                    ),
+                    {"purpose": purpose},
+                )
+            with pytest.raises(Exception, match="check constraint"):
+                nested = connection.begin_nested()
+                connection.execute(
+                    text(
+                        f'INSERT INTO "{operations_schema}".project_storage_policies '
+                        "(project_id, purpose, storage_id) VALUES "
+                        "('550e8400-e29b-41d4-a716-446655440088', 'invalid', "
+                        "'550e8400-e29b-41d4-a716-446655440089')"
+                    )
+                )
+                nested.rollback()
+        operation_drift = subprocess.run(
+            command + ["check"], env=environment, capture_output=True, text=True
+        )
+        assert operation_drift.returncode == 0, operation_drift.stdout + operation_drift.stderr
         environment["DATARIS_DATABASE_SCHEMA"] = empty_schema
         for arguments in (["upgrade", "head"], ["upgrade", "head"]):
             result = subprocess.run(
@@ -286,7 +388,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0018_storage_transfers"
+                == "0020_storage_purposes"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -331,6 +433,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "project_storage_quotas",
                 "project_storage_reservations",
                 "storage_transfers",
+                "application_operations",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -401,7 +504,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0018_storage_transfers"
+            assert revision == "0020_storage_purposes"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -486,7 +589,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 41
+            assert rows == 42
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

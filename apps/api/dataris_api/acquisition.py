@@ -80,7 +80,7 @@ def _safe_filename(value: str) -> str:
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload")
-async def upload_asset(
+def upload_asset(
     workspace_id: UUID,
     project_id: UUID,
     request: Request,
@@ -174,7 +174,7 @@ async def upload_asset(
         if not staging.path.is_file():
             raise HTTPException(503, "Managed upload staging is unavailable")
         with staging.path.open("wb") as destination:
-            while block := await file.read(CHUNK_SIZE):
+            while block := file.file.read(CHUNK_SIZE):
                 if size + len(block) > MAX_UPLOAD_BYTES:
                     raise UploadSizeExceededError
                 if size + len(block) > reserved_bytes:
@@ -286,10 +286,8 @@ async def upload_asset(
             discard_staged_file(root, staging)
         raise
     finally:
-        try:
-            await file.close()
-        finally:
-            operation_lock.__exit__(None, None, None)
+        file.file.close()
+        operation_lock.__exit__(None, None, None)
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/acquisitions/url", status_code=501)

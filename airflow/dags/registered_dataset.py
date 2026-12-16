@@ -611,7 +611,235 @@ def retrieve_publication(workflow_settings: dict[str, Any], **context: Any) -> d
     return {"publication_id": publication_id, "status": publication["status"]}
 
 
+def execute_application_bronze(**context: Any) -> dict[str, Any]:
+    """Resolve a persisted submission and execute only its validated Bronze request."""
+    import shutil
+    import sys
+    from pathlib import Path
+
+    cli = shutil.which("dataris")
+    if cli is None:
+        raise AirflowException("Dataris runtime CLI is unavailable")
+    runtime_packages = Path(cli).resolve().parents[1] / "lib" / "python3.12" / "site-packages"
+    if not runtime_packages.is_dir():
+        raise AirflowException("Dataris runtime package directory is unavailable")
+    sys.path.insert(0, str(runtime_packages))
+    from sqlalchemy import select, update
+
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.registry import (
+        application_operations,
+        assets,
+        project_storage_locations,
+        project_storage_policies,
+        project_storage_reservations,
+        storage_roots,
+    )
+
+    operation_id = context["dag_run"].conf.get("operation_id")
+    if not isinstance(operation_id, str) or len(operation_id) != 36:
+        raise AirflowException("Application operation identity is invalid")
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        with database.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                operation is None
+                or operation["kind"] != "bronze"
+                or operation["status"] not in {"queued", "running"}
+            ):
+                raise AirflowException("Application operation is unavailable")
+            output = connection.execute(
+                select(project_storage_policies.c.storage_id)
+                .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
+                .join(
+                    project_storage_locations,
+                    (
+                        project_storage_locations.c.project_id
+                        == project_storage_policies.c.project_id
+                    )
+                    & (
+                        project_storage_locations.c.storage_id
+                        == project_storage_policies.c.storage_id
+                    ),
+                )
+                .where(
+                    project_storage_policies.c.project_id == operation["project_id"],
+                    project_storage_policies.c.purpose == "bronze_outputs",
+                    storage_roots.c.role == "derived_outputs",
+                    storage_roots.c.enabled.is_(True),
+                )
+            ).scalar_one_or_none()
+            if output != operation["output_storage_id"]:
+                raise AirflowException("Application storage policy changed")
+            authorized = connection.execute(
+                select(application_operations.c.id)
+                .select_from(
+                    application_operations.join(
+                        __import__("dataris.registry", fromlist=["assets"]).assets,
+                        application_operations.c.input_asset_id
+                        == __import__("dataris.registry", fromlist=["assets"]).assets.c.id,
+                    )
+                )
+                .where(
+                    application_operations.c.id == operation["id"],
+                    __import__("dataris.registry", fromlist=["assets"]).assets.c.state
+                    == "finalized",
+                    __import__("dataris.registry", fromlist=["assets"]).assets.c.role == "original",
+                )
+            ).scalar_one_or_none()
+            if authorized is None:
+                raise AirflowException(
+                    "Application input is no longer a registered finalized asset"
+                )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation["id"])
+                .values(
+                    status="running",
+                    attempt=application_operations.c.attempt + 1,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            asset_id = operation["input_asset_id"]
+            output_id = operation["output_storage_id"]
+        result = _run_cli(
+            "bronze",
+            "--database-config",
+            os.environ["DATARIS_DATABASE_CONFIG"],
+            "run",
+            str(asset_id),
+            "--configuration",
+            os.environ["DATARIS_BRONZE_CONFIG"],
+            "--evidence-storage-id",
+            str(output_id),
+        )
+        if result.get("status") != "succeeded":
+            raise AirflowException("Bronze processing did not succeed")
+        evidence = result.get("evidence_artifacts", [])
+        output_ids = [str(item["asset_id"]) for item in evidence if item.get("asset_id")]
+        if not output_ids:
+            raise AirflowException("Bronze processing produced no registered output evidence")
+        with database.begin() as connection:
+            output_rows = (
+                connection.execute(
+                    select(
+                        assets.c.id, assets.c.byte_size, assets.c.state, assets.c.integrity
+                    ).where(assets.c.id.in_(output_ids))
+                )
+                .mappings()
+                .all()
+            )
+            if len(output_rows) != len(output_ids) or any(
+                item["state"] != "finalized" or item["integrity"].get("status") != "verified"
+                for item in output_rows
+            ):
+                raise AirflowException("Bronze evidence is not finalized and integrity verified")
+            reservation = (
+                connection.execute(
+                    select(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.project_id == operation["project_id"],
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "bronze_outputs",
+                    )
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            output_bytes = sum(item["byte_size"] for item in output_rows)
+            if reservation is None or reservation["state"] != "active":
+                raise AirflowException("Bronze output quota reservation is unavailable")
+            if output_bytes > reservation["reserved_bytes"]:
+                raise AirflowException("Bronze output exceeded its reserved quota")
+            connection.execute(
+                update(project_storage_reservations)
+                .where(project_storage_reservations.c.id == reservation["id"])
+                .values(
+                    actual_bytes=output_bytes,
+                    asset_id=output_rows[0]["id"],
+                    state="committed",
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="succeeded",
+                    execution_id=result["execution_id"],
+                    output_asset_ids=output_ids,
+                    failure={},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        return {
+            "operation_id": operation_id,
+            "execution_id": str(result["execution_id"]),
+            "output_asset_ids": output_ids,
+        }
+    except Exception as error:
+        with database.begin() as connection:
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="released",
+                    actual_bytes=None,
+                    asset_id=None,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="failed",
+                    failure={"category": "bronze_execution_failed"},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        raise AirflowException("Application Bronze operation failed") from error
+    finally:
+        database.dispose()
+
+
 settings = _configuration()
+
+with DAG(
+    dag_id="dataris_application_bronze",
+    description="Execute persisted application submitted Bronze operations",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application"],
+) as application_bronze_dag:
+    PythonOperator(
+        task_id="execute_registered_bronze",
+        python_callable=execute_application_bronze,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_bronze"] = application_bronze_dag
 
 
 def _build_dag(settings: dict[str, Any]) -> DAG:

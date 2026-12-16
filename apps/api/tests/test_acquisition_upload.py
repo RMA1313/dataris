@@ -40,3 +40,9 @@ def test_upload_route_requires_authenticated_application_session() -> None:
             files={"file": ("tiny.csv", b"a,b\n1,2\n")},
         )
     assert response.status_code == 503
+
+
+def test_upload_route_uses_fastapi_sync_worker_boundary() -> None:
+    from dataris_api.acquisition import upload_asset
+
+    assert not __import__("inspect").iscoroutinefunction(upload_asset)

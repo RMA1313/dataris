@@ -35,6 +35,7 @@ from .identity import (
     users,
 )
 from .models import HealthResponse, SystemStatusResponse
+from .operations import router as operations_router
 from .status import DatabaseReadiness, StatusService
 from .storage import router as storage_router
 from .workspaces import router as workspace_router
@@ -124,6 +125,7 @@ def create_app(
             if engine is not None:
                 probe = DatabaseReadiness(engine)
         application.state.engine = engine
+        application.state.settings = selected_settings
         application.state.oidc = OIDCClient.from_settings(selected_settings)
         application.state.status_service = StatusService(
             selected_settings.application_version,
@@ -156,6 +158,7 @@ def create_app(
     application.include_router(catalog_router)
     application.include_router(acquisition_router)
     application.include_router(storage_router)
+    application.include_router(operations_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview"):
@@ -257,6 +260,7 @@ def create_app(
         return _authenticated_session(request)
 
     application.state.authenticate_session = authenticate_session
+    application.state.authenticate_session = authenticate_session
     application.state.csrf_valid = _csrf_valid
 
     @application.get("/api/v1/auth/me", tags=["identity"])
@@ -270,13 +274,13 @@ def create_app(
         }
 
     @application.get("/api/v1/auth/permissions", tags=["identity"])
-    async def get_permissions(request: Request):
+    def get_permissions(request: Request):
         session = authenticated(request)
         with request.app.state.engine.begin() as connection:
             return {"permissions": applicable_permissions(connection, session["user_id"])}
 
     @application.get("/api/v1/auth/protected", tags=["authorization"])
-    async def protected(request: Request):
+    def protected(request: Request):
         session = authenticated(request)
         with request.app.state.engine.begin() as connection:
             if not allowed(connection, session["user_id"], "authorization:probe"):
@@ -284,7 +288,7 @@ def create_app(
         return {"authorized": True}
 
     @application.post("/api/v1/auth/logout", tags=["identity"])
-    async def logout(request: Request, response: Response):
+    def logout(request: Request, response: Response):
         session = authenticated(request)
         if not _csrf_valid(request, session):
             raise HTTPException(403, detail="CSRF validation failed")
@@ -302,7 +306,7 @@ def create_app(
         return {"status": "signed_out"}
 
     @application.post("/api/v1/admin/users/{user_id}/roles", tags=["authorization"])
-    async def assign_platform_role(user_id: uuid.UUID, request: Request):
+    def assign_platform_role(user_id: uuid.UUID, request: Request):
         actor = authenticated(request)
         if not _csrf_valid(request, actor):
             raise HTTPException(403, detail="CSRF validation failed")

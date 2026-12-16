@@ -513,7 +513,8 @@ project_storage_policies = Table(
     ),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
-        "purpose IN ('preserved_data','derived_outputs','temporary_workspace','archive')",
+        "purpose IN ('preserved_data','derived_outputs','temporary_workspace','archive',"
+        "'bronze_outputs','silver_outputs','gold_outputs','supporting_evidence','packages','delivery')",
         name="ck_project_storage_policy_purpose",
     ),
 )
@@ -729,6 +730,51 @@ processing_executions = Table(
     CheckConstraint(
         "fingerprint ~ '^[a-f0-9]{64}$'", name="ck_processing_executions_fingerprint_sha256"
     ),
+)
+
+application_operations = Table(
+    "application_operations",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("submitted_by", Uuid(as_uuid=True), nullable=False),
+    Column("kind", String(32), nullable=False),
+    Column(
+        "input_asset_id",
+        Uuid(as_uuid=True),
+        ForeignKey("assets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "output_storage_id",
+        Uuid(as_uuid=True),
+        ForeignKey("storage_roots.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("airflow_run_id", String(250), nullable=False, unique=True),
+    Column("status", String(24), nullable=False),
+    Column("attempt", BigInteger, nullable=False, server_default="0"),
+    Column(
+        "execution_id",
+        Uuid(as_uuid=True),
+        ForeignKey("processing_executions.id", ondelete="RESTRICT"),
+    ),
+    Column("output_asset_ids", JSONB, nullable=False, server_default="[]"),
+    Column("failure", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("kind = 'bronze'", name="ck_application_operations_kind"),
+    CheckConstraint(
+        "status IN ('queued','running','succeeded','failed')",
+        name="ck_application_operations_status",
+    ),
+    CheckConstraint("attempt >= 0", name="ck_application_operations_attempt"),
+    Index("ix_application_operations_project_created", "project_id", "created_at"),
 )
 layer_acceptance_decisions = Table(
     "layer_acceptance_decisions",
