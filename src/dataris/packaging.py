@@ -313,18 +313,34 @@ def _inspect_source(
                 asset_id=asset_id,
                 location_id=location.id,
             )
-            with tempfile.TemporaryDirectory(prefix="dataris-package-source-", dir=temp_root) as owner:
+            with tempfile.TemporaryDirectory(
+                prefix="dataris-package-source-", dir=temp_root
+            ) as owner:
                 owner_path = Path(owner)
-                with resolved.materialize(
-                    temporary_root=owner_path,
-                    max_bytes=max_bytes,
-                    max_disk_bytes=max_bytes,
-                ) as source_path:
-                    retained = owner_path / "verified-source"
-                    shutil.copyfile(source_path, retained)
-                source_path = retained
-            temporary_owner = source_path.parent.parent
-            inspection = inspect_file(source_path)
+                source_path = owner_path / "verified-source"
+                with resolved.open() as origin, source_path.open("xb") as destination:
+                    digest = hashlib.sha256()
+                    size = 0
+                    while block := origin.read(1024 * 1024):
+                        size += len(block)
+                        if size > max_bytes:
+                            raise PackageError(
+                                "Registered source exceeds packaging materialization limit"
+                            )
+                        destination.write(block)
+                        digest.update(block)
+                if size != expected_size or digest.hexdigest() != expected_hash:
+                    raise PackageError(
+                        "Registered source failed packaging integrity verification"
+                    )
+                retained_owner = Path(
+                    tempfile.mkdtemp(prefix="dataris-package-source-copy-", dir=temp_root)
+                )
+                retained_source = retained_owner / "verified-source"
+                shutil.copyfile(source_path, retained_source)
+                source_path = retained_source
+                inspection = inspect_file(source_path)
+                temporary_owner = retained_owner
         else:
             source_path = resolve_local_path(root, location.relative_path)
             inspection = inspect_file(source_path)

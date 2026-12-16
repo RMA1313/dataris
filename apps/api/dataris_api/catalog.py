@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
 import json
 import time
@@ -29,8 +28,8 @@ from dataris.registry import (
     layer_acceptance_decisions,
     processing_executions,
     project_datasets,
-    project_storage_locations,
     project_sources,
+    project_storage_locations,
     publishers,
     source_collectors,
     source_datasets,
@@ -989,15 +988,14 @@ def preview_asset(
                 "state": "unavailable",
                 "reason": "Preview processing exceeded its time limit.",
             }
-        if not prefix_only:
-            if config["type"] == "object_storage" and (
-                observed.observed_sha256 != expected
-                or observed.observed_byte_size != context["byte_size"]
-            ):
-                return {
-                    "state": "unavailable",
-                    "reason": "The asset failed its registered integrity check.",
-                }
+        if not prefix_only and config["type"] == "object_storage" and (
+            observed.observed_sha256 != expected
+            or observed.observed_byte_size != context["byte_size"]
+        ):
+            return {
+                "state": "unavailable",
+                "reason": "The asset failed its registered integrity check.",
+            }
         if "parquet" in media or filename.endswith(".parquet"):
             if prefix_only:
                 return {

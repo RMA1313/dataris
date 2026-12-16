@@ -1,0 +1,204 @@
+{
+  "discovery": {
+    "input_asset_id": "12083f4e-e1d4-4203-b838-784252c259dd",
+    "backend": "object_storage",
+    "access": "bounded integrity-verified materialization",
+    "checksum": "8e13cc8716a0e63a5fbb1d13346f98aaab1d3d42b9cd9138fe05aef39f7276c5",
+    "byte_size": 44,
+    "status": "complete",
+    "structures": 1,
+    "format": "csv",
+    "cleanup": true,
+    "authorization": "allowed registered storage ID"
+  },
+  "profiling": {
+    "input_asset_id": "12083f4e-e1d4-4203-b838-784252c259dd",
+    "backend": "object_storage",
+    "access": "bounded integrity-verified materialization",
+    "checksum": "8e13cc8716a0e63a5fbb1d13346f98aaab1d3d42b9cd9138fe05aef39f7276c5",
+    "byte_size": 44,
+    "status": "complete",
+    "fields": [
+      "year",
+      "value"
+    ],
+    "cleanup": true,
+    "profile_scope": "prefix_sample",
+    "authorization": "allowed registered storage ID"
+  },
+  "quality": {
+    "input_asset_id": "12083f4e-e1d4-4203-b838-784252c259dd",
+    "backend": "object_storage",
+    "access": "bounded integrity-verified materialization",
+    "checksum": "8e13cc8716a0e63a5fbb1d13346f98aaab1d3d42b9cd9138fe05aef39f7276c5",
+    "byte_size": 44,
+    "status": "succeeded",
+    "results": [
+      "pass",
+      "pass"
+    ],
+    "cleanup": true,
+    "authorization": "allowed registered storage ID"
+  },
+  "supporting_evidence": {
+    "input_asset_id": "12083f4e-e1d4-4203-b838-784252c259dd",
+    "output_asset_ids": [
+      "4f24bab6-60eb-4fb2-b107-0f3ea3282266"
+    ],
+    "backend": "local_filesystem",
+    "access": "local output",
+    "status": "succeeded",
+    "checksum": "b4d95fd4db5377a95427915d6cfe022fafb8d99b158cbc5e90a5a03aa115f902",
+    "byte_size": 7739,
+    "authorization": "allowed selected output root",
+    "cleanup": true
+  },
+  "storage_ids": {
+    "s3": "35707f53-a6a0-4663-b44f-1abeaac80b80",
+    "remote_evidence": "945abbf0-04af-4d63-a789-cab227af7323",
+    "silver_input": "51382669-a3d9-403d-ad56-25d32a5d31f9",
+    "source_location": "7814005b-a0f0-440a-a379-e5a8d02d1af7"
+  },
+  "silver_quality": {
+    "input_asset_id": "5374bb87-b556-4345-923a-fab06c813627",
+    "output_asset_ids": [
+      "e2cc7454-f657-4faa-bc07-9c8b78ccd150"
+    ],
+    "backend": "object_storage",
+    "access": "bounded integrity-verified materialization",
+    "status": "assessment persisted; policy result fail",
+    "checksums": {
+      "input": "d7471703aa3b8eb6371ca419ba0166a7a4dcb51688d105afc7a34a2be1761d10",
+      "evidence": "8dce143f3d060e40d6b1b03eb68e6f0a1bf36b4ffe90ffc6a29d2c6803107d87"
+    },
+    "cleanup": true,
+    "authorization": "allowed selected registered storage",
+    "policy_summary": "Synthetic global schema/range policy failed its output schema comparison; assessment persistence succeeded.",
+    "byte_sizes": {
+      "input": 1944,
+      "evidence": 5003
+    },
+    "location_id": "76a0d184-a20c-4789-ba39-ce53808d7791"
+  },
+  "silver_asset_id": "5374bb87-b556-4345-923a-fab06c813627",
+  "silver_location_id": "76a0d184-a20c-4789-ba39-ce53808d7791",
+  "packaging": {
+    "input_asset_ids": [
+      "5374bb87-b556-4345-923a-fab06c813627"
+    ],
+    "backend": "object_storage",
+    "access": "bounded integrity-verified local materialization",
+    "status": "succeeded",
+    "package_path": "packages\\ec9114bcfffc389057caf4dd257088d893a9fb67e2f362be45ad7b7f03a7587a",
+    "package_fingerprint": "ec9114bcfffc389057caf4dd257088d893a9fb67e2f362be45ad7b7f03a7587a",
+    "package_validation": {
+      "valid": true,
+      "fingerprint": "ec9114bcfffc389057caf4dd257088d893a9fb67e2f362be45ad7b7f03a7587a",
+      "resources": 1
+    },
+    "bagit_fixity": true,
+    "resources": [
+      {
+        "dataris:asset_id": "5374bb87-b556-4345-923a-fab06c813627",
+        "dataris:byte_size": 1944,
+        "dataris:provenance_refs": [
+          "asset:12083f4e-e1d4-4203-b838-784252c259dd"
+        ],
+        "dataris:sha256": "d7471703aa3b8eb6371ca419ba0166a7a4dcb51688d105afc7a34a2be1761d10",
+        "mediatype": "application/vnd.apache.parquet",
+        "name": "5374bb87-b556-4345-923a-fab06c813627",
+        "path": "data/5374bb87-b556-4345-923a-fab06c813627/silver.parquet"
+      }
+    ],
+    "cleanup": true
+  },
+  "publication": {
+    "input_package_fingerprint": "ec9114bcfffc389057caf4dd257088d893a9fb67e2f362be45ad7b7f03a7587a",
+    "backend": "local_filesystem",
+    "status": "succeeded",
+    "transfer_completed": true,
+    "integrity_verified": true,
+    "publication_completed": true,
+    "destination_relative_path": "authorized-publication\\4bc7ea7e-3886-4e1b-9a9c-77319db8aa01\\f392958d-28cc-4bc8-9d4c-0182169af1b0\\91ac0925-1f91-5939-a889-aa8182e69224",
+    "acknowledgment": "not_requested"
+  },
+  "s3_publication": {
+    "status": "unsupported",
+    "reason": "S3 publication is unavailable until an exclusive single-writer boundary is established"
+  },
+  "acquisition_output_finalization": {
+    "input_asset_id": "12083f4e-e1d4-4203-b838-784252c259dd",
+    "output_asset_id": "1ad9fe0a-d013-4606-9548-aee1035bba0a",
+    "location_id": "9117f0bb-13e4-4547-a1b6-291a95e3bbdd",
+    "backend": "object_storage",
+    "access": "local staging then conditional remote finalization",
+    "status": "finalized",
+    "sha256": "d0b0a2ebe12daee0cba1810be551c332f5c9ea9925171f3bea1c12bc0424769b",
+    "byte_size": 27,
+    "authorization": "allowed registered destination; source allowlist enforced",
+    "readback": "verified",
+    "cleanup": true
+  },
+  "bronze_evidence_remote": {
+    "status": "unsupported",
+    "reason": "Bronze supporting evidence producer persists locally; no remote finalizer integration"
+  },
+  "catalog_preview": {
+    "input_asset_id": "authenticated route registered remote Parquet asset",
+    "backend": "object_storage",
+    "access": "direct object read after full SHA-256 integrity scan",
+    "status": "succeeded",
+    "columns": [
+      "year",
+      "value"
+    ],
+    "rows": [
+      {
+        "year": 2022,
+        "value": 1.25
+      },
+      {
+        "year": 2023,
+        "value": 2.5
+      }
+    ],
+    "byte_limit": 5242880,
+    "row_limit": 100,
+    "column_limit": 50,
+    "cell_limit": 4096,
+    "authorization": "owner allowed; viewer denied; second project denied by location assignment",
+    "cleanup": "no materialized file; byte buffer released with request",
+    "integrity_validation": "SHA-256 and exact registered byte size",
+    "test_route": "GET /api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/preview"
+  },
+  "authenticated_remote_acquisition": {
+    "input_asset_id": "synthetic multipart upload",
+    "output_asset_id": "API response asset ID captured by test",
+    "backend": "object_storage",
+    "access": "local staging then conditional remote finalization",
+    "status": "finalized",
+    "sha256": "returned and independently matched by finalizer",
+    "byte_size": 18,
+    "authorization": "explicit project preserved_data policy selected; other project denied",
+    "cleanup": "S3 staging prefix empty",
+    "response_byte_size": 18,
+    "response_sha256": "4c2de70254543481d42767f940fccf4d2a159b3a1914752e5a28efc94baf6fc7",
+    "test_route": "POST /api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload"
+  },
+  "focused_verification": {
+    "pytest": "15 passed earlier; Silver allowlist boundary 1 passed after addition",
+    "ruff": "passed",
+    "canonical_ready": "passed; eight canonical services healthy",
+    "browser": "not repeated; no UI code changed"
+  },
+  "silver_allowlist_check": {
+    "unauthorized_storage": "denied before read",
+    "authorized_storage": "allowed; result pass",
+    "cleanup": "passed"
+  },
+  "retention": {
+    "r03_a1_evidence": "preserved",
+    "a2_disposable_service_credentials": "not retained in this JSON",
+    "canonical_services": "healthy"
+  }
+}

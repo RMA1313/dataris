@@ -12,7 +12,14 @@ from uuid import UUID, uuid4
 
 from dataris.bronze import process_bronze
 from dataris.configuration import materialization_settings
-from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
+from dataris.local_storage import (
+    StorageAccessError,
+    create_staging_file,
+    discard_staged_file,
+    finalize_staged_asset,
+    inspect_file,
+    resolve_local_path,
+)
 from dataris.quality import AssessmentContext, QualityRule
 from dataris.registry import RegistryError
 from dataris.storage_backends import S3StorageBackend, open_registered_asset
@@ -273,21 +280,29 @@ def execute_registered_asset(
     )
     temporary: Path | None = None
     destination: Path | None = None
+    staging = None
+    artifact_bytes = json.dumps(
+        processed, sort_keys=True, separators=(",", ":"), default=str
+    ).encode()
     try:
         if not isinstance(configured, str) or not configured:
             raise StorageAccessError("Evidence storage root is not configured")
-        destination = resolve_local_path(root, relative_path, allow_missing=True)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination = resolve_local_path(root, relative_path, allow_missing=True)
-        temporary = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
-        artifact_bytes = json.dumps(
-            processed, sort_keys=True, separators=(",", ":"), default=str
-        ).encode()
-        with temporary.open("xb") as stream:
-            stream.write(artifact_bytes)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, destination)
+        if root.storage_type == "object_storage":
+            staging = create_staging_file(root, operation_id=execution_id)
+            with staging.path.open("wb") as stream:
+                stream.write(artifact_bytes)
+                stream.flush()
+                os.fsync(stream.fileno())
+        else:
+            destination = resolve_local_path(root, relative_path, allow_missing=True)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination = resolve_local_path(root, relative_path, allow_missing=True)
+            temporary = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
+            with temporary.open("xb") as stream:
+                stream.write(artifact_bytes)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, destination)
     except Exception as error:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -301,6 +316,58 @@ def execute_registered_asset(
             completed_at=datetime.now(UTC),
         )
         raise
+    if destination is None and staging is not None:
+        artifact_id, location_id = uuid4(), uuid4()
+        completed_at = datetime.fromisoformat(processed["processing"]["completed_at"])
+        try:
+            with connection_factory() as connection, connection.begin():
+                registry.register_asset(connection, {
+                    "contract_version": "1.0", "asset_id": str(artifact_id),
+                    "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
+                    "role": "supporting_evidence", "original_filename": f"{execution_id}.json",
+                    "media_type": "application/json", "byte_size": len(artifact_bytes),
+                    "integrity": {"status": "unverified", "verification_scope": "none"},
+                    "provenance_refs": [f"asset:{asset.id}", f"processing:{execution_id}"],
+                    "relationships": [], "state": "staging",
+                })
+                registry.register_location(connection, {
+                    "contract_version": "1.0", "location_id": str(location_id),
+                    "asset_ref": str(artifact_id), "storage_ref": str(root.id),
+                    "relative_path": relative_path, "availability": "available",
+                    "integrity_status": "unverified",
+                })
+            result = finalize_staged_asset(
+                registry, connection_factory, asset_id=artifact_id,
+                location_id=location_id, staged=staging,
+            )
+            evidence_ref = {
+                "asset_id": str(artifact_id), "location_id": str(location_id),
+                "storage_id": str(root.id), "relative_path": relative_path,
+                "sha256": result.observed_sha256, "integrity_status": "verified",
+            }
+            status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
+            with connection_factory() as connection, connection.begin():
+                registry.finish_processing_execution_in_transaction(
+                    connection, execution_id, status=status,
+                    stage_outcomes=processed["stages"], evidence_refs=[evidence_ref],
+                    result=processed, completed_at=completed_at,
+                )
+            return {
+                "execution_id": execution_id, "asset_id": asset.id, "status": status,
+                "integrity": processed["integrity"],
+                "measurement_scope": [item["scope"] for item in processed["quality_assessments"]],
+                "evidence_artifacts": [evidence_ref], "result": processed,
+            }
+        except Exception as error:
+            if staging.path.exists():
+                discard_staged_file(root, staging)
+            registry.finish_processing_execution(
+                connection_factory, execution_id, status="failed",
+                stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
+                evidence_refs=[], result={"error_category": type(error).__name__},
+                completed_at=datetime.now(UTC),
+            )
+            raise
     if destination is None:
         raise StorageAccessError("Evidence artifact path was not resolved")
     artifact_hash = hashlib.sha256(artifact_bytes).hexdigest()

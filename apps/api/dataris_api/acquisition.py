@@ -139,7 +139,6 @@ async def upload_asset(
                 .where(
                     project_storage_policies.c.project_id == project_id,
                     project_storage_policies.c.purpose == "preserved_data",
-                    storage_roots.c.storage_type == "local_filesystem",
                     storage_roots.c.role == "preserved_data",
                 )
             )
@@ -148,7 +147,7 @@ async def upload_asset(
         )
         if root_row is None:
             raise HTTPException(
-                409, "This project has no authorized local preserved-data destination"
+                409, "This project has no authorized preserved-data destination"
             )
         root = registry.get_storage_root(connection, root_row["id"])
     if root is None:

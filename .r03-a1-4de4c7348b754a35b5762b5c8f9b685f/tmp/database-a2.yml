@@ -1,0 +1,7 @@
+database:
+  host: 127.0.0.1
+  port: 61218
+  database: dataris_verify
+  username: verify_1877a9db
+  password_secret: DATARIS_POSTGRES_PASSWORD
+  sslmode: disable

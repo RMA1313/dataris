@@ -159,7 +159,12 @@ class ResolvedAsset:
             raise StorageAccessError("Registered asset exceeds materialization byte limit")
         temporary_root.mkdir(parents=True, exist_ok=True)
         owner = Path(tempfile.mkdtemp(prefix="dataris-materialize-", dir=temporary_root))
-        target = owner / "asset"
+        filename = self.asset.original_filename
+        if not isinstance(filename, str) or not filename or Path(filename).name != filename:
+            filename = "asset"
+        if Path(filename).suffix == "":
+            filename += Path(self.location.relative_path).suffix
+        target = owner / filename
         digest, size = hashlib.sha256(), 0
         try:
             with self.open() as source, target.open("xb") as destination:

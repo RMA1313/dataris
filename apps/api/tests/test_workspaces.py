@@ -305,10 +305,70 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         from dataris.asset_registry import AssetRegistry
 
         first_storage_id, other_storage_id = uuid.uuid4(), uuid.uuid4()
+        remote_storage_id = uuid.uuid4()
         first_root = tmp_path / "project-storage-one"
         other_root = tmp_path / "project-storage-two"
         first_root.mkdir()
         other_root.mkdir()
+        remote_config = {
+            "contract_version": "1.0",
+            "storage_id": str(remote_storage_id),
+            "type": "object_storage",
+            "role": "preserved_data",
+            "root": {
+                "uri": "s3://catalog-preview",
+                "bucket": "catalog-preview",
+                "region": "us-east-1",
+                "endpoint_url": os.environ.get("DATARIS_TEST_S3_ENDPOINT", "http://127.0.0.1:9"),
+                "access_key_environment_variable": "DATARIS_TEST_S3_ACCESS",
+                "secret_key_environment_variable": "DATARIS_TEST_S3_SECRET",
+                "prefix": "preview",
+            },
+            "access": {"read": "allowed", "write": "denied"},
+            "capacity": {"minimum_free_bytes": 0},
+            "availability": "required",
+            "access_boundary_ref": "urn:dataris:test:owned-catalog-preview",
+        }
+        remote_output_id = uuid.uuid4()
+        remote_asset_id, remote_location_id = uuid.uuid4(), uuid.uuid4()
+        remote_output_config = {
+            **remote_config,
+            "storage_id": str(remote_output_id),
+            "role": "preserved_data",
+            "root": {
+                **remote_config["root"],
+                "uri": "s3://catalog-acquisition",
+                "bucket": "catalog-acquisition",
+                "prefix": "acquisition",
+            },
+            "access": {"read": "allowed", "write": "allowed"},
+            "access_boundary_ref": "urn:dataris:test:owned-acquisition-output",
+        }
+        remote_content = b"year,value\n2022,1.25\n2023,2.5\n"
+        if os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
+            import boto3
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+            from botocore.config import Config
+
+            s3_client = boto3.client(
+                "s3",
+                endpoint_url=os.environ["DATARIS_TEST_S3_ENDPOINT"],
+                region_name="us-east-1",
+                aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris"),
+                aws_secret_access_key=os.environ.get(
+                    "DATARIS_TEST_S3_SECRET", "dataris-test-secret"
+                ),
+                config=Config(s3={"addressing_style": "path"}),
+            )
+            s3_client.create_bucket(Bucket="catalog-preview")
+            s3_client.create_bucket(Bucket="catalog-acquisition")
+            parquet_path = tmp_path / "remote-preview.parquet"
+            pq.write_table(pa.table({"year": [2022, 2023], "value": [1.25, 2.5]}), parquet_path)
+            remote_content = parquet_path.read_bytes()
+            s3_client.put_object(
+                Bucket="catalog-preview", Key="preview/data.parquet", Body=remote_content
+            )
         with workspace_engine.begin() as connection:
             registry = AssetRegistry()
             for identity, path in ((first_storage_id, first_root), (other_storage_id, other_root)):
@@ -325,9 +385,23 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
                         "availability": "required",
                     },
                 )
+            registry.register_storage_root(connection, remote_config)
+            registry.register_storage_root(connection, remote_output_config)
         permitted = client.put(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/locations",
             json={"storage_ids": [str(first_storage_id)]},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert permitted.status_code == 200, permitted.text
+        permitted = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/locations",
+            json={
+                "storage_ids": [
+                    str(first_storage_id),
+                    str(remote_storage_id),
+                    str(remote_output_id),
+                ]
+            },
             headers={"X-CSRF-Token": csrf},
         )
         assert permitted.status_code == 200, permitted.text
@@ -347,7 +421,9 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage"
         )
         assert storage_view.status_code == 200
-        assert [item["id"] for item in storage_view.json()["items"]] == [str(first_storage_id)]
+        assert {item["id"] for item in storage_view.json()["items"]} == {
+            str(first_storage_id), str(remote_storage_id), str(remote_output_id)
+        }
         assert str(first_root) not in storage_view.text
         connectivity = client.post(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/{first_storage_id}/validate",
@@ -356,6 +432,11 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         assert connectivity.status_code == 200, connectivity.text
         assert connectivity.json()["status"] == "available"
         assert connectivity.json()["capacity"]["free_bytes"] > 0
+        remote_connectivity = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/{remote_storage_id}/validate",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert remote_connectivity.status_code == 200, remote_connectivity.text
         owner_capabilities = client.get(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities"
         )
@@ -389,6 +470,29 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         assert first_upload.status_code == 200, first_upload.text
         assert first_upload.json()["state"] == "finalized"
         assert first_upload.json()["integrity_status"] == "verified"
+        remote_selected = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/policies",
+            json={"purpose": "preserved_data", "storage_id": str(remote_output_id)},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert remote_selected.status_code == 200, remote_selected.text
+        remote_upload = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload",
+            data={"dataset_id": dataset_id},
+            files={"file": ("remote.csv", b"year,value\n2026,11\n", "text/csv")},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert remote_upload.status_code == 200, remote_upload.text
+        assert remote_upload.json()["state"] == "finalized"
+        assert remote_upload.json()["integrity_status"] == "verified"
+        assert remote_upload.json()["byte_size"] == len(b"year,value\n2026,11\n")
+        assert remote_upload.json()["sha256"] == hashlib.sha256(
+            b"year,value\n2026,11\n"
+        ).hexdigest()
+        remote_staging_prefix = "acquisition/.dataris-staging/"
+        assert not s3_client.list_objects_v2(
+            Bucket="catalog-acquisition", Prefix=remote_staging_prefix
+        ).get("Contents")
         first_location_id = uuid.UUID(first_upload.json()["location_id"])
         from dataris.registry import asset_locations
 
@@ -409,6 +513,13 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert second_project_response.status_code == 201, second_project_response.text
         second_project_id = second_project_response.json()["id"]
+        assert client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
+            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}"
+        ).json() == {
+            "state": "unavailable",
+            "reason": "A verified registered location is unavailable.",
+        }
         assert (
             client.put(
                 f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/storage/locations",
@@ -480,7 +591,27 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         storage_root = tmp_path / "registered-catalog-assets"
         storage_root.mkdir()
         (storage_root / "observations.csv").write_bytes(content)
+        with workspace_engine.begin() as connection:
+            AssetRegistry().register_storage_root(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(storage_id),
+                    "type": "local_filesystem",
+                    "role": "preserved_data",
+                    "root": {"uri": str(storage_root)},
+                    "access": {"read": "allowed", "write": "denied"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                },
+            )
         now_iso = now.isoformat()
+        assigned_remote = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/locations",
+            json={"storage_ids": [str(storage_id), str(remote_storage_id), str(remote_output_id)]},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert assigned_remote.status_code == 200, assigned_remote.text
         with workspace_engine.begin() as connection:
             registry = AssetRegistry()
             registry.register_storage_root(
@@ -534,6 +665,47 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
                         "evidence_ref": "synthetic-test-integrity",
                         "observed_sha256": content_sha,
                         "observed_byte_size": len(content),
+                    },
+                },
+            )
+            registry.register_asset(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "asset_id": str(remote_asset_id),
+                    "dataset_ref": dataset_id,
+                    "role": "original",
+                    "original_filename": "observations.parquet",
+                    "media_type": "application/vnd.apache.parquet",
+                    "byte_size": len(remote_content),
+                    "integrity": {
+                        "status": "verified",
+                        "verification_scope": "full_content",
+                        "observed_sha256": hashlib.sha256(remote_content).hexdigest(),
+                        "observed_byte_size": len(remote_content),
+                        "verified_at": now_iso,
+                        "verification_evidence_ref": "synthetic-test-parquet",
+                    },
+                    "provenance_refs": ["synthetic-test-parquet"],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            )
+            registry.register_location(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "location_id": str(remote_location_id),
+                    "asset_ref": str(remote_asset_id),
+                    "storage_ref": str(remote_storage_id),
+                    "relative_path": "data.parquet",
+                    "availability": "available",
+                    "integrity_status": "verified",
+                    "verification": {
+                        "verified_at": now_iso,
+                        "evidence_ref": "synthetic-test-parquet",
+                        "observed_sha256": hashlib.sha256(remote_content).hexdigest(),
+                        "observed_byte_size": len(remote_content),
                     },
                 },
             )
@@ -636,6 +808,21 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             {"year": "2022", "value": "1.2"},
             {"year": "2023", "value": "1.3"},
         ]
+        remote_parquet_path = (
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}"
+        )
+        parquet_preview = client.get(remote_parquet_path)
+        assert parquet_preview.status_code == 200
+        assert parquet_preview.json()["state"] == "available", parquet_preview.text
+        assert parquet_preview.json()["columns"] == ["year", "value"]
+        assert parquet_preview.json()["rows"] == [
+            {"year": 2022, "value": 1.25}, {"year": 2023, "value": 2.5}
+        ]
+        assert client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}&rows=101"
+        ).status_code == 422
         assert (
             client.get(f"{preview_path}&path=../../outside.csv").json()["rows"]
             == preview.json()["rows"]
@@ -677,6 +864,10 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert second_project.status_code == 201, second_project.text
         second_project_id = second_project.json()["id"]
+        assert not client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
+            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}"
+        ).json().get("rows")
         uuid_registration_bypass = client.post(
             f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets",
             json={

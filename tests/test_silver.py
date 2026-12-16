@@ -1069,6 +1069,73 @@ def test_silver_cli_is_exposed():
     assert parsed.silver_command == "run"
 
 
+def test_registered_silver_quality_enforces_storage_allowlist(tmp_path: Path):
+    from test_silver import _postgres_engine, _registered_input
+
+    from dataris.local_storage import StorageAccessError
+
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    try:
+        registry, asset_id, storage_id, output_id, _, _, _ = _registered_input(tmp_path, engine)
+        with engine.begin() as connection:
+            connection.execute(
+                update(registry_assets)
+                .where(registry_assets.c.id == asset_id)
+                .values(media_type="application/vnd.apache.parquet")
+            )
+        transformed = execute_silver(
+            registry,
+            engine.connect,
+            asset_id=asset_id,
+            output_storage_id=output_id,
+            configuration={
+                "contract_version": "1.0",
+                "kind": "silver_transformation",
+                "columns": [{"source": "code", "name": "code", "type": "string"}],
+            },
+        )
+        parquet_id = transformed["output_asset_id"]
+        with pytest.raises(StorageAccessError, match="not authorized"):
+            assess_registered_silver(
+                registry,
+                engine.connect,
+                asset_id=parquet_id,
+                evidence_storage_id=output_id,
+                configuration={
+                    "contract_version": "1.0",
+                    "kind": "silver_quality",
+                    "policy_ref": "urn:test:allowlist",
+                    "policy_version": "1",
+                    "rules": [
+                        {"rule_ref": "required-code", "kind": "required", "target": "code"}
+                    ],
+                },
+                allowed_storage_ids={uuid4()},
+            )
+        result = assess_registered_silver(
+            registry,
+            engine.connect,
+            asset_id=parquet_id,
+            evidence_storage_id=output_id,
+            configuration={
+                "contract_version": "1.0",
+                "kind": "silver_quality",
+                "policy_ref": "urn:test:allowlist",
+                "policy_version": "1",
+                "rules": [
+                    {"rule_ref": "required-code", "kind": "required", "target": "code"}
+                ],
+            },
+            allowed_storage_ids={output_id},
+        )
+        assert result["result"] == "pass"
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
 def test_silver_quality_checks_arrow_schema_nulls_uniqueness_and_ranges(tmp_path: Path):
     from dataris.quality import AssessmentContext, QualityRule
     from dataris.silver_quality import _assess_table, _parquet_rule

@@ -6,6 +6,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -18,7 +19,14 @@ except ImportError as error:
         "Silver quality requires PyArrow. Install Dataris with `pip install dataris[columnar]`."
     ) from error
 
-from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
+from dataris.local_storage import (
+    StorageAccessError,
+    create_staging_file,
+    discard_staged_file,
+    finalize_staged_asset,
+    inspect_file,
+    resolve_local_path,
+)
 from dataris.quality import SUPPORTED_RULES, AssessmentContext, QualityRule
 from dataris.registry import RegistryError
 from dataris.validation import SchemaRegistry
@@ -35,6 +43,7 @@ def assess_registered_silver(
     asset_id: UUID,
     evidence_storage_id: UUID,
     configuration: dict[str, Any],
+    allowed_storage_ids: set[UUID] | None = None,
 ) -> dict[str, Any]:
     """Assess one finalized Parquet asset and persist bounded evidence."""
     SchemaRegistry().validate(_CONFIG, configuration)
@@ -53,14 +62,54 @@ def assess_registered_silver(
         or target.configuration.get("access", {}).get("write") != "allowed"
     ):
         raise RegistryError("Quality evidence root is not authorized for derived output")
+    if allowed_storage_ids is not None and not any(
+        location.storage_id in allowed_storage_ids
+        and location.availability == "available"
+        and location.integrity_status == "verified"
+        for location in locations
+    ):
+        raise StorageAccessError("Registered location is not authorized for this operation")
     source_path = None
+    materialized_owner = None
     for location in locations:
         with connection_factory() as connection:
             root = registry.get_storage_root(connection, location.storage_id)
         if root is None or root.configuration.get("access", {}).get("read") != "allowed":
             continue
         try:
-            candidate = resolve_local_path(root, location.relative_path)
+            if root.storage_type == "object_storage":
+                import shutil
+                import tempfile
+
+                from dataris.configuration import materialization_settings
+                from dataris.storage_backends import open_registered_asset
+
+                temp_root, max_bytes = materialization_settings()
+                resolved = open_registered_asset(
+                    registry,
+                    connection_factory,
+                    asset_id=asset_id,
+                    location_id=location.id,
+                    allowed_storage_ids=allowed_storage_ids,
+                )
+                materialized_owner = tempfile.TemporaryDirectory(
+                    prefix=f"dataris-quality-{asset_id.hex}-", dir=temp_root
+                )
+                try:
+                    with resolved.materialize(
+                        temporary_root=Path(materialized_owner.name),
+                        max_bytes=max_bytes,
+                        max_disk_bytes=max_bytes,
+                    ) as candidate:
+                        retained = Path(materialized_owner.name) / "verified-source.parquet"
+                        shutil.copyfile(candidate, retained)
+                    candidate = retained
+                except Exception:
+                    materialized_owner.cleanup()
+                    materialized_owner = None
+                    raise
+            else:
+                candidate = resolve_local_path(root, location.relative_path)
             observed = inspect_file(candidate)
         except (OSError, StorageAccessError):
             continue
@@ -73,6 +122,8 @@ def assess_registered_silver(
             source_path = candidate
             break
     if source_path is None:
+        if materialized_owner is not None:
+            materialized_owner.cleanup()
         raise StorageAccessError("No intact registered Silver Parquet location")
 
     source = pq.ParquetFile(source_path)
@@ -169,7 +220,12 @@ def assess_registered_silver(
                 "Bounded violation examples are present in the assessment artifact."
             )
             SchemaRegistry().validate(_ASSESSMENT, assessment)
-    return _persist(registry, connection_factory, asset, target, payload)
+    try:
+        return _persist(registry, connection_factory, asset, target, payload)
+    finally:
+        source.close()
+        if materialized_owner is not None:
+            materialized_owner.cleanup()
 
 
 def _parquet_rule(
@@ -617,11 +673,18 @@ def _persist(
     digest = hashlib.sha256(artifact_bytes).hexdigest()
     kind = payload.get("kind", "silver_quality")
     rel = f"{kind.replace('_', '-')}/{execution_id}.json"
-    path = resolve_local_path(target, rel, allow_missing=True)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("xb") as stream:
-        stream.write(artifact_bytes)
-        stream.flush()
+    remote = target.storage_type == "object_storage"
+    path = None if remote else resolve_local_path(target, rel, allow_missing=True)
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(artifact_bytes)
+            stream.flush()
+    staged = create_staging_file(target) if remote else None
+    if staged is not None:
+        with staged.path.open("wb") as stream:
+            stream.write(artifact_bytes)
+            stream.flush()
     completed = datetime.now(UTC)
     try:
         with connection_factory() as connection, connection.begin():
@@ -632,20 +695,24 @@ def _persist(
                     "asset_id": str(asset_id),
                     **({"dataset_ref": str(asset.dataset_id)} if asset.dataset_id else {}),
                     "role": "supporting_evidence",
-                    "original_filename": path.name,
+                    "original_filename": f"{execution_id}.json",
                     "media_type": "application/json",
                     "byte_size": len(artifact_bytes),
-                    "integrity": {
-                        "status": "verified",
-                        "verification_scope": "full_content",
-                        "observed_sha256": digest,
-                        "observed_byte_size": len(artifact_bytes),
-                        "verified_at": completed.isoformat(),
-                        "verification_evidence_ref": f"quality:{execution_id}",
-                    },
+                    "integrity": (
+                        {"status": "unverified", "verification_scope": "none"}
+                        if remote
+                        else {
+                            "status": "verified",
+                            "verification_scope": "full_content",
+                            "observed_sha256": digest,
+                            "observed_byte_size": len(artifact_bytes),
+                            "verified_at": completed.isoformat(),
+                            "verification_evidence_ref": f"quality:{execution_id}",
+                        }
+                    ),
                     "provenance_refs": [f"asset:{asset.id}", f"quality:{execution_id}"],
                     "relationships": [{"type": "parent", "asset_ref": str(asset.id)}],
-                    "state": "finalized",
+                    "state": "staging" if remote else "finalized",
                 },
             )
             registry.register_location(
@@ -657,17 +724,25 @@ def _persist(
                     "storage_ref": str(target.id),
                     "relative_path": rel,
                     "availability": "available",
-                    "integrity_status": "verified",
-                    "verification": {
+                    "integrity_status": "unverified" if remote else "verified",
+                    **({} if remote else {"verification": {
                         "observed_sha256": digest,
                         "observed_byte_size": len(artifact_bytes),
                         "verified_at": completed.isoformat(),
                         "evidence_ref": f"quality:{execution_id}",
-                    },
+                    }}),
                 },
             )
+        if remote and staged is not None:
+            finalize_staged_asset(
+                registry, connection_factory, asset_id=asset_id,
+                location_id=location_id, staged=staged,
+            )
     except Exception:
-        path.unlink(missing_ok=True)
+        if path is not None:
+            path.unlink(missing_ok=True)
+        if staged is not None and staged.path.exists():
+            discard_staged_file(target, staged)
         raise
     return {
         "assessment_asset_id": str(asset_id),

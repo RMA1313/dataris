@@ -174,6 +174,24 @@ def create_staging_file(
 ) -> StagedAsset:
     """Create or reopen an operation-owned temporary file beneath a configured root."""
     identity = operation_id or uuid4()
+    if root.storage_type == "object_storage":
+        from dataris.configuration import materialization_settings
+
+        temporary_root, _ = materialization_settings()
+        staging = temporary_root / "dataris-staging" / str(root.id)
+        try:
+            staging.mkdir(parents=True, exist_ok=True)
+            path = staging / str(identity)
+            if owned_path is None:
+                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(descriptor)
+            elif owned_path.resolve(strict=True) != path or not stat.S_ISREG(path.lstat().st_mode):
+                raise StorageAccessError("Recovery path does not match the operation-owned file")
+        except FileExistsError as error:
+            raise StorageAccessError("Staging operation identity already exists") from error
+        except (OSError, ValueError) as error:
+            raise StorageAccessError("Could not safely create staging file") from error
+        return StagedAsset(identity, path)
     base = _configured_root(root)
     staging = base / ".dataris-staging"
     try:
@@ -195,7 +213,15 @@ def create_staging_file(
 
 def discard_staged_file(root: StorageRootRecord, staged: StagedAsset) -> None:
     """Remove only the regular staging file whose operation identity matches."""
-    expected = _configured_root(root) / ".dataris-staging" / str(staged.operation_id)
+    if root.storage_type == "object_storage":
+        from dataris.configuration import materialization_settings
+
+        temporary_root, _ = materialization_settings()
+        expected = (
+            temporary_root / "dataris-staging" / str(root.id) / str(staged.operation_id)
+        )
+    else:
+        expected = _configured_root(root) / ".dataris-staging" / str(staged.operation_id)
     try:
         if staged.path != expected:
             raise StorageAccessError("Refusing to remove a file not owned by this operation")
