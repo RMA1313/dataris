@@ -144,6 +144,38 @@ def assess(
     return result
 
 
+def assess_registered_asset(
+    registry: Any,
+    connection_factory: Any,
+    *,
+    asset_id: Any,
+    rules: list[QualityRule],
+    context: AssessmentContext,
+    temporary_root: Path,
+    location_id: Any = None,
+    allowed_storage_ids: set[Any] | None = None,
+    max_bytes: int = 256 * 1024 * 1024,
+    max_disk_bytes: int | None = None,
+    **options: Any,
+) -> list[dict[str, Any]]:
+    """Assess an authorized registered asset using bounded integrity-checked materialization."""
+    from dataris.storage_backends import open_registered_asset
+
+    resolved = open_registered_asset(
+        registry,
+        connection_factory,
+        asset_id=asset_id,
+        location_id=location_id,
+        allowed_storage_ids=allowed_storage_ids,
+    )
+    with resolved.materialize(
+        temporary_root=temporary_root,
+        max_bytes=max_bytes,
+        max_disk_bytes=max_disk_bytes if max_disk_bytes is not None else max_bytes,
+    ) as path:
+        return assess(path, rules, context, **options)
+
+
 class _Aggregate:
     def __init__(self, rule: QualityRule, max_violations: int, max_unique_values: int):
         self.rule = rule

@@ -6,18 +6,20 @@ import hashlib
 import json
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from dataris.bronze import process_bronze
+from dataris.configuration import materialization_settings
 from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
 from dataris.quality import AssessmentContext, QualityRule
 from dataris.registry import RegistryError
+from dataris.storage_backends import S3StorageBackend, open_registered_asset
 from dataris.validation import SchemaRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from pathlib import Path
 
     from sqlalchemy.engine import Connection
 
@@ -53,9 +55,10 @@ def execute_registered_asset(
         raise RegistryError("Selected evidence root is not authorized for derived output")
     if root.configuration.get("access", {}).get("read") != "allowed":
         raise RegistryError("Selected evidence root must permit verification reads")
-    selected: tuple[Path, Any, StorageRootRecord] | None = None
+    selected: tuple[Path | None, Any, StorageRootRecord, Any] | None = None
     failures: list[str] = []
     for location in locations:
+        source_root: StorageRootRecord | None = None
         try:
             with connection_factory() as connection:
                 source_root = registry.get_storage_root(connection, location.storage_id)
@@ -65,8 +68,25 @@ def execute_registered_asset(
             ):
                 failures.append("source location is not readable")
                 continue
-            path = resolve_local_path(source_root, location.relative_path)
-            inspection = inspect_file(path)
+            resolved = open_registered_asset(
+                registry,
+                connection_factory,
+                asset_id=asset_id,
+                location_id=location.id,
+            )
+            if resolved.root.id != source_root.id:
+                continue
+            path = (
+                resolve_local_path(source_root, location.relative_path)
+                if resolved.backend is None
+                else None
+            )
+            if path is not None:
+                inspection = inspect_file(path)
+            elif resolved.backend is not None:
+                inspection = resolved.backend.inspect(location.relative_path)
+            else:
+                raise StorageAccessError("Registered source has no readable access mechanism")
             expected_hash = asset.integrity.get("observed_sha256")
             if (
                 location.availability != "available"
@@ -90,16 +110,38 @@ def execute_registered_asset(
                 )
                 failures.append("source integrity check failed")
                 continue
-            selected = (path, inspection, source_root)
+            selected = (path, inspection, source_root, resolved)
             break
         except (OSError, StorageAccessError) as error:
+            if "content does not match its integrity evidence" in str(error):
+                if source_root is None:
+                    failures.append(type(error).__name__)
+                    continue
+                if source_root.storage_type == "object_storage":
+                    observed = S3StorageBackend(source_root).inspect(location.relative_path)
+                else:
+                    observed = inspect_file(resolve_local_path(source_root, location.relative_path))
+                registry.mark_location_integrity(
+                    connection_factory,
+                    location_id=location.id,
+                    asset_id=asset.id,
+                    storage_id=location.storage_id,
+                    relative_path=location.relative_path,
+                    verification={
+                        "verified_at": observed.inspected_at.isoformat(),
+                        "evidence_ref": f"asset-location://{location.id}/bronze-integrity-failure",
+                        "observed_sha256": observed.observed_sha256,
+                        "observed_byte_size": observed.observed_byte_size,
+                    },
+                    integrity_status="corrupted",
+                )
             failures.append(type(error).__name__)
     if selected is None:
         raise StorageAccessError(
             "No accessible, intact registered source location: " + ", ".join(failures)
         )
 
-    source, before, _ = selected
+    source, before, _, resolved = selected
     rules = [QualityRule(**rule) for rule in configuration["rules"]]
     limits = dict(configuration.get("limits", {}))
     discovery_options = dict(configuration.get("discovery", {}))
@@ -161,16 +203,44 @@ def execute_registered_asset(
         fingerprint=fingerprint,
         started_at=started,
     )
+    materialized = None
+    materialized_owner = None
     try:
-        processed = process_bronze(
-            source,
-            rules,
-            context,
-            discovery_options=discovery_options,
-            execution_id=str(execution_id),
-            **limits,
+        if source is None:
+            import tempfile
+
+            configured_temp, limit = materialization_settings()
+            materialized = tempfile.TemporaryDirectory(
+                prefix=f"dataris-bronze-{execution_id.hex}-", dir=configured_temp
+            )
+            materialized_owner = Path(materialized.name)
+            with resolved.materialize(
+                temporary_root=materialized_owner,
+                max_bytes=limit,
+                max_disk_bytes=limit,
+            ) as source:
+                processed = process_bronze(
+                    source,
+                    rules,
+                    context,
+                    discovery_options=discovery_options,
+                    execution_id=str(execution_id),
+                    **limits,
+                )
+        else:
+            processed = process_bronze(
+                source,
+                rules,
+                context,
+                discovery_options=discovery_options,
+                execution_id=str(execution_id),
+                **limits,
+            )
+        after = (
+            resolved.backend.inspect(resolved.location.relative_path)
+            if resolved.backend
+            else inspect_file(source)
         )
-        after = inspect_file(source)
         if after.observed_sha256 != before.observed_sha256:
             raise StorageAccessError("Source changed during Bronze processing")
     except Exception as error:
@@ -184,6 +254,9 @@ def execute_registered_asset(
             completed_at=datetime.now(UTC),
         )
         raise
+    finally:
+        if materialized is not None:
+            materialized.cleanup()
 
     # JSON artifacts are staged under the managed root and atomically renamed before registration.
     relative_path = f"bronze/{execution_id}.json"

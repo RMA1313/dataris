@@ -9,8 +9,10 @@ import math
 import os
 import time
 import unicodedata
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -26,11 +28,10 @@ except ImportError as error:
 
 from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
 from dataris.registry import RegistryError
+from dataris.storage_backends import open_registered_asset
 from dataris.validation import SchemaRegistry
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from dataris.asset_registry import AssetRegistry, StorageRootRecord
 
 _CONFIG = "https://dataris.invalid/schemas/silver-transformation.schema.json"
@@ -688,6 +689,9 @@ def execute_silver(
         or target.configuration.get("access", {}).get("read") != "allowed"
     ):
         raise RegistryError("Output storage root must permit verified derived output")
+    remote_output = target.storage_type == "object_storage"
+    if target.storage_type not in {"local_filesystem", "object_storage"}:
+        raise RegistryError("Silver output requires a direct writable storage root")
     alignment = (
         configuration.get("alignment")
         if configuration.get("kind") == "silver_reference_alignment"
@@ -703,18 +707,53 @@ def execute_silver(
             or location.integrity_status != "verified"
         ):
             continue
-        path = resolve_local_path(root, location.relative_path)
-        observed = inspect_file(path)
+        try:
+            resolved = open_registered_asset(
+                registry, connection_factory, asset_id=asset_id, location_id=location.id
+            )
+            if resolved.root.id != root.id:
+                continue
+            observed = (
+                resolved.backend.inspect(location.relative_path)
+                if resolved.backend
+                else inspect_file(resolve_local_path(root, location.relative_path))
+            )
+            path = (
+                resolve_local_path(root, location.relative_path)
+                if resolved.backend is None
+                else None
+            )
+        except (OSError, StorageAccessError):
+            continue
         if (
             observed.observed_sha256 == asset.integrity.get("observed_sha256")
             and observed.observed_byte_size == asset.byte_size
         ):
-            selected = path
+            selected = (path, resolved)
             break
     if selected is None:
         raise StorageAccessError("No intact readable input location")
     structural_context = None
-    alignment_source = selected
+    selected_path, selected_resolved = selected
+    materialization_owners: list[Any] = []
+    materialization_stack = ExitStack()
+    if selected_path is None:
+        import tempfile
+
+        from dataris.configuration import materialization_settings
+
+        temp_root, max_bytes = materialization_settings()
+        owner = tempfile.TemporaryDirectory(prefix="dataris-silver-input-", dir=temp_root)
+        materialization_owners.append(owner)
+        materialized_input = materialization_stack.enter_context(
+            selected_resolved.materialize(
+                temporary_root=Path(owner.name), max_bytes=max_bytes, max_disk_bytes=max_bytes
+            )
+        )
+    else:
+        materialized_input = selected_path
+    selected_path = materialized_input
+    alignment_source = selected_path
     if alignment:
         if asset.media_type != "text/csv":
             raise RegistryError("Reference alignment requires the original registered CSV asset")
@@ -905,18 +944,19 @@ def execute_silver(
                     "asset_version": ref_asset.metadata.get("version"),
                 }
             )
-    output_probe = resolve_local_path(
-        target, f"silver/.write-probe-{uuid4().hex}", allow_missing=True
-    )
-    output_probe.parent.mkdir(parents=True, exist_ok=True)
-    probe = output_probe.with_suffix(".tmp")
-    try:
-        with probe.open("xb") as stream:
-            stream.write(b"")
-        probe.unlink()
-    except OSError as error:
-        probe.unlink(missing_ok=True)
-        raise StorageAccessError("Output storage root is not writable") from error
+    if not remote_output:
+        output_probe = resolve_local_path(
+            target, f"silver/.write-probe-{uuid4().hex}", allow_missing=True
+        )
+        output_probe.parent.mkdir(parents=True, exist_ok=True)
+        probe = output_probe.with_suffix(".tmp")
+        try:
+            with probe.open("xb") as stream:
+                stream.write(b"")
+            probe.unlink()
+        except OSError as error:
+            probe.unlink(missing_ok=True)
+            raise StorageAccessError("Output storage root is not writable") from error
     fingerprint_payload = {
         "operation": "silver-reference-alignment-v2"
         if alignment
@@ -979,11 +1019,29 @@ def execute_silver(
         started_at=started,
     )
     rel = f"silver/{fingerprint}.parquet"
-    destination = resolve_local_path(target, rel, allow_missing=True)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    if remote_output:
+        import tempfile
+
+        from dataris.configuration import materialization_settings
+
+        temp_root, _ = materialization_settings()
+        temp_root.mkdir(parents=True, exist_ok=True)
+        output_owner = tempfile.TemporaryDirectory(
+            prefix=f"dataris-silver-{execution_id.hex}-", dir=temp_root
+        )
+        destination = Path(output_owner.name) / Path(rel).name
+        destination.touch(exist_ok=False)
+    else:
+        output_owner = None
+        destination = resolve_local_path(target, rel, allow_missing=True)
+        destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(destination.name + ".stage-" + execution_id.hex)
     evidence_rel = f"silver/{execution_id}.json"
-    evidence_path = resolve_local_path(target, evidence_rel, allow_missing=True)
+    evidence_path = (
+        (Path(output_owner.name) / Path(evidence_rel).name)
+        if remote_output
+        else resolve_local_path(target, evidence_rel, allow_missing=True)
+    )
     evidence_tmp: Path | None = None
     committed = False
     try:
@@ -1004,8 +1062,8 @@ def execute_silver(
                     }
                 )
         else:
-            result = transform_csv(selected, temporary, configuration)
-        if destination.exists():
+            result = transform_csv(selected_path, temporary, configuration)
+        if not remote_output and destination.exists():
             raise StorageAccessError(
                 "Immutable Silver destination already exists without reusable evidence"
             )
@@ -1035,12 +1093,31 @@ def execute_silver(
         evidence_inspection = inspect_file(evidence_tmp)
         if output_inspection.observed_sha256 != result["output_sha256"]:
             raise StorageAccessError("Staged Parquet checksum changed")
-        os.link(temporary, destination)
-        try:
-            os.link(evidence_tmp, evidence_path)
-        except Exception:
-            destination.unlink(missing_ok=True)
-            raise
+        if remote_output:
+            from dataris.storage_backends import S3StorageBackend
+
+            backend = S3StorageBackend(target)
+            with temporary.open("rb") as stream:
+                output_inspection = backend.write_staged(
+                    rel,
+                    stream,
+                    max_bytes=max(output_inspection.observed_byte_size, 1),
+                    expected_sha256=result["output_sha256"],
+                )
+            with evidence_tmp.open("rb") as stream:
+                evidence_inspection = backend.write_staged(
+                    evidence_rel,
+                    stream,
+                    max_bytes=max(evidence_inspection.observed_byte_size, 1),
+                    expected_sha256=evidence_inspection.observed_sha256,
+                )
+        else:
+            os.link(temporary, destination)
+            try:
+                os.link(evidence_tmp, evidence_path)
+            except Exception:
+                destination.unlink(missing_ok=True)
+                raise
         output_asset_id, location_id = uuid4(), uuid4()
         result["output_asset_id"] = str(output_asset_id)
         completed = datetime.now(UTC)
@@ -1052,7 +1129,7 @@ def execute_silver(
                     "asset_id": str(output_asset_id),
                     "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
                     "role": "derived",
-                    "original_filename": destination.name,
+                    "original_filename": Path(rel).name,
                     "media_type": "application/vnd.apache.parquet",
                     "byte_size": result["output_byte_size"],
                     "integrity": {
@@ -1117,7 +1194,7 @@ def execute_silver(
                     "asset_id": str(evidence_asset_id),
                     "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
                     "role": "supporting_evidence",
-                    "original_filename": evidence_path.name,
+                    "original_filename": Path(evidence_rel).name,
                     "media_type": "application/json",
                     "byte_size": evidence_inspection.observed_byte_size,
                     "integrity": {
@@ -1186,6 +1263,8 @@ def execute_silver(
         committed = True
         temporary.unlink(missing_ok=True)
         evidence_tmp.unlink(missing_ok=True)
+        if output_owner is not None:
+            output_owner.cleanup()
         return {
             "execution_id": execution_id,
             "asset_id": asset_id,
@@ -1199,9 +1278,9 @@ def execute_silver(
         temporary.unlink(missing_ok=True)
         if evidence_tmp is not None:
             evidence_tmp.unlink(missing_ok=True)
-        if not committed and destination.exists():
+        if not committed and not remote_output and destination.exists():
             destination.unlink(missing_ok=True)
-        if not committed and evidence_path.exists():
+        if not committed and not remote_output and evidence_path.exists():
             evidence_path.unlink(missing_ok=True)
         registry.finish_processing_execution(
             connection_factory,
@@ -1213,3 +1292,9 @@ def execute_silver(
             completed_at=datetime.now(UTC),
         )
         raise
+    finally:
+        materialization_stack.close()
+        if output_owner is not None:
+            output_owner.cleanup()
+        for owner in materialization_owners:
+            owner.cleanup()

@@ -37,6 +37,7 @@ from dataris.local_storage import (
 )
 from dataris.processing_identity import processing_fingerprint
 from dataris.registry import layer_acceptance_decisions
+from dataris.storage_backends import S3StorageBackend, open_registered_asset
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -123,7 +124,17 @@ def execute_integration(
                 and location.integrity_status == "verified"
                 and root is not None
             ):
-                observed = inspect_file(resolve_local_path(root, location.relative_path))
+                resolved = open_registered_asset(
+                    registry,
+                    connection_factory,
+                    asset_id=logical_output_id,
+                    location_id=location.id,
+                )
+                observed = (
+                    resolved.backend.inspect(location.relative_path)
+                    if resolved.backend
+                    else inspect_file(resolve_local_path(root, location.relative_path))
+                )
                 if observed.observed_sha256 == output_asset.integrity.get("observed_sha256"):
                     intact = True
                     break
@@ -137,7 +148,28 @@ def execute_integration(
         }
 
     logical_output_id, run_id, operation_id = uuid4(), uuid4(), uuid4()
-    staged = create_staging_file(output_root, operation_id=operation_id)
+    remote_output = output_root.storage_type == "object_storage"
+    if remote_output:
+        import tempfile
+
+        from dataris.configuration import materialization_settings
+
+        temp_root, _ = materialization_settings()
+        temp_root.mkdir(parents=True, exist_ok=True)
+        owned_output = tempfile.TemporaryDirectory(
+            prefix=f"dataris-gold-{operation_id.hex}-", dir=temp_root
+        )
+        staged_path = Path(owned_output.name) / "output.parquet"
+        staged_path.touch(exist_ok=False)
+        staged = None
+    else:
+        owned_output = None
+        staged = create_staging_file(output_root, operation_id=operation_id)
+        staged_path = staged.path
+    if not remote_output and staged is None:
+        raise IntegrationError("Local Gold staging could not be created")
+    if remote_output and owned_output is None:
+        raise IntegrationError("Remote Gold workspace could not be created")
     started_at = datetime.now(UTC)
     started_clock = time.perf_counter()
     execution_recorded = False
@@ -152,7 +184,7 @@ def execute_integration(
                 }
                 for item in inputs
             ],
-            "destination": str(staged.path),
+            "destination": str(staged_path),
             "configuration": configuration,
         }
         try:
@@ -208,9 +240,9 @@ def execute_integration(
             observed = inspect_file(item["path"])
             if observed.observed_sha256 != item["sha256"]:
                 raise IntegrationError("Input changed during integration execution")
-        inspection = inspect_file(staged.path)
-        schema = pq.read_schema(staged.path)
-        _enforce_output_schema(schema, configuration["output_schema"], staged.path)
+        inspection = inspect_file(staged_path)
+        schema = pq.read_schema(staged_path)
+        _enforce_output_schema(schema, configuration["output_schema"], staged_path)
         relationships = [
             {"type": kind, "asset_ref": str(item["asset"].id)}
             for item in inputs
@@ -251,14 +283,68 @@ def execute_integration(
             started_at=started_at,
         )
         execution_recorded = True
-        finalization = finalize_staged_asset(
-            registry,
-            connection_factory,
-            asset_id=logical_output_id,
-            location_id=UUID(location_document["location_id"]),
-            staged=staged,
-            cleanup_staging=False,
-        )
+        if remote_output:
+            backend = S3StorageBackend(output_root)
+            with staged_path.open("rb") as stream:
+                remote_inspection = backend.write_staged(
+                    location_document["relative_path"],
+                    stream,
+                    max_bytes=configuration["limits"]["max_temp_bytes"],
+                    expected_sha256=inspection.observed_sha256,
+                )
+            if remote_inspection.observed_byte_size != inspection.observed_byte_size:
+                raise IntegrationError("Remote Gold output size differs from staged output")
+            from dataris.local_storage import FinalizationResult
+
+            finalization = FinalizationResult(
+                logical_output_id,
+                UUID(location_document["location_id"]),
+                "finalized",
+                "verified",
+                remote_inspection.observed_sha256,
+                remote_inspection.observed_byte_size,
+            )
+            registry.transition_asset(
+                connection_factory,
+                logical_output_id,
+                expected_state="staging",
+                state="finalized",
+                byte_size=remote_inspection.observed_byte_size,
+                integrity={
+                    **output_document["integrity"],
+                    "status": "verified",
+                    "verification_scope": "full_content",
+                    "observed_sha256": remote_inspection.observed_sha256,
+                    "observed_byte_size": remote_inspection.observed_byte_size,
+                    "verified_at": remote_inspection.inspected_at.isoformat(),
+                    "verification_evidence_ref": f"processing:{run_id}",
+                },
+            )
+            registry.record_location_publication(
+                connection_factory,
+                location_id=UUID(location_document["location_id"]),
+                asset_id=logical_output_id,
+                storage_id=output_storage_id,
+                relative_path=location_document["relative_path"],
+                verification={
+                    "observed_sha256": remote_inspection.observed_sha256,
+                    "observed_byte_size": remote_inspection.observed_byte_size,
+                    "verified_at": remote_inspection.inspected_at.isoformat(),
+                    "evidence_ref": f"processing:{run_id}",
+                },
+                integrity_status="verified",
+            )
+        else:
+            if staged is None:
+                raise IntegrationError("Local Gold staging is missing")
+            finalization = finalize_staged_asset(
+                registry,
+                connection_factory,
+                asset_id=logical_output_id,
+                location_id=UUID(location_document["location_id"]),
+                staged=staged,
+                cleanup_staging=False,
+            )
         result = {
             "status": "succeeded",
             "disposition": "produced",
@@ -303,9 +389,16 @@ def execute_integration(
             published_root = registry.get_storage_root(connection, output_storage_id)
         if published_root is None:
             raise IntegrationError("Output storage root disappeared during publication")
-        published_path = resolve_local_path(published_root, location_document["relative_path"])
-        discard_staged_file(output_root, staged)
-        os.chmod(published_path, 0o444)
+        if remote_output:
+            if owned_output is None:
+                raise IntegrationError("Remote Gold workspace is missing")
+            owned_output.cleanup()
+        else:
+            if staged is None:
+                raise IntegrationError("Local Gold staging is missing")
+            published_path = resolve_local_path(published_root, location_document["relative_path"])
+            discard_staged_file(output_root, staged)
+            os.chmod(published_path, 0o444)
         return result
     except Exception as error:
         if execution_recorded:
@@ -321,8 +414,10 @@ def execute_integration(
                     result={"error": type(error).__name__},
                     completed_at=datetime.now(UTC),
                 )
-        if staged.path.exists():
+        if staged is not None and staged.path.exists():
             discard_staged_file(output_root, staged)
+        if owned_output is not None:
+            owned_output.cleanup()
         if asset_registered:
             from contextlib import suppress
 
@@ -334,12 +429,21 @@ def execute_integration(
                 if cleanup_root is not None:
                     for location in cleanup_locations:
                         if location.storage_id == output_storage_id:
-                            published = resolve_local_path(
-                                cleanup_root, location.relative_path, allow_missing=True
-                            )
-                            if published.exists():
-                                os.chmod(published, 0o600)
-                                published.unlink()
+                            if cleanup_root.storage_type == "object_storage":
+                                with suppress(Exception):
+                                    S3StorageBackend(cleanup_root).client.delete_object(
+                                        Bucket=cleanup_root.configuration["root"]["bucket"],
+                                        Key=S3StorageBackend(cleanup_root).key(
+                                            location.relative_path
+                                        ),
+                                    )
+                            else:
+                                published = resolve_local_path(
+                                    cleanup_root, location.relative_path, allow_missing=True
+                                )
+                                if published.exists():
+                                    os.chmod(published, 0o600)
+                                    published.unlink()
                 if cleanup_asset is not None and cleanup_asset.state == "staging":
                     registry.transition_asset(
                         connection_factory,
@@ -356,9 +460,13 @@ def execute_integration(
                     locations = registry.list_locations(connection, logical_output_id)
                 if registered_root is not None:
                     published = any(
-                        resolve_local_path(
-                            registered_root, location.relative_path, allow_missing=True
-                        ).exists()
+                        (
+                            S3StorageBackend(registered_root).exists(location.relative_path)
+                            if registered_root.storage_type == "object_storage"
+                            else resolve_local_path(
+                                registered_root, location.relative_path, allow_missing=True
+                            ).exists()
+                        )
                         for location in locations
                         if location.storage_id == output_storage_id
                     )
@@ -382,8 +490,8 @@ def _load_dependencies(
         output_root = registry.get_storage_root(connection, output_storage_id)
         if output_root is None or output_root.role != "derived_outputs":
             raise IntegrationError("Output storage root is not registered for derived outputs")
-        if output_root.configuration["type"] != "local_filesystem":
-            raise IntegrationError("Gold integration requires a local filesystem output root")
+        if output_root.storage_type not in {"local_filesystem", "object_storage"}:
+            raise IntegrationError("Gold integration requires a direct writable storage root")
         if output_root.configuration["access"]["write"] != "allowed":
             raise IntegrationError("Gold output root does not permit writes")
         dependencies = []

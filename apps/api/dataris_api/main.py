@@ -36,6 +36,7 @@ from .identity import (
 )
 from .models import HealthResponse, SystemStatusResponse
 from .status import DatabaseReadiness, StatusService
+from .storage import router as storage_router
 from .workspaces import router as workspace_router
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ def create_app(
     application.include_router(workspace_router)
     application.include_router(catalog_router)
     application.include_router(acquisition_router)
+    application.include_router(storage_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview"):

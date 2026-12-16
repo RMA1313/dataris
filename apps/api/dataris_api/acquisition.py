@@ -21,7 +21,15 @@ from dataris.local_storage import (
     discard_staged_file,
     finalize_staged_asset,
 )
-from dataris.registry import acquisitions, datasets, project_datasets, project_sources, sources
+from dataris.registry import (
+    acquisitions,
+    datasets,
+    project_datasets,
+    project_sources,
+    project_storage_locations,
+    project_storage_policies,
+    sources,
+)
 
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
@@ -116,18 +124,32 @@ async def upload_asset(
         root_row = (
             connection.execute(
                 select(storage_roots)
+                .join(
+                    project_storage_policies,
+                    project_storage_policies.c.storage_id == storage_roots.c.id,
+                )
+                .join(
+                    project_storage_locations,
+                    (project_storage_locations.c.storage_id == storage_roots.c.id)
+                    & (
+                        project_storage_locations.c.project_id
+                        == project_storage_policies.c.project_id
+                    ),
+                )
                 .where(
+                    project_storage_policies.c.project_id == project_id,
+                    project_storage_policies.c.purpose == "preserved_data",
                     storage_roots.c.storage_type == "local_filesystem",
                     storage_roots.c.role == "preserved_data",
                 )
-                .order_by(storage_roots.c.id)
-                .limit(1)
             )
             .mappings()
             .one_or_none()
         )
         if root_row is None:
-            raise HTTPException(503, "Managed upload storage is unavailable")
+            raise HTTPException(
+                409, "This project has no authorized local preserved-data destination"
+            )
         root = registry.get_storage_root(connection, root_row["id"])
     if root is None:
         raise HTTPException(503, "Managed upload storage is unavailable")

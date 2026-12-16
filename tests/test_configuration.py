@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from dataris.configuration import ConfigurationError, compose_settings, load_yaml, resolve_secret
+from dataris.configuration import (
+    ConfigurationError,
+    compose_settings,
+    load_yaml,
+    materialization_settings,
+    resolve_secret,
+)
 from dataris.registry import Registry, RegistryValidationError
 
 
@@ -91,3 +97,17 @@ def test_settings_precedence_is_shallow_and_preserves_null_and_empty() -> None:
         "empty": "",
     }
     assert defaults["value"] == "default"
+
+
+def test_materialization_settings_use_canonical_environment_and_validate_limits(
+    tmp_path: Path,
+) -> None:
+    root, limit = materialization_settings(
+        {"DATARIS_TEMP_STORAGE_ROOT": str(tmp_path), "DATARIS_MAX_MATERIALIZED_BYTES": "4096"}
+    )
+    assert root == tmp_path
+    assert limit == 4096
+    with pytest.raises(ConfigurationError, match="integer"):
+        materialization_settings({"DATARIS_MAX_MATERIALIZED_BYTES": "unbounded"})
+    with pytest.raises(ConfigurationError, match="non-negative"):
+        materialization_settings({"DATARIS_MAX_MATERIALIZED_BYTES": "-1"})

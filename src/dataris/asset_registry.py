@@ -1059,6 +1059,11 @@ def _reject_secrets(value: Any) -> None:
             if (
                 any(term in lowered for term in ("secret", "credential"))
                 and child not in (None, "")
+                and not (
+                    lowered.endswith("_environment_variable")
+                    and isinstance(child, str)
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", child)
+                )
                 and not (isinstance(child, str) and child.startswith("${") and child.endswith("}"))
             ):
                 raise RegistryValidationError("Secret values are prohibited")
@@ -1081,10 +1086,24 @@ def _windows_root(configuration: Mapping[str, Any]) -> bool:
 
 
 def _validate_storage_root(document: Mapping[str, Any]) -> None:
+    if document["type"] == "rclone_remote":
+        root = document["root"]
+        remote = root.get("remote")
+        uri = root.get("uri")
+        if not isinstance(remote, str) or not remote or not isinstance(uri, str):
+            raise RegistryValidationError("Rclone storage requires a named remote and URI")
+        if not uri.startswith(f"{remote}:"):
+            raise RegistryValidationError("Rclone storage URI must use its configured remote")
+        return
     if document["type"] == "object_storage":
-        raise RegistryValidationError(
-            "Object storage roots are outside this task's managed filesystem operations"
-        )
+        root = document["root"]
+        if not isinstance(root.get("bucket"), str) or not root["bucket"]:
+            raise RegistryValidationError("Object storage requires a bucket")
+        if not isinstance(root.get("region"), str) or not root["region"]:
+            raise RegistryValidationError("Object storage requires a region")
+        if "uri" in root and not root["uri"].startswith("s3://"):
+            raise RegistryValidationError("Object storage URI must use s3://")
+        return
     root = document["root"]
     uri = root["uri"]
     variable = root.get("environment_variable")

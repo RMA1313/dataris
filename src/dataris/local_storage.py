@@ -31,6 +31,11 @@ if TYPE_CHECKING:
 _CHUNK_SIZE = 1024 * 1024
 
 
+def open_local_asset(root: StorageRootRecord, relative_path: str) -> BinaryIO:
+    """Open a registered local object after applying the usual containment checks."""
+    return resolve_local_path(root, relative_path).open("rb")
+
+
 class StorageAccessError(OSError):
     """A configured local storage location cannot be safely inspected."""
 
@@ -249,6 +254,60 @@ def finalize_staged_asset(
     location, root, asset = registry.load_inspection_context(connection_factory, location_id)
     if asset.id != asset_id:
         raise RegistryValidationError("Staging target does not match asset location")
+    if root.storage_type == "object_storage":
+        from dataris.storage_backends import S3StorageBackend
+
+        if asset.state != "staging":
+            raise RegistryValidationError(f"Asset in {asset.state} state cannot be finalized")
+        inspection = inspect_file(staged.path)
+        expected_hash = asset.integrity.get("expected_sha256")
+        expected_size = asset.integrity.get("expected_byte_size")
+        if (expected_hash is not None and expected_hash != inspection.observed_sha256) or (
+            expected_size is not None and expected_size != inspection.observed_byte_size
+        ):
+            evidence = {
+                "verified_at": inspection.inspected_at.isoformat(),
+                "evidence_ref": f"asset-location://{location.id}/assessment/{inspection.inspected_at.isoformat()}",
+                "observed_sha256": inspection.observed_sha256,
+                "observed_byte_size": inspection.observed_byte_size,
+            }
+            registry.mark_location_integrity(
+                connection_factory,
+                location_id=location.id,
+                asset_id=asset.id,
+                storage_id=root.id,
+                relative_path=location.relative_path,
+                verification=evidence,
+                integrity_status="corrupted",
+            )
+            registry.transition_asset(
+                connection_factory, asset.id, expected_state="staging", state="incomplete"
+            )
+            raise StorageAccessError("Staged content does not match expected integrity")
+        try:
+            backend = S3StorageBackend(root)
+            with staged.path.open("rb") as source:
+                published = backend.write_staged(
+                    location.relative_path,
+                    source,
+                    max_bytes=inspection.observed_byte_size,
+                    expected_sha256=inspection.observed_sha256,
+                )
+        finally:
+            if cleanup_staging and staged.path.exists():
+                discard_staged_file(root, staged)
+        integrity = {
+            **asset.integrity,
+            "status": "verified",
+            "verification_scope": "full_content",
+            "observed_sha256": published.observed_sha256,
+            "observed_byte_size": published.observed_byte_size,
+            "verified_at": published.inspected_at.isoformat(),
+            "verification_evidence_ref": f"asset-location://{location.id}/verification/{published.inspected_at.isoformat()}",
+        }
+        return _complete_publication(
+            registry, connection_factory, location, root, asset, published, integrity
+        )
     if asset.state == "finalized":
         destination = resolve_local_path(root, location.relative_path)
         inspection = _inspect_published_file(destination)

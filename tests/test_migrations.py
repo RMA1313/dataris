@@ -286,7 +286,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0014_workspaces_projects"
+                == "0016_rclone_storage_type"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -326,6 +326,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_role_assignments",
                 "application_workspaces",
                 "application_workspace_projects",
+                "project_storage_policies",
+                "project_storage_locations",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -396,10 +398,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0014_workspaces_projects"
+            assert revision == "0016_rclone_storage_type"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
+                inspector.get_table_names(schema=schema)
+            )
+            assert {"project_storage_policies", "project_storage_locations"} <= set(
                 inspector.get_table_names(schema=schema)
             )
             assert any(
@@ -471,7 +476,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 36
+            assert rows == 38
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

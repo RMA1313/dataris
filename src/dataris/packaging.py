@@ -15,6 +15,7 @@ from uuid import UUID
 
 import bagit
 
+from dataris.configuration import materialization_settings
 from dataris.local_storage import StorageAccessError, inspect_file, resolve_local_path
 from dataris.registry import RegistryValidationError
 
@@ -48,6 +49,7 @@ class _Source:
     filename: str
     provenance_refs: tuple[str, ...]
     metadata: Mapping[str, Any]
+    temporary_owner: Path | None = None
 
 
 def build_package(
@@ -83,16 +85,23 @@ def build_package(
     if set(resource_metadata) - set(asset_ids):
         raise PackageError("Resource metadata references an unselected asset")
     root = _destination_root(destination_root)
-    sources = [
-        _inspect_source(
-            registry,
-            connection_factory,
-            asset_id,
-            (payload_paths or {}).get(asset_id),
-            dict(resource_metadata.get(asset_id, {})),
-        )
-        for asset_id in asset_ids
-    ]
+    sources = []
+    try:
+        for asset_id in asset_ids:
+            sources.append(
+                _inspect_source(
+                    registry,
+                    connection_factory,
+                    asset_id,
+                    (payload_paths or {}).get(asset_id),
+                    dict(resource_metadata.get(asset_id, {})),
+                )
+            )
+    except Exception:
+        for source in sources:
+            if source.temporary_owner is not None:
+                shutil.rmtree(source.temporary_owner, ignore_errors=True)
+        raise
     sources.sort(key=lambda item: str(item.asset_id))
     paths = [source.payload_path for source in sources]
     if len(set(paths)) != len(paths):
@@ -101,8 +110,11 @@ def build_package(
     package_id = fingerprint
     destination = root / package_id
     if destination.exists() or destination.is_symlink():
-        validate_package(destination, expected_fingerprint=fingerprint)
-        return PackageResult(package_id, destination, fingerprint, len(sources), True)
+        try:
+            validate_package(destination, expected_fingerprint=fingerprint)
+            return PackageResult(package_id, destination, fingerprint, len(sources), True)
+        finally:
+            _cleanup_sources(sources)
 
     staging = Path(tempfile.mkdtemp(prefix=f".dataris-package-{package_id[:12]}-", dir=root))
     try:
@@ -146,6 +158,8 @@ def build_package(
         if isinstance(error, PackageError):
             raise
         raise PackageError("Package construction failed; owned staging was removed") from error
+    finally:
+        _cleanup_sources(sources)
 
 
 def validate_package(path: Path, *, expected_fingerprint: str | None = None) -> dict[str, Any]:
@@ -271,7 +285,11 @@ def _inspect_source(
         locations = registry.list_locations(connection, asset_id)
     if asset is None or asset.state != "finalized":
         raise PackageError(f"Asset {asset_id} is not finalized")
-    candidates = [location for location in locations if location.integrity_status == "verified"]
+    candidates = [
+        location
+        for location in locations
+        if location.integrity_status == "verified" and location.availability == "available"
+    ]
     if not candidates:
         raise PackageError(f"Asset {asset_id} has no verified local location")
     location, root, current_asset = registry.load_inspection_context(
@@ -285,8 +303,32 @@ def _inspect_source(
     if not isinstance(expected_hash, str) or not isinstance(expected_size, int):
         raise PackageError(f"Asset {asset_id} lacks full-content integrity evidence")
     try:
-        source_path = resolve_local_path(root, location.relative_path)
-        inspection = inspect_file(source_path)
+        if root.storage_type == "object_storage":
+            from dataris.storage_backends import open_registered_asset
+
+            temp_root, max_bytes = materialization_settings()
+            resolved = open_registered_asset(
+                registry,
+                connection_factory,
+                asset_id=asset_id,
+                location_id=location.id,
+            )
+            with tempfile.TemporaryDirectory(prefix="dataris-package-source-", dir=temp_root) as owner:
+                owner_path = Path(owner)
+                with resolved.materialize(
+                    temporary_root=owner_path,
+                    max_bytes=max_bytes,
+                    max_disk_bytes=max_bytes,
+                ) as source_path:
+                    retained = owner_path / "verified-source"
+                    shutil.copyfile(source_path, retained)
+                source_path = retained
+            temporary_owner = source_path.parent.parent
+            inspection = inspect_file(source_path)
+        else:
+            source_path = resolve_local_path(root, location.relative_path)
+            inspection = inspect_file(source_path)
+            temporary_owner = None
     except (OSError, RegistryValidationError, StorageAccessError) as error:
         raise PackageError(f"Asset {asset_id} source integrity could not be verified") from error
     if (
@@ -317,6 +359,7 @@ def _inspect_source(
         filename,
         asset.provenance_refs,
         metadata,
+        temporary_owner,
     )
 
 
@@ -405,6 +448,12 @@ def _copy_verified(source: _Source, target: Path) -> None:
             raise PackageError(f"Asset {source.asset_id} changed while packaging")
     except OSError as error:
         raise PackageError(f"Could not copy asset {source.asset_id} into package") from error
+
+
+def _cleanup_sources(sources: list[_Source]) -> None:
+    for source in sources:
+        if source.temporary_owner is not None:
+            shutil.rmtree(source.temporary_owner, ignore_errors=True)
 
 
 def _destination_root(path: Path) -> Path:

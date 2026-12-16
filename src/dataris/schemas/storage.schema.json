@@ -8,15 +8,23 @@
   "properties": {
     "contract_version": {"const": "1.0"},
     "storage_id": {"$ref": "identity.schema.json#/$defs/canonical_uuid"},
-    "type": {"enum": ["local_filesystem", "network_filesystem", "object_storage"]},
+    "type": {"enum": ["local_filesystem", "network_filesystem", "object_storage", "rclone_remote"]},
     "role": {"enum": ["preserved_data", "derived_outputs", "temporary_workspace", "archive"]},
     "root": {
       "type": "object",
       "required": ["uri"],
       "properties": {
         "uri": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "bucket": {"type": "string", "minLength": 3, "maxLength": 63, "pattern": "^[a-z0-9][a-z0-9.-]*[a-z0-9]$"},
+        "region": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "prefix": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).*$"},
+        "endpoint_url": {"type": "string", "format": "uri", "pattern": "^https?://"},
+        "profile": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.-]+$"},
+        "access_key_environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+        "secret_key_environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
         "environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
-        "fallback_uri": {"type": "string", "minLength": 1, "pattern": "\\S"}
+        "fallback_uri": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "remote": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.-]+$"}
       },
       "additionalProperties": false
     },
@@ -26,7 +34,14 @@
     "access_boundary_ref": {"type": "string", "minLength": 1, "pattern": "\\S"}
   },
   "allOf": [
-    {"if": {"properties": {"type": {"const": "object_storage"}}, "required": ["type"]}, "then": {"properties": {"root": {"properties": {"uri": {"pattern": "^s3://[^/]+(?:/[^?*#]*)?$"}}}}}}
+    {
+      "if": {"properties": {"type": {"const": "object_storage"}}, "required": ["type"]},
+      "then": {"properties": {"root": {"required": ["uri", "bucket", "region"], "properties": {"uri": {"pattern": "^s3://[^/]+(?:/[^?*#]*)?$"}}}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "rclone_remote"}}, "required": ["type"]},
+      "then": {"properties": {"root": {"required": ["uri", "remote"], "properties": {"uri": {"pattern": "^(?!s3://)[A-Za-z0-9_.-]+:.+"}}}}}
+    }
   ],
   "unevaluatedProperties": false
 }

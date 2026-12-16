@@ -1,0 +1,129 @@
+{
+  "contract_version": "1.0",
+  "kind": "gold_integration",
+  "definition_id": "ec9c22fe-0368-47c6-979e-8807ecf33dc1",
+  "operation": "union",
+  "inputs": [
+    {
+      "asset_id": "f066f1b0-c509-4c2a-9428-e79077590baf",
+      "alias": "global_series",
+      "acceptance_scope": {
+        "scope": "project_fitness",
+        "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+        "policy_ref": "urn:dataris:m13c:synthetic-silver-global-acceptance",
+        "policy_version": "1",
+        "reference_dependencies": []
+      },
+      "schema": {
+        "year": {
+          "name": "year",
+          "type": "int64"
+        },
+        "value": {
+          "name": "value",
+          "type": "decimal",
+          "precision": 7,
+          "scale": 3
+        },
+        "__dataris_source_record_ordinal": {
+          "name": "__dataris_source_record_ordinal",
+          "type": "int64"
+        },
+        "__dataris_source_line_start": {
+          "name": "__dataris_source_line_start",
+          "type": "int64"
+        },
+        "__dataris_source_line_end": {
+          "name": "__dataris_source_line_end",
+          "type": "int64"
+        }
+      },
+      "columns": {
+        "year": "year",
+        "source_series": {
+          "literal": "M13-C synthetic global series"
+        },
+        "geographic_grain": {
+          "literal": "global"
+        },
+        "value": "value"
+      }
+    },
+    {
+      "asset_id": "bd160d73-f126-447b-a8c9-ef2582d4eb14",
+      "alias": "reference_series",
+      "acceptance_scope": {
+        "scope": "project_fitness",
+        "project_ref": "d408d357-7752-44cd-9238-44d47f048723",
+        "policy_ref": "urn:dataris:m13c:synthetic-silver-reference-acceptance",
+        "policy_version": "1",
+        "reference_dependencies": []
+      },
+      "schema": {
+        "year": {
+          "name": "year",
+          "type": "int64"
+        },
+        "value": {
+          "name": "value",
+          "type": "decimal",
+          "precision": 7,
+          "scale": 3
+        },
+        "__dataris_source_record_ordinal": {
+          "name": "__dataris_source_record_ordinal",
+          "type": "int64"
+        },
+        "__dataris_source_line_start": {
+          "name": "__dataris_source_line_start",
+          "type": "int64"
+        },
+        "__dataris_source_line_end": {
+          "name": "__dataris_source_line_end",
+          "type": "int64"
+        }
+      },
+      "columns": {
+        "year": "year",
+        "source_series": {
+          "literal": "M13-C synthetic reference series"
+        },
+        "geographic_grain": {
+          "literal": "global"
+        },
+        "value": "value"
+      }
+    }
+  ],
+  "output_schema": [
+    {
+      "name": "year",
+      "type": "int64",
+      "nullable": false
+    },
+    {
+      "name": "source_series",
+      "type": "string",
+      "nullable": false
+    },
+    {
+      "name": "geographic_grain",
+      "type": "string",
+      "nullable": false
+    },
+    {
+      "name": "value",
+      "type": "decimal",
+      "precision": 7,
+      "scale": 3,
+      "nullable": false
+    }
+  ],
+  "limits": {
+    "memory_limit": "64MB",
+    "threads": 1,
+    "max_temp_bytes": 1048576,
+    "max_output_rows": 100,
+    "max_execution_seconds": 60
+  }
+}

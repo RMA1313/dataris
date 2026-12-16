@@ -1,0 +1,92 @@
+{
+  "status": "succeeded",
+  "disposition": "produced",
+  "execution_id": "6a29c34e-5c42-495a-b61b-b6f24e6f51c9",
+  "asset_id": "43eba3df-4044-40cf-877e-dead248ec50c",
+  "sha256": "3efeb016fb749ce06b7f42434ac6d64ca6e33ca9a5c64bf5ee15b1c6c9103b95",
+  "byte_size": 904,
+  "fingerprint": "daf7333740d0cd1ccc3fee4f374a93657bc3de1f7a0bc3e638c9af4b39a78ded",
+  "configuration_sha256": "6752778e798de0659947919007e49e3c719a7ee1ac72a488b73d2f64fe6acc77",
+  "input_dependencies": [
+    {
+      "position": 0,
+      "alias": "global_series",
+      "asset_id": "f066f1b0-c509-4c2a-9428-e79077590baf",
+      "sha256": "118888c8e4a76025073fb141584ff8c65ff7f1c0dc7fe05c4e645ac70afec513",
+      "acceptance_id": "17d8301f-4a61-50c3-8dc7-fcf3fd76357c",
+      "acceptance_fingerprint": "6e84b6836866f0700e1f8a003acf67e0e1dc1795e38513b9e02dd433b386a5b2"
+    },
+    {
+      "position": 1,
+      "alias": "reference_series",
+      "asset_id": "bd160d73-f126-447b-a8c9-ef2582d4eb14",
+      "sha256": "cdd4b650da40bb9e49f84cdf32c490720edb82c0bfde38a0dc40b28b02423585",
+      "acceptance_id": "97c0832a-6db2-5c5a-9dd2-f58550654e9e",
+      "acceptance_fingerprint": "c3d2fd0971f418ae3f27ba32600714a5db659fdceb656951c7e57cecf82ab5d5"
+    }
+  ],
+  "source_lineage": [
+    {
+      "position": 0,
+      "alias": "global_series",
+      "asset_id": "f066f1b0-c509-4c2a-9428-e79077590baf",
+      "sha256": "118888c8e4a76025073fb141584ff8c65ff7f1c0dc7fe05c4e645ac70afec513",
+      "acceptance_id": "17d8301f-4a61-50c3-8dc7-fcf3fd76357c",
+      "acceptance_fingerprint": "6e84b6836866f0700e1f8a003acf67e0e1dc1795e38513b9e02dd433b386a5b2"
+    },
+    {
+      "position": 1,
+      "alias": "reference_series",
+      "asset_id": "bd160d73-f126-447b-a8c9-ef2582d4eb14",
+      "sha256": "cdd4b650da40bb9e49f84cdf32c490720edb82c0bfde38a0dc40b28b02423585",
+      "acceptance_id": "97c0832a-6db2-5c5a-9dd2-f58550654e9e",
+      "acceptance_fingerprint": "c3d2fd0971f418ae3f27ba32600714a5db659fdceb656951c7e57cecf82ab5d5"
+    }
+  ],
+  "aggregations": {},
+  "duplicate_join_key_counts": {},
+  "engine_elapsed_seconds": 0.025390599970705807,
+  "filter_input_record_count": null,
+  "filtered_record_count": 0,
+  "input_record_counts": {
+    "global_series": 3,
+    "reference_series": 3
+  },
+  "joined_pair_excess": 0,
+  "left_unmatched_input_record_count": 0,
+  "left_unmatched_record_count": 0,
+  "matched_record_count": 6,
+  "null_join_key_count": 0,
+  "output_record_count": 6,
+  "peak_memory_bytes": null,
+  "rejected_record_count": 0,
+  "right_unmatched_input_record_count": 0,
+  "right_unmatched_record_count": 0,
+  "row_multiplication": false,
+  "temporary_storage_limit_bytes": 1048576,
+  "union_field_nonnull_record_counts": {
+    "geographic_grain": 6,
+    "source_series": 6,
+    "value": 6,
+    "year": 6
+  },
+  "union_schema": {
+    "geographic_grain": "string",
+    "source_series": "string",
+    "value": "decimal",
+    "year": "int64"
+  },
+  "unmatched_record_count": 0,
+  "output_schema": "year: int64\nsource_series: string\ngeographic_grain: string\nvalue: decimal128(7, 3)",
+  "engine": {
+    "name": "duckdb",
+    "version": "1.4.3"
+  },
+  "elapsed_seconds": 1.1986258000251837,
+  "output_file_size": 904,
+  "resource_measurements": {
+    "peak_memory_bytes": null,
+    "temporary_storage_limit_bytes": 1048576,
+    "elapsed_seconds": 1.1986276999814436
+  }
+}

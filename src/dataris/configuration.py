@@ -1,5 +1,6 @@
 """Explicit YAML configuration loading and environment secret resolution."""
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,28 @@ import yaml
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
 _MAX_CONFIGURATION_BYTES = 1_048_576
+DEFAULT_MAX_MATERIALIZED_BYTES = 104_857_600
+
+
+def materialization_settings(environ: Mapping[str, str] | None = None) -> tuple[Path, int]:
+    """Return canonical temporary-storage settings from the process environment."""
+    environment = os.environ if environ is None else environ
+    configured_root = environment.get("DATARIS_TEMP_STORAGE_ROOT")
+    root = (
+        Path(configured_root).expanduser()
+        if configured_root
+        else Path(os.environ.get("TEMP", ".")) / "dataris"
+    )
+    raw_limit = environment.get(
+        "DATARIS_MAX_MATERIALIZED_BYTES", str(DEFAULT_MAX_MATERIALIZED_BYTES)
+    )
+    try:
+        limit = int(raw_limit)
+    except ValueError:
+        raise ConfigurationError("DATARIS_MAX_MATERIALIZED_BYTES must be an integer") from None
+    if limit < 0:
+        raise ConfigurationError("DATARIS_MAX_MATERIALIZED_BYTES must be non-negative")
+    return root, limit
 
 
 class ConfigurationError(ValueError):

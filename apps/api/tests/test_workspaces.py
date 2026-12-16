@@ -273,11 +273,15 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         }
 
     app.state.authenticate_session = authenticate_session
+    from dataris_api.acquisition import router as acquisition_router
     from dataris_api.catalog import router as catalog_router
+    from dataris_api.storage import router as storage_router
     from dataris_api.workspaces import router
 
     app.include_router(router)
     app.include_router(catalog_router)
+    app.include_router(storage_router)
+    app.include_router(acquisition_router)
     from dataris_api.main import _csrf_valid
 
     app.state.csrf_valid = _csrf_valid
@@ -298,6 +302,60 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert created_project.status_code == 201, created_project.text
         project_id = created_project.json()["id"]
+        from dataris.asset_registry import AssetRegistry
+
+        first_storage_id, other_storage_id = uuid.uuid4(), uuid.uuid4()
+        first_root = tmp_path / "project-storage-one"
+        other_root = tmp_path / "project-storage-two"
+        first_root.mkdir()
+        other_root.mkdir()
+        with workspace_engine.begin() as connection:
+            registry = AssetRegistry()
+            for identity, path in ((first_storage_id, first_root), (other_storage_id, other_root)):
+                registry.register_storage_root(
+                    connection,
+                    {
+                        "contract_version": "1.0",
+                        "storage_id": str(identity),
+                        "type": "local_filesystem",
+                        "role": "preserved_data",
+                        "root": {"uri": str(path)},
+                        "access": {"read": "allowed", "write": "allowed"},
+                        "capacity": {"minimum_free_bytes": 0},
+                        "availability": "required",
+                    },
+                )
+        permitted = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/locations",
+            json={"storage_ids": [str(first_storage_id)]},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert permitted.status_code == 200, permitted.text
+        selected = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/policies",
+            json={"purpose": "preserved_data", "storage_id": str(first_storage_id)},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert selected.status_code == 200, selected.text
+        denied_selection = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/policies",
+            json={"purpose": "preserved_data", "storage_id": str(other_storage_id)},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert denied_selection.status_code == 404
+        storage_view = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage"
+        )
+        assert storage_view.status_code == 200
+        assert [item["id"] for item in storage_view.json()["items"]] == [str(first_storage_id)]
+        assert str(first_root) not in storage_view.text
+        connectivity = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/{first_storage_id}/validate",
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert connectivity.status_code == 200, connectivity.text
+        assert connectivity.json()["status"] == "available"
+        assert connectivity.json()["capacity"]["free_bytes"] > 0
         owner_capabilities = client.get(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities"
         )
@@ -322,6 +380,85 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             headers={"X-CSRF-Token": csrf},
         )
         assert registered.status_code == 201, registered.text
+        first_upload = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload",
+            data={"dataset_id": dataset_id},
+            files={"file": ("first.csv", b"year,value\n2024,7\n", "text/csv")},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert first_upload.status_code == 200, first_upload.text
+        assert first_upload.json()["state"] == "finalized"
+        assert first_upload.json()["integrity_status"] == "verified"
+        first_location_id = uuid.UUID(first_upload.json()["location_id"])
+        from dataris.registry import asset_locations
+
+        with workspace_engine.begin() as connection:
+            assert (
+                connection.execute(
+                    select(asset_locations.c.storage_id).where(
+                        asset_locations.c.id == first_location_id
+                    )
+                ).scalar_one()
+                == first_storage_id
+            )
+
+        second_project_response = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects",
+            json={"name": "Second storage policy project", "description": "Independent root"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert second_project_response.status_code == 201, second_project_response.text
+        second_project_id = second_project_response.json()["id"]
+        assert (
+            client.put(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/storage/locations",
+                json={"storage_ids": [str(other_storage_id)]},
+                headers={"X-CSRF-Token": csrf},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/storage/policies",
+                json={"purpose": "preserved_data", "storage_id": str(other_storage_id)},
+                headers={"X-CSRF-Token": csrf},
+            ).status_code
+            == 200
+        )
+        second_dataset_id = str(uuid.uuid4())
+        second_dataset = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets",
+            json={
+                "document": {
+                    "contract_version": "1.0",
+                    "id": second_dataset_id,
+                    "kind": "dataset",
+                    "name": "Second project dataset",
+                    "description": "Synthetic policy isolation check",
+                }
+            },
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert second_dataset.status_code == 201, second_dataset.text
+        second_upload = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/acquisitions/upload",
+            data={"dataset_id": second_dataset_id},
+            files={"file": ("second.csv", b"year,value\n2025,9\n", "text/csv")},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert second_upload.status_code == 200, second_upload.text
+        with workspace_engine.begin() as connection:
+            assert (
+                connection.execute(
+                    select(asset_locations.c.storage_id).where(
+                        asset_locations.c.id == uuid.UUID(second_upload.json()["location_id"])
+                    )
+                ).scalar_one()
+                == other_storage_id
+            )
+        assert len(list(first_root.rglob("*.csv"))) == 1
+        assert len(list(other_root.rglob("*.csv"))) == 1
+
         absent_evidence = client.get(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/evidence"
         )

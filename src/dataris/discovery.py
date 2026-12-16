@@ -239,6 +239,36 @@ def discover(
     return result
 
 
+def discover_registered_asset(
+    registry: Any,
+    connection_factory: Any,
+    *,
+    asset_id: Any,
+    location_id: Any = None,
+    allowed_storage_ids: set[Any] | None = None,
+    temporary_root: Path,
+    max_bytes: int = DEFAULT_LIMITS["max_input_bytes"],
+    max_disk_bytes: int | None = None,
+    **options: Any,
+) -> dict[str, Any]:
+    """Discover one authorized registered asset using a verified bounded local copy."""
+    from dataris.storage_backends import open_registered_asset
+
+    resolved = open_registered_asset(
+        registry,
+        connection_factory,
+        asset_id=asset_id,
+        location_id=location_id,
+        allowed_storage_ids=allowed_storage_ids,
+    )
+    with resolved.materialize(
+        temporary_root=temporary_root,
+        max_bytes=max_bytes,
+        max_disk_bytes=max_disk_bytes if max_disk_bytes is not None else max_bytes,
+    ) as path:
+        return discover(path, **options)
+
+
 def _delimited(
     path: Path,
     fmt: str,

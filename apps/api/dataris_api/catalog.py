@@ -9,7 +9,6 @@ import json
 import time
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -17,7 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from dataris.asset_registry import asset_locations, assets, storage_roots
+from dataris.asset_registry import StorageRootRecord, asset_locations, assets, storage_roots
+from dataris.local_storage import resolve_local_path
 from dataris.registry import (
     Registry,
     collectors,
@@ -29,12 +29,14 @@ from dataris.registry import (
     layer_acceptance_decisions,
     processing_executions,
     project_datasets,
+    project_storage_locations,
     project_sources,
     publishers,
     source_collectors,
     source_datasets,
     sources,
 )
+from dataris.storage_backends import S3StorageBackend
 
 from .authorization import allowed, scoped_permissions
 from .identity import audit, workspace_projects, workspaces
@@ -890,6 +892,7 @@ def preview_asset(
                 .join(storage_roots, storage_roots.c.id == asset_locations.c.storage_id)
                 .where(
                     assets.c.id == asset_id,
+                    assets.c.state == "finalized",
                     assets.c.dataset_id.in_(
                         select(project_datasets.c.dataset_id).where(
                             project_datasets.c.project_id == project_id,
@@ -897,6 +900,11 @@ def preview_asset(
                         )
                     ),
                     asset_locations.c.id == location_id,
+                    asset_locations.c.storage_id.in_(
+                        select(project_storage_locations.c.storage_id).where(
+                            project_storage_locations.c.project_id == project_id
+                        )
+                    ),
                     asset_locations.c.availability == "available",
                     asset_locations.c.integrity_status == "verified",
                 )
@@ -908,84 +916,94 @@ def preview_asset(
         return {"state": "unavailable", "reason": "A verified registered location is unavailable."}
     config = context["configuration"]
     if (
-        config.get("type") != "local_filesystem"
+        config.get("type") not in {"local_filesystem", "network_filesystem", "object_storage"}
         or config.get("access", {}).get("read") != "allowed"
     ):
         return {"state": "unavailable", "reason": "The registered storage reader is unavailable."}
     media = (context["media_type"] or "").lower()
     filename = (context["original_filename"] or "").lower()
-    root = config.get("root", {}).get("uri")
-    if root and root.startswith("file://"):
-        from urllib.parse import unquote, urlsplit
-
-        parsed_root = urlsplit(root)
-        if parsed_root.netloc not in {"", "localhost"}:
-            return {
-                "state": "unavailable",
-                "reason": "The registered storage location is unsupported.",
-            }
-        root = unquote(parsed_root.path)
-        if len(root) > 2 and root[0] == "/" and root[2] == ":":
-            root = root[1:]
-    if not root or root.startswith("s3://"):
-        return {"state": "unavailable", "reason": "The registered storage location is unsupported."}
-    try:
-        base = Path(root).resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return {"state": "unavailable", "reason": "The registered storage location is unavailable."}
-    relative = Path(context["relative_path"])
-    if relative.is_absolute() or any(part in {"..", ""} for part in relative.parts):
-        return {
-            "state": "unavailable",
-            "reason": "The registered location failed containment checks.",
-        }
-    candidate = base / relative
-    current = base
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return {
-                "state": "unavailable",
-                "reason": "The registered location failed containment checks.",
-            }
-    try:
-        target = candidate.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError):
-        return {
-            "state": "unavailable",
-            "reason": "The registered location failed containment checks.",
-        }
-    if not target.is_relative_to(base) or not target.is_file():
-        return {
-            "state": "unavailable",
-            "reason": "The registered location failed containment checks.",
-        }
     byte_limit = 5 * 1024 * 1024
-    try:
-        size = target.stat().st_size
-    except OSError:
-        return {"state": "unavailable", "reason": "The registered asset is unavailable."}
-    if size > byte_limit or size != context["byte_size"]:
-        return {
-            "state": "unavailable",
-            "reason": "The asset exceeds preview integrity or size limits.",
-        }
     deadline = time.monotonic() + 2.0
+    expected = context["integrity"].get("observed_sha256")
+    prefix_only = False
     try:
-        payload = target.read_bytes()
+        if config["type"] == "object_storage":
+            backend = S3StorageBackend(
+                StorageRootRecord(
+                    context["storage_id"], context["storage_type"], context["role"], config
+                )
+            )
+            observed = backend.inspect(context["relative_path"])
+            size = observed.observed_byte_size
+            if not isinstance(size, int):
+                return {"state": "unavailable", "reason": "Storage metadata is invalid."}
+            if size != context["byte_size"]:
+                return {"state": "unavailable", "reason": "The registered asset size changed."}
+            if size > byte_limit:
+                if not ("csv" in media or filename.endswith(".csv")):
+                    return {
+                        "state": "unavailable",
+                        "reason": "A bounded verified preview is unavailable for this object.",
+                    }
+                prefix_limit = 1024 * 1024
+                with backend.open(
+                    context["relative_path"], byte_range=(0, prefix_limit - 1)
+                ) as body:
+                    payload = body.read(prefix_limit)
+                prefix_only = True
+            else:
+                with backend.open(context["relative_path"]) as body:
+                    payload = body.read(byte_limit + 1)
+        else:
+            root = StorageRootRecord(
+                context["storage_id"], context["storage_type"], context["role"], config
+            )
+            target = resolve_local_path(root, context["relative_path"])
+            if not target.is_file():
+                return {"state": "unavailable", "reason": "The registered asset is unavailable."}
+            size = target.stat().st_size
+            if size > byte_limit:
+                return {
+                    "state": "unavailable",
+                    "reason": "The asset exceeds preview integrity or size limits.",
+                }
+            from dataris.local_storage import inspect_file
+
+            observed = inspect_file(target)
+            if (
+                observed.observed_sha256 != expected
+                or observed.observed_byte_size != context["byte_size"]
+            ):
+                return {
+                    "state": "unavailable",
+                    "reason": "The asset failed its registered integrity check.",
+                }
+            payload = target.read_bytes()
+        if size > byte_limit and not prefix_only:
+            return {
+                "state": "unavailable",
+                "reason": "The asset exceeds preview integrity or size limits.",
+            }
         if time.monotonic() > deadline:
             return {
                 "state": "unavailable",
                 "reason": "Preview processing exceeded its time limit.",
             }
-        digest = hashlib.sha256(payload).hexdigest()
-        expected = context["integrity"].get("observed_sha256")
-        if not expected or digest != expected:
-            return {
-                "state": "unavailable",
-                "reason": "The asset failed its registered integrity check.",
-            }
+        if not prefix_only:
+            if config["type"] == "object_storage" and (
+                observed.observed_sha256 != expected
+                or observed.observed_byte_size != context["byte_size"]
+            ):
+                return {
+                    "state": "unavailable",
+                    "reason": "The asset failed its registered integrity check.",
+                }
         if "parquet" in media or filename.endswith(".parquet"):
+            if prefix_only:
+                return {
+                    "state": "unavailable",
+                    "reason": "Parquet preview requires bounded random-access staging.",
+                }
             import pyarrow.parquet as parquet
 
             source = parquet.ParquetFile(io.BytesIO(payload))
@@ -1007,6 +1025,11 @@ def preview_asset(
                     "reason": "Preview processing exceeded its time limit.",
                 }
         elif "csv" in media or filename.endswith(".csv"):
+            if prefix_only and len(payload) == 1024 * 1024 and b"\n" not in payload[-4096:]:
+                return {
+                    "state": "unavailable",
+                    "reason": "The first CSV record exceeds the preview range limit.",
+                }
             reader = csv.reader(io.StringIO(payload.decode("utf-8-sig", errors="strict")))
             header = next(reader, [])
             selected = header[:columns]

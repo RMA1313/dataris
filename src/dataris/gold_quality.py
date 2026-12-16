@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tempfile
+from contextlib import ExitStack
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -20,6 +23,7 @@ from dataris.local_storage import StorageAccessError, inspect_file, resolve_loca
 from dataris.quality import AssessmentContext, QualityRule
 from dataris.registry import RegistryError, layer_acceptance_decisions
 from dataris.silver_quality import _assessment, _parquet_rule, _persist, _unknown
+from dataris.storage_backends import open_registered_asset
 from dataris.validation import SchemaRegistry
 
 
@@ -32,6 +36,30 @@ def assess_registered_gold(
     configuration: dict[str, Any],
     integration_execution_id: UUID,
     integration_configuration_sha256: str,
+) -> dict[str, Any]:
+    with ExitStack() as temporary_assets:
+        return _assess_registered_gold(
+            registry,
+            connection_factory,
+            asset_id=asset_id,
+            evidence_storage_id=evidence_storage_id,
+            configuration=configuration,
+            integration_execution_id=integration_execution_id,
+            integration_configuration_sha256=integration_configuration_sha256,
+            temporary_assets=temporary_assets,
+        )
+
+
+def _assess_registered_gold(
+    registry: Any,
+    connection_factory: Any,
+    *,
+    asset_id: UUID,
+    evidence_storage_id: UUID,
+    configuration: dict[str, Any],
+    integration_execution_id: UUID,
+    integration_configuration_sha256: str,
+    temporary_assets: ExitStack,
 ) -> dict[str, Any]:
     """Evaluate only declared requirements and persist a Gold-bound evidence asset."""
     if configuration.get("kind") != "gold_quality":
@@ -50,15 +78,38 @@ def assess_registered_gold(
     if target is None or target.role != "derived_outputs":
         raise RegistryError("Quality evidence root is not authorized for derived output")
     source_path = None
+    source_owner = None
     for location in locations:
         with connection_factory() as connection:
             root = registry.get_storage_root(connection, location.storage_id)
         if root is None or root.configuration.get("access", {}).get("read") != "allowed":
             continue
         try:
-            candidate = resolve_local_path(root, location.relative_path)
+            resolved = open_registered_asset(
+                registry,
+                connection_factory,
+                asset_id=asset_id,
+                location_id=location.id,
+            )
+            if resolved.backend is None:
+                candidate = resolve_local_path(root, location.relative_path)
+            else:
+                from dataris.configuration import materialization_settings
+
+                temporary_root, max_bytes = materialization_settings()
+                temporary_root.mkdir(parents=True, exist_ok=True)
+                source_owner = temporary_assets.enter_context(
+                    tempfile.TemporaryDirectory(prefix="dataris-gold-quality-", dir=temporary_root)
+                )
+                candidate = resolved.materialize(
+                    temporary_root=Path(source_owner),
+                    max_bytes=max_bytes,
+                    max_disk_bytes=max_bytes,
+                )
+                candidate = temporary_assets.enter_context(candidate)
             observed = inspect_file(candidate)
         except (OSError, StorageAccessError):
+            source_path = None
             continue
         if (
             location.availability == "available"
@@ -66,7 +117,7 @@ def assess_registered_gold(
             and observed.observed_sha256 == asset.integrity.get("observed_sha256")
             and observed.observed_byte_size == asset.byte_size
         ):
-            source_path = candidate
+            source_path = source_path or candidate
             break
     if source_path is None:
         raise StorageAccessError("No intact registered Gold Parquet location")

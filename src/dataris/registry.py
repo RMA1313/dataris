@@ -391,7 +391,8 @@ storage_roots = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
-        "storage_type IN ('local_filesystem', 'network_filesystem', 'object_storage')",
+        "storage_type IN ('local_filesystem', 'network_filesystem', 'object_storage', "
+        "'rclone_remote')",
         name="ck_storage_roots_type",
     ),
 )
@@ -491,6 +492,45 @@ asset_locations = Table(
         "integrity_status IN ('unverified', 'verified', 'corrupted')",
         name="ck_asset_locations_integrity",
     ),
+)
+project_storage_policies = Table(
+    "project_storage_policies",
+    registry_metadata,
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("purpose", String(32), primary_key=True),
+    Column(
+        "storage_id",
+        Uuid(as_uuid=True),
+        ForeignKey("storage_roots.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "purpose IN ('preserved_data','derived_outputs','temporary_workspace','archive')",
+        name="ck_project_storage_policy_purpose",
+    ),
+)
+project_storage_locations = Table(
+    "project_storage_locations",
+    registry_metadata,
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "storage_id",
+        Uuid(as_uuid=True),
+        ForeignKey("storage_roots.id", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 acquisitions = Table(
     "acquisitions",

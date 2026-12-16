@@ -37,7 +37,8 @@
     },
     "provenance_refs": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "pattern": "\\S"}, "uniqueItems": true},
     "relationships": {"type": "array", "items": {"$ref": "#/$defs/relationship"}, "uniqueItems": true},
-    "state": {"enum": ["staging", "finalized", "incomplete"]}
+    "state": {"enum": ["staging", "finalized", "incomplete"]},
+    "metadata": {"type": "object", "additionalProperties": {"type": ["string", "number", "integer", "boolean", "null", "object", "array"]}}
   },
   "$defs": {
     "sha256": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$"},
