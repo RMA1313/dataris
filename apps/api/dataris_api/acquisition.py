@@ -33,6 +33,7 @@ from dataris.registry import (
 
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
+from .quotas import extend, reserve, settle
 
 router = APIRouter(prefix="/api/v1")
 registry = AssetRegistry()
@@ -140,31 +141,40 @@ async def upload_asset(
                     project_storage_policies.c.project_id == project_id,
                     project_storage_policies.c.purpose == "preserved_data",
                     storage_roots.c.role == "preserved_data",
+                    storage_roots.c.enabled.is_(True),
                 )
             )
             .mappings()
             .one_or_none()
         )
         if root_row is None:
-            raise HTTPException(
-                409, "This project has no authorized preserved-data destination"
-            )
+            raise HTTPException(409, "This project has no authorized preserved-data destination")
         root = registry.get_storage_root(connection, root_row["id"])
     if root is None:
         raise HTTPException(503, "Managed upload storage is unavailable")
     asset_id, location_id, operation_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with request.app.state.engine.begin() as connection:
+        reservation_id = reserve(connection, project_id, str(operation_id), "preserved_data", 0)
     filename = _safe_filename(file.filename or "upload.bin")
     media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     staging = create_staging_file(root, operation_id=operation_id)
     registered = False
     try:
         size = 0
+        reserved_bytes = 0
         if not staging.path.is_file():
             raise HTTPException(503, "Managed upload staging is unavailable")
         with staging.path.open("wb") as destination:
             while block := await file.read(CHUNK_SIZE):
                 if size + len(block) > MAX_UPLOAD_BYTES:
                     raise UploadSizeExceededError
+                if size + len(block) > reserved_bytes:
+                    extension = min(
+                        size + len(block) - reserved_bytes, MAX_UPLOAD_BYTES - reserved_bytes
+                    )
+                    with request.app.state.engine.begin() as connection:
+                        extend(connection, reservation_id, extension)
+                    reserved_bytes += extension
                 destination.write(block)
                 size += len(block)
             destination.flush()
@@ -209,6 +219,14 @@ async def upload_asset(
             location_id=location_id,
             staged=staging,
         )
+        with request.app.state.engine.begin() as connection:
+            settle(
+                connection,
+                reservation_id,
+                result.observed_byte_size,
+                commit=True,
+                asset_id=result.asset_id,
+            )
         return {
             "asset_id": str(result.asset_id),
             "location_id": str(result.location_id),
@@ -218,6 +236,8 @@ async def upload_asset(
             "integrity_status": result.integrity_status,
         }
     except UploadSizeExceededError as error:
+        with request.app.state.engine.begin() as connection:
+            settle(connection, reservation_id, 0, commit=False)
         if registered:
             registry.transition_asset(
                 request.app.state.engine.connect,
@@ -228,6 +248,8 @@ async def upload_asset(
         discard_staged_file(root, staging)
         raise HTTPException(413, "Upload exceeds the configured file-size limit") from error
     except ValueError as error:
+        with request.app.state.engine.begin() as connection:
+            settle(connection, reservation_id, 0, commit=False)
         if registered:
             registry.transition_asset(
                 request.app.state.engine.connect,
@@ -240,6 +262,8 @@ async def upload_asset(
         LOGGER.warning("Upload registration rejected error_type=%s", type(error).__name__)
         raise HTTPException(422, "Upload could not be registered safely") from error
     except Exception:
+        with suppress(Exception), request.app.state.engine.begin() as connection:
+            settle(connection, reservation_id, 0, commit=False)
         LOGGER.exception("Upload failed outside expected validation")
         if registered:
             with suppress(Exception):

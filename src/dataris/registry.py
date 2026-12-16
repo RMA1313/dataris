@@ -27,6 +27,7 @@ from sqlalchemy import (
     func,
     insert,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -388,6 +389,7 @@ storage_roots = Table(
     Column("storage_type", String(32), nullable=False),
     Column("role", String(32), nullable=False),
     Column("configuration", JSONB, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
@@ -531,6 +533,56 @@ project_storage_locations = Table(
         primary_key=True,
     ),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+project_storage_quotas = Table(
+    "project_storage_quotas",
+    registry_metadata,
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("quota_bytes", BigInteger, nullable=False),
+    Column("operation_limit_bytes", BigInteger, nullable=False),
+    Column("temporary_limit_bytes", BigInteger, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "quota_bytes >= 0 AND operation_limit_bytes >= 0 AND temporary_limit_bytes >= 0",
+        name="ck_project_storage_quota_nonnegative",
+    ),
+)
+project_storage_reservations = Table(
+    "project_storage_reservations",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("operation_id", String(128), nullable=False),
+    Column("purpose", String(32), nullable=False),
+    Column("reserved_bytes", BigInteger, nullable=False),
+    Column("actual_bytes", BigInteger),
+    Column("asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="SET NULL")),
+    Column("state", String(16), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("project_id", "operation_id", name="uq_project_storage_reservation_operation"),
+    CheckConstraint(
+        "reserved_bytes >= 0 AND (actual_bytes IS NULL OR actual_bytes >= 0)",
+        name="ck_project_storage_reservation_bytes",
+    ),
+    CheckConstraint(
+        "state IN ('active','committed','released')", name="ck_project_storage_reservation_state"
+    ),
+    CheckConstraint(
+        "(state = 'committed' AND actual_bytes IS NOT NULL AND asset_id IS NOT NULL) "
+        "OR (state <> 'committed' AND actual_bytes IS NULL AND asset_id IS NULL)",
+        name="ck_project_storage_reservation_commit_evidence",
+    ),
 )
 acquisitions = Table(
     "acquisitions",

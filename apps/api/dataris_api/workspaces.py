@@ -430,7 +430,7 @@ def create_project(workspace_id: UUID, body: ProjectInput, request: Request):
     _require(request, "project:create", "workspace", workspace_id, concealed=True)
     identity, now = uuid4(), _now()
 
-    from dataris.registry import projects, registry_identities
+    from dataris.registry import project_storage_quotas, projects, registry_identities
 
     with request.app.state.engine.begin() as connection:
         if _workspace(connection, workspace_id) is None:
@@ -446,6 +446,14 @@ def create_project(workspace_id: UUID, body: ProjectInput, request: Request):
         connection.execute(
             insert(projects).values(
                 id=identity, name=body.name, configuration=config, created_at=now, updated_at=now
+            )
+        )
+        connection.execute(
+            insert(project_storage_quotas).values(
+                project_id=identity,
+                quota_bytes=9223372036854775807,
+                operation_limit_bytes=100_000_000,
+                temporary_limit_bytes=100_000_000,
             )
         )
         connection.execute(
@@ -472,6 +480,8 @@ def associate_project(workspace_id: UUID, body: ProjectInput, request: Request):
         raise HTTPException(422, "registry_project_id is required")
     now = _now()
     from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from dataris.registry import project_storage_quotas
 
     with request.app.state.engine.begin() as connection:
         workspace_role_authority = "project:associate" in scoped_permissions(
@@ -505,6 +515,16 @@ def associate_project(workspace_id: UUID, body: ProjectInput, request: Request):
                 created_at=now,
             )
             .on_conflict_do_nothing(index_elements=["workspace_id", "project_id"])
+        )
+        connection.execute(
+            pg_insert(project_storage_quotas)
+            .values(
+                project_id=body.registry_project_id,
+                quota_bytes=9223372036854775807,
+                operation_limit_bytes=100_000_000,
+                temporary_limit_bytes=100_000_000,
+            )
+            .on_conflict_do_nothing(index_elements=[project_storage_quotas.c.project_id])
         )
         assign_scoped_role(
             connection, actor, "project_admin", "project", str(body.registry_project_id), now

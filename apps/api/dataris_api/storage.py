@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import shutil
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
-from sqlalchemy import delete, select
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from dataris.asset_registry import StorageRootRecord, storage_roots
+from dataris.asset_registry import AssetRegistry, StorageRootRecord, storage_roots
 from dataris.local_storage import resolve_local_path
-from dataris.registry import project_storage_locations, project_storage_policies
+from dataris.registry import (
+    project_storage_locations,
+    project_storage_policies,
+    project_storage_quotas,
+)
 from dataris.storage_backends import S3StorageBackend, capabilities_for
 
+from .authorization import allowed
 from .catalog import _authorized_project
 from .identity import audit, workspaces
+from .quotas import usage
 
 router = APIRouter(prefix="/api/v1")
 
@@ -28,6 +35,27 @@ class PermittedLocations(BaseModel):
 class StoragePolicy(BaseModel):
     purpose: str
     storage_id: UUID
+
+
+class StorageRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    storage_id: UUID = Field(default_factory=uuid4)
+    type: str
+    role: str
+    configuration: dict
+
+
+class StorageUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    configuration: dict | None = None
+    enabled: bool | None = None
+
+
+class QuotaConfiguration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quota_bytes: int = Field(ge=0)
+    operation_limit_bytes: int = Field(ge=0)
+    temporary_limit_bytes: int = Field(ge=0)
 
 
 def authenticate_request(request: Request) -> None:
@@ -53,6 +81,182 @@ def _manage_project_locations(
         raise HTTPException(404, "Resource not found")
 
 
+def _manage_project_quota(connection, actor: UUID, workspace_id: UUID, project_id: UUID) -> None:
+    _authorized_project(connection, actor, workspace_id, project_id)
+    from .authorization import scoped_permissions
+
+    if "workspace:update" not in scoped_permissions(
+        connection, actor, "workspace", str(workspace_id)
+    ) and "project:update" not in scoped_permissions(connection, actor, "project", str(project_id)):
+        raise HTTPException(404, "Resource not found")
+
+
+def _storage_admin(connection, actor: UUID, workspace_id: UUID) -> None:
+    from .authorization import scoped_permissions
+
+    if "workspace:update" not in scoped_permissions(
+        connection, actor, "workspace", str(workspace_id)
+    ) and not allowed(connection, actor, "instance:admin"):
+        raise HTTPException(404, "Resource not found")
+
+
+@router.post("/workspaces/{workspace_id}/storage/registered", status_code=201)
+def register_storage(workspace_id: UUID, body: StorageRegistration, request: Request):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    document = {
+        "contract_version": "1.0",
+        "storage_id": str(body.storage_id),
+        "type": body.type,
+        "role": body.role,
+        **body.configuration,
+    }
+    with request.app.state.engine.begin() as connection:
+        _storage_admin(connection, actor, workspace_id)
+        try:
+            root = AssetRegistry().register_storage_root(connection, document)
+        except (ValueError, KeyError) as error:
+            raise HTTPException(422, "Storage configuration is invalid") from error
+        audit(
+            connection,
+            actor,
+            "storage.root.register",
+            "succeeded",
+            datetime.now(UTC),
+            resource_type="storage",
+            resource_id=str(root.id),
+            scope_id=str(workspace_id),
+        )
+    return {
+        "id": str(root.id),
+        "type": root.storage_type,
+        "role": root.role,
+        "configuration": _safe_configuration(root.configuration),
+        "enabled": True,
+        "capabilities": capabilities_for(root.storage_type).__dict__,
+    }
+
+
+@router.patch("/workspaces/{workspace_id}/storage/registered/{storage_id}")
+def update_storage(workspace_id: UUID, storage_id: UUID, body: StorageUpdate, request: Request):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _storage_admin(connection, actor, workspace_id)
+        row = (
+            connection.execute(
+                select(storage_roots).where(storage_roots.c.id == storage_id).with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise HTTPException(404, "Storage root not found")
+        if body.configuration is not None:
+            references = connection.execute(
+                select(project_storage_locations.c.project_id).where(
+                    project_storage_locations.c.storage_id == storage_id
+                )
+            ).first()
+            if references and body.configuration != row["configuration"]:
+                raise HTTPException(
+                    409, "Referenced storage configuration is immutable; register a new root"
+                )
+            updated = {
+                **body.configuration,
+                "storage_id": str(storage_id),
+                "type": row["storage_type"],
+                "role": row["role"],
+                "contract_version": "1.0",
+            }
+            try:
+                AssetRegistry()._validate(
+                    "https://dataris.invalid/schemas/storage.schema.json", updated
+                )
+            except Exception as error:
+                raise HTTPException(422, "Storage configuration is invalid") from error
+            connection.execute(
+                update(storage_roots)
+                .where(storage_roots.c.id == storage_id)
+                .values(configuration=updated, updated_at=datetime.now(UTC))
+            )
+        if body.enabled is False:
+            required = connection.execute(
+                select(project_storage_policies.c.project_id).where(
+                    project_storage_policies.c.storage_id == storage_id
+                )
+            ).first()
+            if required:
+                raise HTTPException(409, "Storage root is selected by an active project policy")
+        if body.enabled is not None:
+            connection.execute(
+                update(storage_roots)
+                .where(storage_roots.c.id == storage_id)
+                .values(enabled=body.enabled, updated_at=datetime.now(UTC))
+            )
+        audit(
+            connection,
+            actor,
+            "storage.root.update",
+            "succeeded",
+            datetime.now(UTC),
+            resource_type="storage",
+            resource_id=str(storage_id),
+            scope_id=str(workspace_id),
+        )
+    return {
+        "id": str(storage_id),
+        "enabled": body.enabled if body.enabled is not None else row["enabled"],
+    }
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/storage/quota")
+def get_project_quota(workspace_id: UUID, project_id: UUID, request: Request):
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        values = usage(connection, project_id)
+    return values
+
+
+@router.put("/workspaces/{workspace_id}/projects/{project_id}/storage/quota")
+def set_project_quota(
+    workspace_id: UUID, project_id: UUID, body: QuotaConfiguration, request: Request
+):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _manage_project_quota(connection, actor, workspace_id, project_id)
+        current = usage(connection, project_id)
+        committed = current["committed_bytes"] or 0
+        reserved = current["reserved_bytes"] or 0
+        if committed + reserved > body.quota_bytes:
+            raise HTTPException(409, "Quota cannot be lower than committed and reserved usage")
+        connection.execute(
+            pg_insert(project_storage_quotas)
+            .values(project_id=project_id, **body.model_dump())
+            .on_conflict_do_update(
+                index_elements=[project_storage_quotas.c.project_id],
+                set_={**body.model_dump(), "updated_at": datetime.now(UTC)},
+            )
+        )
+        audit(
+            connection,
+            actor,
+            "storage.project_quota.update",
+            "succeeded",
+            datetime.now(UTC),
+            resource_type="project",
+            resource_id=str(project_id),
+            scope_id=str(project_id),
+        )
+        values = usage(connection, project_id)
+    return values
+
+
 @router.get("/workspaces/{workspace_id}/storage/registered")
 def list_registered_storage(workspace_id: UUID, request: Request):
     actor = request.state.session["user_id"]
@@ -75,6 +279,7 @@ def list_registered_storage(workspace_id: UUID, request: Request):
         "items": [
             {
                 "id": str(root["id"]),
+                "enabled": root["enabled"],
                 "type": root["storage_type"],
                 "role": root["role"],
                 "configuration": _safe_configuration(root["configuration"]),
@@ -141,16 +346,29 @@ def set_permitted_locations(
         raise HTTPException(403, "CSRF validation failed")
     with request.app.state.engine.begin() as connection:
         _manage_project_locations(connection, actor, workspace_id, project_id)
-        if body.storage_ids:
-            rows = (
-                connection.execute(
-                    select(storage_roots.c.id).where(storage_roots.c.id.in_(body.storage_ids))
+        rows = (
+            connection.execute(
+                select(storage_roots.c.id).where(
+                    storage_roots.c.id.in_(body.storage_ids or [UUID(int=0)]),
+                    storage_roots.c.enabled.is_(True),
                 )
-                .scalars()
-                .all()
             )
-            if set(rows) != set(body.storage_ids):
-                raise HTTPException(422, "One or more storage locations are not registered")
+            .scalars()
+            .all()
+        )
+        if set(rows) != set(body.storage_ids):
+            raise HTTPException(422, "One or more storage locations are not registered")
+        # A location cannot remain selected once it is removed from this project's allowlist.
+        required = connection.execute(
+            select(project_storage_policies.c.storage_id)
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.storage_id.not_in(body.storage_ids or [UUID(int=0)]),
+            )
+            .limit(1)
+        ).first()
+        if required:
+            raise HTTPException(409, "A selected project destination must remain permitted")
         connection.execute(
             delete(project_storage_locations).where(
                 project_storage_locations.c.project_id == project_id
@@ -162,13 +380,6 @@ def set_permitted_locations(
                     project_id=project_id, storage_id=storage_id
                 )
             )
-        # A location cannot remain selected once it is removed from this project's allowlist.
-        connection.execute(
-            delete(project_storage_policies).where(
-                project_storage_policies.c.project_id == project_id,
-                project_storage_policies.c.storage_id.not_in(body.storage_ids or [UUID(int=0)]),
-            )
-        )
         audit(
             connection,
             actor,
@@ -187,7 +398,16 @@ def set_storage_policy(workspace_id: UUID, project_id: UUID, body: StoragePolicy
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
         raise HTTPException(403, "CSRF validation failed")
-    purposes = {"preserved_data", "derived_outputs", "temporary_workspace", "archive"}
+    purposes = {
+        "preserved_data",
+        "bronze_outputs",
+        "silver_outputs",
+        "gold_outputs",
+        "supporting_evidence",
+        "temporary_workspace",
+        "packages",
+        "delivery",
+    }
     with request.app.state.engine.begin() as connection:
         _edit_project(connection, actor, workspace_id, project_id)
         if body.purpose not in purposes:
@@ -205,8 +425,26 @@ def set_storage_policy(workspace_id: UUID, project_id: UUID, body: StoragePolicy
         )
         if permitted is None or root is None:
             raise HTTPException(404, "Storage location is not permitted for this project")
-        if root["role"] != body.purpose:
-            raise HTTPException(422, "Storage location does not support this purpose")
+        if not root["enabled"]:
+            raise HTTPException(409, "Storage location is inactive")
+        caps = capabilities_for(
+            root["storage_type"],
+            read_only=root["configuration"].get("access", {}).get("write") == "denied",
+        )
+        if body.purpose not in {"preserved_data", "temporary_workspace"} and not caps.direct_write:
+            raise HTTPException(422, "Storage backend cannot perform this operation")
+        compatible_roles = {
+            "preserved_data": {"preserved_data"},
+            "bronze_outputs": {"derived_outputs"},
+            "silver_outputs": {"derived_outputs"},
+            "gold_outputs": {"derived_outputs"},
+            "supporting_evidence": {"derived_outputs", "archive"},
+            "temporary_workspace": {"temporary_workspace"},
+            "packages": {"archive", "derived_outputs"},
+            "delivery": {"archive"},
+        }
+        if root["role"] not in compatible_roles[body.purpose]:
+            raise HTTPException(422, "Storage root role is incompatible with this operation")
         connection.execute(
             project_storage_policies.delete().where(
                 project_storage_policies.c.project_id == project_id,
@@ -253,6 +491,8 @@ def validate_storage_location(
         )
         if permitted is None or row is None:
             raise HTTPException(404, "Storage location is not permitted for this project")
+        if not row["enabled"]:
+            raise HTTPException(409, "Storage location is inactive")
         root = StorageRootRecord(storage_id, row["storage_type"], row["role"], row["configuration"])
     if root.storage_type == "object_storage":
         capabilities = S3StorageBackend(root).validate_connectivity()

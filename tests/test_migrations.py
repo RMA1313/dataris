@@ -286,7 +286,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0016_rclone_storage_type"
+                == "0017_storage_quotas"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -328,6 +328,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_workspace_projects",
                 "project_storage_policies",
                 "project_storage_locations",
+                "project_storage_quotas",
+                "project_storage_reservations",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -398,7 +400,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0016_rclone_storage_type"
+            assert revision == "0017_storage_quotas"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -407,6 +409,12 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             assert {"project_storage_policies", "project_storage_locations"} <= set(
                 inspector.get_table_names(schema=schema)
             )
+            assert {"project_storage_quotas", "project_storage_reservations"} <= set(
+                inspector.get_table_names(schema=schema)
+            )
+            assert "enabled" in {
+                column["name"] for column in inspector.get_columns("storage_roots", schema=schema)
+            }
             assert any(
                 item["name"] == "ix_data_product_product"
                 for item in inspector.get_indexes("data_product_versions", schema=schema)
@@ -476,7 +484,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 38
+            assert rows == 40
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

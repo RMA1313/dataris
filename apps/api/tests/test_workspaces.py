@@ -345,22 +345,21 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
             "access_boundary_ref": "urn:dataris:test:owned-acquisition-output",
         }
         remote_content = b"year,value\n2022,1.25\n2023,2.5\n"
-        if os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
-            import boto3
-            import pyarrow as pa
-            import pyarrow.parquet as pq
-            from botocore.config import Config
+        import boto3
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from botocore.config import Config
 
-            s3_client = boto3.client(
-                "s3",
-                endpoint_url=os.environ["DATARIS_TEST_S3_ENDPOINT"],
-                region_name="us-east-1",
-                aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris"),
-                aws_secret_access_key=os.environ.get(
-                    "DATARIS_TEST_S3_SECRET", "dataris-test-secret"
-                ),
-                config=Config(s3={"addressing_style": "path"}),
-            )
+        s3_endpoint = os.environ.get("DATARIS_TEST_S3_ENDPOINT", "http://127.0.0.1:9")
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=s3_endpoint,
+            region_name="us-east-1",
+            aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris-test-access"),
+            aws_secret_access_key=os.environ.get("DATARIS_TEST_S3_SECRET", "dataris-test-secret"),
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        if os.environ.get("DATARIS_TEST_S3_ENDPOINT"):
             s3_client.create_bucket(Bucket="catalog-preview")
             s3_client.create_bucket(Bucket="catalog-acquisition")
             parquet_path = tmp_path / "remote-preview.parquet"
@@ -422,7 +421,9 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert storage_view.status_code == 200
         assert {item["id"] for item in storage_view.json()["items"]} == {
-            str(first_storage_id), str(remote_storage_id), str(remote_output_id)
+            str(first_storage_id),
+            str(remote_storage_id),
+            str(remote_output_id),
         }
         assert str(first_root) not in storage_view.text
         connectivity = client.post(
@@ -486,9 +487,9 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         assert remote_upload.json()["state"] == "finalized"
         assert remote_upload.json()["integrity_status"] == "verified"
         assert remote_upload.json()["byte_size"] == len(b"year,value\n2026,11\n")
-        assert remote_upload.json()["sha256"] == hashlib.sha256(
-            b"year,value\n2026,11\n"
-        ).hexdigest()
+        assert (
+            remote_upload.json()["sha256"] == hashlib.sha256(b"year,value\n2026,11\n").hexdigest()
+        )
         remote_staging_prefix = "acquisition/.dataris-staging/"
         assert not s3_client.list_objects_v2(
             Bucket="catalog-acquisition", Prefix=remote_staging_prefix
@@ -817,12 +818,16 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         assert parquet_preview.json()["state"] == "available", parquet_preview.text
         assert parquet_preview.json()["columns"] == ["year", "value"]
         assert parquet_preview.json()["rows"] == [
-            {"year": 2022, "value": 1.25}, {"year": 2023, "value": 2.5}
+            {"year": 2022, "value": 1.25},
+            {"year": 2023, "value": 2.5},
         ]
-        assert client.get(
-            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
-            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}&rows=101"
-        ).status_code == 422
+        assert (
+            client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}"
+                f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}&rows=101"
+            ).status_code
+            == 422
+        )
         assert (
             client.get(f"{preview_path}&path=../../outside.csv").json()["rows"]
             == preview.json()["rows"]
@@ -864,10 +869,14 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         )
         assert second_project.status_code == 201, second_project.text
         second_project_id = second_project.json()["id"]
-        assert not client.get(
-            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
-            f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}"
-        ).json().get("rows")
+        assert (
+            not client.get(
+                f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}"
+                f"/catalog/assets/{remote_asset_id}/preview?location_id={remote_location_id}"
+            )
+            .json()
+            .get("rows")
+        )
         uuid_registration_bypass = client.post(
             f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/datasets",
             json={
