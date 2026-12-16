@@ -11,8 +11,8 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from dataris.local_storage import resolve_local_path
 from dataris.registry import layer_acceptance_decisions
+from dataris.storage_backends import open_registered_asset
 
 if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry
@@ -84,8 +84,16 @@ def evaluate_silver_acceptance(
             ):
                 continue
             try:
-                evidence_path = resolve_local_path(root, location.relative_path)
-                evidence_bytes = evidence_path.read_bytes()
+                resolved = open_registered_asset(
+                    registry,
+                    connection_factory,
+                    asset_id=quality_evidence_id,
+                    location_id=location.id,
+                )
+                with resolved.open() as stream:
+                    evidence_bytes = stream.read(5_000_001)
+                if len(evidence_bytes) > 5_000_000:
+                    continue
                 observed = hashlib.sha256(evidence_bytes).hexdigest()
                 if (
                     observed != quality_asset.integrity.get("observed_sha256")

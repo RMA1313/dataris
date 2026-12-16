@@ -186,8 +186,18 @@ def execute_registered_asset(
             if evidence_root is None:
                 break
             try:
-                artifact = resolve_local_path(evidence_root, reference["relative_path"])
-                if inspect_file(artifact).observed_sha256 != reference["sha256"]:
+                resolved_evidence = open_registered_asset(
+                    registry,
+                    connection_factory,
+                    asset_id=UUID(reference["asset_id"]),
+                    location_id=UUID(reference["location_id"]),
+                )
+                observed = (
+                    resolved_evidence.backend.inspect(reference["relative_path"])
+                    if resolved_evidence.backend is not None
+                    else inspect_file(resolve_local_path(evidence_root, reference["relative_path"]))
+                )
+                if observed.observed_sha256 != reference["sha256"]:
                     break
             except (OSError, StorageAccessError):
                 break
@@ -265,7 +275,8 @@ def execute_registered_asset(
         if materialized is not None:
             materialized.cleanup()
 
-    # JSON artifacts are staged under the managed root and atomically renamed before registration.
+    # Remote artifacts use the shared staged finalizer; local artifacts retain
+    # their established same-filesystem atomic publication path.
     relative_path = f"bronze/{execution_id}.json"
     root_config = root.configuration["root"]
     configured = (
@@ -278,9 +289,9 @@ def execute_registered_asset(
         if root_config.get("environment_variable")
         else configured
     )
+    staging = None
     temporary: Path | None = None
     destination: Path | None = None
-    staging = None
     artifact_bytes = json.dumps(
         processed, sort_keys=True, separators=(",", ":"), default=str
     ).encode()
@@ -304,8 +315,8 @@ def execute_registered_asset(
                 os.fsync(stream.fileno())
             os.replace(temporary, destination)
     except Exception as error:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+        if staging is not None and staging.path.exists():
+            discard_staged_file(root, staging)
         registry.finish_processing_execution(
             connection_factory,
             execution_id,
@@ -316,55 +327,84 @@ def execute_registered_asset(
             completed_at=datetime.now(UTC),
         )
         raise
-    if destination is None and staging is not None:
+    if staging is not None:
         artifact_id, location_id = uuid4(), uuid4()
         completed_at = datetime.fromisoformat(processed["processing"]["completed_at"])
         try:
             with connection_factory() as connection, connection.begin():
-                registry.register_asset(connection, {
-                    "contract_version": "1.0", "asset_id": str(artifact_id),
-                    "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
-                    "role": "supporting_evidence", "original_filename": f"{execution_id}.json",
-                    "media_type": "application/json", "byte_size": len(artifact_bytes),
-                    "integrity": {"status": "unverified", "verification_scope": "none"},
-                    "provenance_refs": [f"asset:{asset.id}", f"processing:{execution_id}"],
-                    "relationships": [], "state": "staging",
-                })
-                registry.register_location(connection, {
-                    "contract_version": "1.0", "location_id": str(location_id),
-                    "asset_ref": str(artifact_id), "storage_ref": str(root.id),
-                    "relative_path": relative_path, "availability": "available",
-                    "integrity_status": "unverified",
-                })
+                registry.register_asset(
+                    connection,
+                    {
+                        "contract_version": "1.0",
+                        "asset_id": str(artifact_id),
+                        "dataset_ref": str(asset.dataset_id) if asset.dataset_id else None,
+                        "role": "supporting_evidence",
+                        "original_filename": f"{execution_id}.json",
+                        "media_type": "application/json",
+                        "byte_size": len(artifact_bytes),
+                        "integrity": {"status": "unverified", "verification_scope": "none"},
+                        "provenance_refs": [f"asset:{asset.id}", f"processing:{execution_id}"],
+                        "relationships": [],
+                        "state": "staging",
+                    },
+                )
+                registry.register_location(
+                    connection,
+                    {
+                        "contract_version": "1.0",
+                        "location_id": str(location_id),
+                        "asset_ref": str(artifact_id),
+                        "storage_ref": str(root.id),
+                        "relative_path": relative_path,
+                        "availability": "available",
+                        "integrity_status": "unverified",
+                    },
+                )
             result = finalize_staged_asset(
-                registry, connection_factory, asset_id=artifact_id,
-                location_id=location_id, staged=staging,
+                registry,
+                connection_factory,
+                asset_id=artifact_id,
+                location_id=location_id,
+                staged=staging,
             )
             evidence_ref = {
-                "asset_id": str(artifact_id), "location_id": str(location_id),
-                "storage_id": str(root.id), "relative_path": relative_path,
-                "sha256": result.observed_sha256, "integrity_status": "verified",
+                "asset_id": str(artifact_id),
+                "location_id": str(location_id),
+                "storage_id": str(root.id),
+                "relative_path": relative_path,
+                "sha256": result.observed_sha256,
+                "integrity_status": "verified",
             }
             status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
             with connection_factory() as connection, connection.begin():
                 registry.finish_processing_execution_in_transaction(
-                    connection, execution_id, status=status,
-                    stage_outcomes=processed["stages"], evidence_refs=[evidence_ref],
-                    result=processed, completed_at=completed_at,
+                    connection,
+                    execution_id,
+                    status=status,
+                    stage_outcomes=processed["stages"],
+                    evidence_refs=[evidence_ref],
+                    result=processed,
+                    completed_at=completed_at,
                 )
             return {
-                "execution_id": execution_id, "asset_id": asset.id, "status": status,
+                "execution_id": execution_id,
+                "asset_id": asset.id,
+                "status": status,
                 "integrity": processed["integrity"],
                 "measurement_scope": [item["scope"] for item in processed["quality_assessments"]],
-                "evidence_artifacts": [evidence_ref], "result": processed,
+                "evidence_artifacts": [evidence_ref],
+                "result": processed,
             }
         except Exception as error:
             if staging.path.exists():
                 discard_staged_file(root, staging)
             registry.finish_processing_execution(
-                connection_factory, execution_id, status="failed",
+                connection_factory,
+                execution_id,
+                status="failed",
                 stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
-                evidence_refs=[], result={"error_category": type(error).__name__},
+                evidence_refs=[],
+                result={"error_category": type(error).__name__},
                 completed_at=datetime.now(UTC),
             )
             raise
@@ -381,18 +421,9 @@ def execute_registered_asset(
         "integrity_status": "verified",
     }
     status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
-    started = datetime.fromisoformat(processed["processing"]["started_at"])
     completed = datetime.fromisoformat(processed["processing"]["completed_at"])
     try:
         with connection_factory() as connection, connection.begin():
-            if asset.dataset_id is not None:
-                provenance = list(
-                    dict.fromkeys(
-                        [*asset.provenance_refs, f"asset:{asset.id}", f"processing:{execution_id}"]
-                    )
-                )
-            else:
-                provenance = [f"asset:{asset.id}", f"processing:{execution_id}"]
             registry.register_asset(
                 connection,
                 {
@@ -411,7 +442,7 @@ def execute_registered_asset(
                         "verified_at": completed.isoformat(),
                         "verification_evidence_ref": f"processing:{execution_id}",
                     },
-                    "provenance_refs": provenance,
+                    "provenance_refs": [f"asset:{asset.id}", f"processing:{execution_id}"],
                     "relationships": [],
                     "state": "finalized",
                 },

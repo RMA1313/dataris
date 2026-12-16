@@ -70,9 +70,32 @@ def execute_integration(
     SchemaRegistry().validate(_GOLD_CONFIG, configuration)
     _validate_configuration(configuration)
     config_digest = hashlib.sha256(_canonical(configuration)).hexdigest()
-    inputs, output_root = _load_dependencies(
-        registry, connection_factory, configuration, output_storage_id
-    )
+    from contextlib import ExitStack
+
+    with ExitStack() as materializations:
+        inputs, output_root = _load_dependencies(
+            registry, connection_factory, configuration, output_storage_id, materializations
+        )
+        return _execute_loaded_integration(
+            registry,
+            connection_factory,
+            output_storage_id,
+            configuration,
+            config_digest,
+            inputs,
+            output_root,
+        )
+
+
+def _execute_loaded_integration(
+    registry: AssetRegistry,
+    connection_factory: Callable[[], Connection],
+    output_storage_id: UUID,
+    configuration: dict[str, Any],
+    config_digest: str,
+    inputs: list[dict[str, Any]],
+    output_root,
+) -> dict[str, Any]:
     dependency_payload = [
         {
             "position": position,
@@ -130,11 +153,13 @@ def execute_integration(
                     asset_id=logical_output_id,
                     location_id=location.id,
                 )
-                observed = (
-                    resolved.backend.inspect(location.relative_path)
-                    if resolved.backend
-                    else inspect_file(resolve_local_path(root, location.relative_path))
-                )
+                if resolved.backend is not None:
+                    from dataris.configuration import materialization_settings
+
+                    temp_root, limit = materialization_settings()
+                    observed = resolved.backend.inspect(location.relative_path)
+                else:
+                    observed = inspect_file(resolve_local_path(root, location.relative_path))
                 if observed.observed_sha256 == output_asset.integrity.get("observed_sha256"):
                     intact = True
                     break
@@ -485,6 +510,7 @@ def _load_dependencies(
     connection_factory: Callable[[], Connection],
     configuration: Mapping[str, Any],
     output_storage_id: UUID,
+    materializations,
 ) -> tuple[list[dict[str, Any]], Any]:
     with connection_factory() as connection:
         output_root = registry.get_storage_root(connection, output_storage_id)
@@ -533,7 +559,7 @@ def _load_dependencies(
             if not matches:
                 raise IntegrationError("Input lacks applicable accepted Silver evidence")
             acceptance = matches[0]
-            _verify_acceptance_evidence(registry, connection, acceptance)
+            _verify_acceptance_evidence(registry, connection, acceptance, connection_factory)
             expected_sha = asset.integrity.get("observed_sha256")
             locations = registry.list_locations(connection, asset_id)
             root_by_id = {
@@ -550,13 +576,33 @@ def _load_dependencies(
                     or source_root.configuration["access"]["read"] != "allowed"
                 ):
                     continue
-                path = resolve_local_path(source_root, location.relative_path)
-                observed = inspect_file(path)
-                if (
-                    observed.observed_sha256 == expected_sha
-                    and observed.observed_byte_size == asset.byte_size
-                ):
-                    verified_path = path
+                try:
+                    resolved = open_registered_asset(
+                        registry,
+                        connection_factory,
+                        asset_id=asset_id,
+                        location_id=location.id,
+                    )
+                    if resolved.backend is not None:
+                        from dataris.configuration import materialization_settings
+
+                        temp_root, limit = materialization_settings()
+                        materialized = resolved.materialize(
+                            temporary_root=temp_root, max_bytes=limit, max_disk_bytes=limit
+                        )
+                        path = materializations.enter_context(materialized)
+                        verified_path = path
+                    else:
+                        path = resolve_local_path(source_root, location.relative_path)
+                        observed = inspect_file(path)
+                        if (
+                            observed.observed_sha256 == expected_sha
+                            and observed.observed_byte_size == asset.byte_size
+                        ):
+                            verified_path = path
+                except (OSError, RuntimeError):
+                    continue
+                if verified_path is not None:
                     break
             if verified_path is None:
                 raise IntegrationError("Input has no intact, verified registered location")
@@ -1293,7 +1339,10 @@ def _acceptance_applies(
 
 
 def _verify_acceptance_evidence(
-    registry: Any, connection: Any, decision: Mapping[str, Any]
+    registry: Any,
+    connection: Any,
+    decision: Mapping[str, Any],
+    connection_factory: Callable[[], Connection],
 ) -> None:
     evidence = decision["evidence"]
     evidence_id = UUID(evidence["quality_evidence_id"])
@@ -1312,7 +1361,17 @@ def _verify_acceptance_evidence(
         if root is None or root.configuration["access"]["read"] != "allowed":
             continue
         try:
-            observed = inspect_file(resolve_local_path(root, location.relative_path))
+            resolved = open_registered_asset(
+                registry,
+                connection_factory,
+                asset_id=evidence_id,
+                location_id=location.id,
+            )
+            observed = (
+                resolved.backend.inspect(location.relative_path)
+                if resolved.backend is not None
+                else inspect_file(resolve_local_path(root, location.relative_path))
+            )
         except (OSError, RuntimeError):
             continue
         if (
