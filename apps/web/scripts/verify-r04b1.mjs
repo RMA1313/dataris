@@ -11,8 +11,8 @@ const crossProjectId = '23c09f52-cbe7-44f9-8832-744717b121bd'
 const datasetId = 'dc8dc5ca-70ba-47e0-97fb-d22ae45da9e4'
 const phase = process.env.DATARIS_R04B1_PHASE ?? 'submit'
 const credentials = JSON.parse(await readFile(resolve('../../airflow/.identity/credentials.json'), 'utf8')).users
-const artifactDirectory = resolve('artifacts/r04b1')
-const evidencePath = resolve(artifactDirectory, 'journey.json')
+const artifactDirectory = resolve(process.env.DATARIS_R04B1_ARTIFACTS ?? '../../.cache/verify/r04b1')
+const evidencePath = resolve(process.env.DATARIS_R04B1_EVIDENCE ?? artifactDirectory, process.env.DATARIS_R04B1_EVIDENCE ? '' : 'journey.json')
 await mkdir(artifactDirectory, { recursive: true })
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })
@@ -126,16 +126,31 @@ try {
   }
 
   assert.equal(phase, 'retry', `Unsupported phase: ${phase}`)
+  const before = await api(page, statusPath)
+  assert.equal(before.status, 200)
+  assert.equal(before.body.status, 'failed')
+  assert.equal(before.body.retry_available, true)
+  assert.equal(before.body.resume_eligible, true)
+  const originalAttempt = before.body.attempt
+  const checkpoint = before.body.current_checkpoint
+  assert.equal(checkpoint.stage, 'verified_processing_execution')
+  assert.equal(checkpoint.resume_eligible, true)
+  evidence.checkpoint = checkpoint
+  evidence.interrupted_attempt = originalAttempt
   await page.goto(assetPage(evidence.input_asset_id))
   await page.getByRole('heading', { name: evidence.input_filename }).waitFor()
-  await page.getByRole('heading', { name: /failed · attempt 1/i }).waitFor()
-  await page.getByText(/Verified checkpoint: completed Bronze execution · attempt 1/).waitFor()
+  await page.getByRole('heading', { name: new RegExp(`failed · attempt ${originalAttempt}`, 'i') }).waitFor()
+  await page.getByText(new RegExp(`Verified checkpoint: completed Bronze execution · attempt ${checkpoint.attempt}`)).waitFor()
   const resumeButton = page.getByRole('button', { name: 'Resume from verified work' })
   await resumeButton.waitFor()
   const dispatchResponse = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().includes(`/operations/${evidence.operation_id}/dispatch`), { timeout: 30_000 })
   await resumeButton.click()
-  const dispatchStatus = (await dispatchResponse).status()
+  const dispatch = await dispatchResponse
+  const dispatchStatus = dispatch.status()
+  const dispatchBody = await dispatch.json()
   assert.equal(dispatchStatus, 202)
+  assert.equal(dispatchBody.attempt, originalAttempt + 1)
+  assert.equal(dispatchBody.airflow_run_id, `dataris_${evidence.operation_id.replaceAll('-', '')}_attempt_${originalAttempt + 1}`)
   const repeated = await api(page, `${statusPath}/dispatch`, 'POST')
   const repeatedDispatchStatus = repeated.status
   assert.equal(repeatedDispatchStatus, 409)
@@ -148,22 +163,23 @@ try {
     await page.waitForTimeout(1000)
   }
   assert.equal(result?.body.status, 'succeeded', JSON.stringify(result?.body))
-  assert.equal(result.body.attempt, 2)
-  assert.equal(result.body.execution_id, evidence.checkpoint.execution_id)
-  assert.equal(result.body.current_checkpoint.execution_id, evidence.checkpoint.execution_id)
-  assert.equal(result.body.current_checkpoint.attempt, 2)
+  assert.equal(result.body.attempt, originalAttempt + 1)
+  assert.equal(result.body.execution_id, checkpoint.execution_id)
+  assert.equal(result.body.current_checkpoint.execution_id, checkpoint.execution_id)
+  assert.equal(result.body.current_checkpoint.attempt, originalAttempt + 1)
   assert.equal(result.body.current_checkpoint.committed_progress.processing_reused, true)
-  assert.deepEqual(result.body.previous_attempts.map((item) => item.attempt).sort(), [1, 2])
-  assert.equal(result.body.previous_attempts.find((item) => item.attempt === 1).execution_id, evidence.checkpoint.execution_id)
+  assert.deepEqual(result.body.previous_attempts.map((item) => item.attempt).sort(), Array.from({ length: originalAttempt + 1 }, (_, index) => index + 1))
+  assert.equal(result.body.previous_attempts.find((item) => item.attempt === checkpoint.attempt).execution_id, checkpoint.execution_id)
   assert.equal(result.body.output_asset_ids.length, 1)
+  assert.deepEqual(result.body.output_asset_ids, [checkpoint.verified_outputs[0].asset_id])
   const output = await api(page, `/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${result.body.output_asset_ids[0]}`)
   assert.equal(output.status, 200)
   assert.equal(output.body.integrity.observed_sha256, result.body.current_checkpoint.verified_outputs[0].sha256)
 
   await page.goto(assetPage(evidence.input_asset_id))
-  await page.getByRole('heading', { name: /succeeded · attempt 2/i }).waitFor()
-  await page.getByText(/Previous attempt 1/).waitFor()
-  await page.getByText(/Verified checkpoint: completed Bronze execution · attempt 2/).waitFor()
+  await page.getByRole('heading', { name: new RegExp(`succeeded · attempt ${originalAttempt + 1}`, 'i') }).waitFor()
+  await page.getByText(new RegExp(`Previous attempt ${checkpoint.attempt}`)).waitFor()
+  await page.getByText(new RegExp(`Verified checkpoint: completed Bronze execution · attempt ${originalAttempt + 1}`)).waitFor()
   await page.getByText(result.body.output_asset_ids[0]).waitFor()
   await page.screenshot({ path: resolve(artifactDirectory, 'recovered-result.png'), fullPage: true })
 
@@ -188,7 +204,7 @@ try {
   evidence.final = result.body
   evidence.output_asset = { id: output.body.id, byte_size: output.body.byte_size, sha256: output.body.integrity.observed_sha256 }
   evidence.authorization = denied
-  evidence.screenshots = ['submitted-asset.png', 'checkpoint-persisted.png', 'recovered-result.png']
+  evidence.screenshots = ['recovered-result.png']
   await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`)
   console.log(JSON.stringify({ operation_id: evidence.operation_id, status: result.body.status, attempt: result.body.attempt, execution_id: result.body.execution_id, output_asset_ids: result.body.output_asset_ids, previous_attempts: result.body.previous_attempts, retry_dispatch_status: dispatchStatus, repeated_dispatch_status: repeatedDispatchStatus, authorization: denied }, null, 2))
   await context.close()

@@ -1,11 +1,12 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('setup', 'start', 'stop', 'status', 'ready', 'logs', 'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry', 'recreate-airflow', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification')]
+    [ValidateSet('setup', 'start', 'start-retained', 'validate-config', 'stop', 'status', 'ready', 'logs', 'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry', 'recreate-airflow', 'recreate-application', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification')]
     [string]$Action
 )
 
 $ErrorActionPreference = 'Stop'
 $RepositoryRoot = Split-Path -Parent $PSScriptRoot
+$DeploymentProjectName = 'dataris-public-pilot'
 $EnvironmentFile = Join-Path $RepositoryRoot 'airflow/.env'
 $ComposeFile = Join-Path $RepositoryRoot 'compose.yaml'
 $IdentityDirectory = Join-Path $RepositoryRoot 'airflow/.identity'
@@ -220,10 +221,14 @@ function Invoke-DeploymentCompose {
         [Parameter(Mandatory = $true)][string[]]$ComposeArguments
     )
 
-    & docker compose --project-name dataris --env-file $EnvironmentFile --file $ComposeFile @ComposeArguments
+    & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile @ComposeArguments
     if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose failed for the canonical dataris project (exit $LASTEXITCODE)."
+        throw "Docker Compose failed for the canonical $DeploymentProjectName project (exit $LASTEXITCODE)."
     }
+}
+
+function Build-RetainedAirflowImage {
+    Invoke-DeploymentCompose -ComposeArguments @('--profile', 'operations', 'build', 'airflow-init')
 }
 
 switch ($Action) {
@@ -242,6 +247,13 @@ switch ($Action) {
         & $PSCommandPath initialize-airflow
         if ($LASTEXITCODE -ne 0) { throw 'Airflow metadata initialization failed.' }
         Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300')
+    }
+    'start-retained' {
+        Build-RetainedAirflowImage
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300')
+    }
+    'validate-config' {
+        Invoke-DeploymentCompose -ComposeArguments @('config', '--quiet')
     }
     'stop' {
         Invoke-DeploymentCompose -ComposeArguments @('stop')
@@ -277,7 +289,7 @@ switch ($Action) {
             $ProviderUsers = @(Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:9080/admin/realms/dataris/users?username=$([uri]::EscapeDataString($Local.users.administrator.username))&exact=true" -Headers $Headers -TimeoutSec 10)
         } catch { throw 'Could not retrieve the prepared administrator identity from Keycloak; check service readiness and local credentials.' }
         if ($ProviderUsers.Count -ne 1 -or -not $ProviderUsers[0].id) { throw 'The prepared administrator has not signed in and been persisted by the application yet.' }
-        & docker compose --project-name dataris --env-file $EnvironmentFile --file $ComposeFile exec -T api python -m dataris_api.admin --issuer 'http://127.0.0.1:9080/realms/dataris' --subject $ProviderUsers[0].id --grant-project-association
+        & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile exec -T api python -m dataris_api.admin --issuer 'http://127.0.0.1:9080/realms/dataris' --subject $ProviderUsers[0].id --grant-project-association
         if ($LASTEXITCODE -ne 0) { throw 'The explicit Dataris administrator grant failed.' }
     }
     'verify-focused' { & uv run --locked --group test python scripts/verify.py offline -k registry; if ($LASTEXITCODE -ne 0) { throw 'Focused verification failed.' } }
@@ -308,6 +320,10 @@ switch ($Action) {
     }
     'recreate-airflow' {
         Initialize-AirflowPasswordFile
+        Build-RetainedAirflowImage
         Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--force-recreate', '--wait', '--wait-timeout', '300', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
+    }
+    'recreate-application' {
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300', 'api', 'frontend')
     }
 }

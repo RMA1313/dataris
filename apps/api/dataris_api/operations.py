@@ -42,6 +42,12 @@ def authenticate_request(request: Request) -> None:
 router.dependencies.append(Depends(authenticate_request))
 
 
+def _attempt_dag_run_id(operation_id: UUID, attempt: int) -> str:
+    if attempt < 1:
+        raise ValueError("Airflow attempt must be positive")
+    return f"dataris_{operation_id.hex}_attempt_{attempt}"
+
+
 def _edit(connection, actor: UUID, workspace_id: UUID, project_id: UUID) -> None:
     _authorized_project(connection, actor, workspace_id, project_id)
     if "project:execute" not in scoped_permissions(
@@ -108,7 +114,9 @@ def _authorized_worker(connection, operation):
     _input(connection, operation["project_id"], operation["input_asset_id"])
 
 
-def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID) -> None:
+def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attempt: int) -> None:
+    if dag_run_id != _attempt_dag_run_id(operation_id, attempt):
+        raise ValueError("Airflow run identity does not match the application attempt")
     settings = request.app.state.settings
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
@@ -140,7 +148,7 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID) -> No
         {
             "dag_run_id": dag_run_id,
             "logical_date": datetime.now(UTC).isoformat(),
-            "conf": {"operation_id": str(operation_id)},
+            "conf": {"operation_id": str(operation_id), "attempt": attempt},
         }
     ).encode()
     request_message = urllib.request.Request(  # noqa: S310 - fixed internal Airflow origin above
@@ -161,33 +169,15 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID) -> No
                 headers={"Authorization": f"Bearer {bearer_token}"},
             )
             with urllib.request.urlopen(run_request, timeout=5) as response:  # noqa: S310
-                run_state = json.loads(response.read()).get("state")
-            if run_state in {"queued", "running"}:
+                existing_run = json.loads(response.read())
+            if (
+                existing_run.get("dag_run_id") == dag_run_id
+                and existing_run.get("conf")
+                == {"operation_id": str(operation_id), "attempt": attempt}
+                and existing_run.get("state") in {"queued", "running"}
+            ):
                 return
-            if run_state == "failed":
-                clear_request = urllib.request.Request(  # noqa: S310
-                    f"{settings.airflow_api_origin.rstrip('/')}/api/v2/dags/"
-                    f"dataris_application_bronze/dagRuns/{dag_run_id}/clear",
-                    data=json.dumps(
-                        {
-                            "dry_run": False,
-                            "only_failed": True,
-                            "note": "Retry persisted Dataris Bronze operation",
-                        }
-                    ).encode(),
-                    headers={
-                        "Authorization": f"Bearer {bearer_token}",
-                        "Content-Type": "application/json",
-                    },
-                    method="POST",
-                )
-                with urllib.request.urlopen(clear_request, timeout=5) as response:  # noqa: S310
-                    if response.status not in (200, 201):
-                        raise RuntimeError(
-                            "Airflow could not clear the failed deterministic run"
-                        ) from error
-                return
-            raise RuntimeError("Deterministic Airflow run is already complete") from error
+            raise RuntimeError("Attempt-specific Airflow run already exists") from error
         raise RuntimeError("Airflow rejected operation submission") from error
 
 
@@ -198,6 +188,8 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
         raise HTTPException(403, "CSRF validation failed")
     operation_id = uuid4()
     run_id = f"dataris_{operation_id.hex}"
+    attempt = 1
+    attempt_run_id = _attempt_dag_run_id(operation_id, attempt)
     engine = request.app.state.engine
     try:
         with engine.begin() as connection:
@@ -261,7 +253,7 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     except HTTPException:
         raise
     try:
-        _airflow_submit(request, run_id, operation_id)
+        _airflow_submit(request, attempt_run_id, operation_id, attempt)
     except Exception as error:
         with engine.begin() as connection:
             connection.execute(
@@ -280,7 +272,7 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
         "operation_id": str(operation_id),
         "status": "queued",
         "attempt": 0,
-        "airflow_run_id": run_id,
+        "airflow_run_id": attempt_run_id,
     }
 
 
@@ -471,13 +463,15 @@ def redispatch_operation(
             raise HTTPException(409, "Only failed operations can be retried")
         _authorized_worker(connection, operation)
         checkpoint = _latest_checkpoint(connection, operation_id)
+        attempt = int(operation["attempt"]) + 1
+        attempt_run_id = _attempt_dag_run_id(operation_id, attempt)
         connection.execute(
             update(application_operations)
             .where(application_operations.c.id == operation_id)
             .values(status="queued", failure={}, updated_at=datetime.now(UTC))
         )
     try:
-        _airflow_submit(request, operation["airflow_run_id"], operation_id)
+        _airflow_submit(request, attempt_run_id, operation_id, attempt)
     except Exception as error:
         with engine.begin() as connection:
             connection.execute(
@@ -495,6 +489,7 @@ def redispatch_operation(
     return {
         "operation_id": str(operation_id),
         "status": "queued",
-        "airflow_run_id": operation["airflow_run_id"],
+        "attempt": attempt,
+        "airflow_run_id": attempt_run_id,
         "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
     }

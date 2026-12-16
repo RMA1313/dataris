@@ -9,6 +9,7 @@ import tempfile
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from airflow.exceptions import AirflowException
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -639,13 +640,21 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         storage_roots,
     )
 
-    operation_id = context["dag_run"].conf.get("operation_id")
+    dag_run = context["dag_run"]
+    operation_id = dag_run.conf.get("operation_id")
     if not isinstance(operation_id, str) or len(operation_id) != 36:
         raise AirflowException("Application operation identity is invalid")
+    attempt = dag_run.conf.get("attempt")
+    if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt < 1:
+        raise AirflowException("Application attempt identity is invalid")
+    expected_run_id = f"dataris_{UUID(operation_id).hex}_attempt_{attempt}"
+    if dag_run.run_id != expected_run_id:
+        raise AirflowException("Airflow run identity does not match the application attempt")
     database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
     database = create_postgres_engine(
         DatabaseSettings.from_mapping(database_configuration["database"])
     )
+    execution_claimed = False
     try:
         with database.begin() as connection:
             operation = (
@@ -660,7 +669,8 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             if (
                 operation is None
                 or operation["kind"] != "bronze"
-                or operation["status"] not in {"queued", "running"}
+                or operation["status"] != "queued"
+                or int(operation["attempt"]) + 1 != attempt
             ):
                 raise AirflowException("Application operation is unavailable")
             output = connection.execute(
@@ -711,7 +721,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 .where(application_operations.c.id == operation["id"])
                 .values(
                     status="running",
-                    attempt=application_operations.c.attempt + 1,
+                    attempt=attempt,
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
@@ -737,6 +747,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 and previous_checkpoint["input_asset_id"] == asset_id
                 else None
             )
+        execution_claimed = True
         cli_arguments = [
             "bronze",
             "--database-config",
@@ -919,35 +930,57 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         }
     except Exception as error:
         with database.begin() as connection:
-            checkpoint_exists = connection.execute(
-                select(application_operation_checkpoints.c.id)
-                .where(application_operation_checkpoints.c.operation_id == operation_id)
-                .limit(1)
-            ).scalar_one_or_none()
-            if checkpoint_exists is None:
+            current = (
                 connection.execute(
-                    update(project_storage_reservations)
-                    .where(
-                        project_storage_reservations.c.operation_id == str(operation_id),
-                        project_storage_reservations.c.purpose == "bronze_outputs",
-                        project_storage_reservations.c.state == "active",
+                    select(application_operations.c.status, application_operations.c.attempt)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            eligible_failure = current is not None and (
+                (
+                    execution_claimed
+                    and current["status"] == "running"
+                    and current["attempt"] == attempt
+                )
+                or (
+                    not execution_claimed
+                    and current["status"] == "queued"
+                    and current["attempt"] + 1 == attempt
+                )
+            )
+            if eligible_failure:
+                checkpoint_exists = connection.execute(
+                    select(application_operation_checkpoints.c.id)
+                    .where(application_operation_checkpoints.c.operation_id == operation_id)
+                    .limit(1)
+                ).scalar_one_or_none()
+                if checkpoint_exists is None:
+                    connection.execute(
+                        update(project_storage_reservations)
+                        .where(
+                            project_storage_reservations.c.operation_id == str(operation_id),
+                            project_storage_reservations.c.purpose == "bronze_outputs",
+                            project_storage_reservations.c.state == "active",
+                        )
+                        .values(
+                            state="released",
+                            actual_bytes=None,
+                            asset_id=None,
+                            updated_at=__import__("sqlalchemy").func.now(),
+                        )
                     )
+                connection.execute(
+                    update(application_operations)
+                    .where(application_operations.c.id == operation_id)
                     .values(
-                        state="released",
-                        actual_bytes=None,
-                        asset_id=None,
+                        status="failed",
+                        failure={"category": "bronze_execution_failed"},
                         updated_at=__import__("sqlalchemy").func.now(),
                     )
                 )
-            connection.execute(
-                update(application_operations)
-                .where(application_operations.c.id == operation_id)
-                .values(
-                    status="failed",
-                    failure={"category": "bronze_execution_failed"},
-                    updated_at=__import__("sqlalchemy").func.now(),
-                )
-            )
         raise AirflowException("Application Bronze operation failed") from error
     finally:
         database.dispose()

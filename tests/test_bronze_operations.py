@@ -49,9 +49,25 @@ def test_bronze_cli_usage_exposes_execution_and_retrieval() -> None:
         check=False,
         text=True,
     )
+    run_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "dataris.cli",
+            "bronze",
+            "--database-config",
+            "unused.yml",
+            "run",
+            "--help",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
     assert result.returncode == 0
     assert "run" in result.stdout and "result" in result.stdout
-    assert "--checkpoint-execution-id" in result.stdout
+    assert run_result.returncode == 0
+    assert "--checkpoint-execution-id" in run_result.stdout
 
 
 pytestmark = pytest.mark.postgres

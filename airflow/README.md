@@ -62,13 +62,14 @@ On Linux, use `cp airflow/.env.example airflow/.env` and `pwsh ./deploy/compose.
 
 ```powershell
 ./deploy/compose.ps1 start
+./deploy/compose.ps1 start-retained
 ./deploy/compose.ps1 status
 ./deploy/compose.ps1 ready
 ./deploy/compose.ps1 logs
 ./deploy/compose.ps1 stop
 ```
 
-After initialization, direct startup is `docker compose --env-file airflow/.env up -d` on either platform. All required services use the same project and definitions. The wrapper's `start` reruns the idempotent registry/Airflow initialization operations before waiting for readiness. Docker sends graceful stop signals and allows PostgreSQL one minute to shut down.
+After initialization, use `./deploy/compose.ps1 start-retained` to start the existing canonical project without rerunning registry migration or Airflow metadata initialization. Use `./deploy/compose.ps1 start` only for the explicit initialization workflow. All required services use the same project and retained volume definitions. Docker sends graceful stop signals and allows PostgreSQL one minute to shut down.
 
 The Airflow API health check reads `/api/v2/monitor/health` and checks its metadata database, scheduler, and DAG processor. Scheduler and DAG processor containers also use heartbeat checks. Docker stdout/stderr uses the `local` log driver with five 10 MB files per service; Airflow task logs persist under `DATARIS_STORAGE_ROOT/airflow-logs` and are included in backup/restore procedures. Check persisted health with:
 

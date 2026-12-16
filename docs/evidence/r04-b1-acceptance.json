@@ -1,0 +1,104 @@
+{
+  "checkpoint": "R04-B1",
+  "status": "complete",
+  "operation_id": "0c27ab6b-53b7-4299-b885-26f537ec644b",
+  "project_id": "0db2545c-4ea1-4d69-af41-9d0f0b93c901",
+  "input_asset_id": "4716d9dd-9229-4667-9a39-6d6bf012754e",
+  "attempts": {
+    "original_checkpoint": 1,
+    "diagnostic_failed_attempts": [2, 3],
+    "recovered": 4,
+    "logical_operation_id_preserved": true,
+    "logical_airflow_run_id": "dataris_0c27ab6b53b74299b88526f537ec644b",
+    "dag_run_id": "dataris_0c27ab6b53b74299b88526f537ec644b_attempt_4",
+    "dag_run_state": "success"
+  },
+  "checkpoint_execution_id": "d29d20d0-361a-48a9-aee0-ab0b693df339",
+  "processing_reused": true,
+  "processing_execution_rows": 1,
+  "output_asset": {
+    "id": "9bb6f4c1-8fb6-4788-95bb-8eac057ad978",
+    "sha256": "245d2fbfaa790c18632c76a1ef8eaf226f603c9f20f0843f7eb2094ec7d24b66",
+    "byte_size": 8295,
+    "asset_rows": 1,
+    "integrity": "verified"
+  },
+  "quota_reservation": {
+    "id": "9945f22f-0688-4055-9a86-153be5f02126",
+    "before": {
+      "state": "active",
+      "reserved_bytes": 100000000,
+      "actual_bytes": null
+    },
+    "after": {
+      "state": "committed",
+      "reserved_bytes": 100000000,
+      "actual_bytes": 8295
+    },
+    "settled_once": true
+  },
+  "duplicate_protection": {
+    "repeated_dispatch_http": 409,
+    "retry_after_success_http": 409,
+    "same_attempt_execution_duplicate": false,
+    "same_attempt_dag_run_id_is_deterministic": true
+  },
+  "checkpoint_invalidation": {
+    "incompatible_input_or_configuration": "not reused",
+    "missing_or_corrupted_verified_evidence": "not reused",
+    "postgresql_bronze_integration_test": "passed"
+  },
+  "authentication": {
+    "keycloak_client": "dataris-web",
+    "client_enabled": true,
+    "redirect_uri_matches_api_configuration": true,
+    "retained_users_credentials_grants_changed": false,
+    "browser_oidc_sign_in": "passed",
+    "authenticated_me_http": 200,
+    "authenticated_operation_status_http": 200,
+    "post_success_retry_http": 409,
+    "cross_project_status_http": 404,
+    "cross_project_retry_http": 404
+  },
+  "keycloak_login_failure": {
+    "cause": "Nginx retained a stale Docker DNS address for the API container after replacement, so the frontend API proxy returned 502.",
+    "correction": "Resolve the api service through Docker DNS with a bounded refresh in the frontend proxy."
+  },
+  "canonical_deployment": {
+    "compose_project": "dataris-public-pilot",
+    "healthy_services": [
+      "airflow-api-server",
+      "airflow-dag-processor",
+      "airflow-postgres",
+      "airflow-scheduler",
+      "api",
+      "frontend",
+      "keycloak",
+      "postgres"
+    ],
+    "existing_canonical_volumes_retained": true,
+    "database_identity": "dataris_pilot/dataris_pilot",
+    "backup": "verified before runtime rollout",
+    "migration_0021": "already applied before recovery"
+  },
+  "browser_acceptance": {
+    "final_path": "/overview",
+    "operation_status": "succeeded",
+    "asset_page_shows_checkpoint_attempt_and_final_result": true,
+    "screenshot": ".cache/verify/r04b1/recovered-result.png"
+  },
+  "focused_verification": {
+    "bronze_checkpoint_postgresql": "passed: 1",
+    "migration_postgresql": "passed: 1",
+    "api_dispatch_and_cli_arguments": "passed: 4",
+    "ruff_format_pyright_frontend_typecheck_lint": "passed",
+    "broader_filtered_windows_tls_test": "PermissionError copying generated CA certificate; focused mandatory PostgreSQL tests passed separately",
+    "full_verification": "not run"
+  },
+  "remaining_boundaries": [
+    "HTTP byte-range continuation",
+    "pagination retry settlement",
+    "authenticated resumable upload",
+    "Silver/Gold/crawling/package/publication boundary audit"
+  ]
+}

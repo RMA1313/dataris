@@ -1,4 +1,4 @@
-name: dataris
+name: dataris-public-pilot
 
 services:
   keycloak:
@@ -325,10 +325,14 @@ services:
 
 volumes:
   postgres-data:
-    name: ${DATARIS_REGISTRY_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_postgres-data}
+    name: ${DATARIS_REGISTRY_VOLUME:?Set DATARIS_REGISTRY_VOLUME in airflow/.env}
+    external: true
   postgres-certificates:
-    name: ${DATARIS_POSTGRES_CERTIFICATE_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_postgres-certificates}
+    name: ${DATARIS_POSTGRES_CERTIFICATE_VOLUME:?Set DATARIS_POSTGRES_CERTIFICATE_VOLUME in airflow/.env}
+    external: true
   keycloak-data:
-    name: ${DATARIS_KEYCLOAK_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_keycloak-data}
+    name: ${DATARIS_KEYCLOAK_VOLUME:?Set DATARIS_KEYCLOAK_VOLUME in airflow/.env}
+    external: true
   airflow-postgres-data:
-    name: ${AIRFLOW_POSTGRES_VOLUME:-${COMPOSE_PROJECT_NAME:-dataris}_airflow-postgres-data}
+    name: ${AIRFLOW_POSTGRES_VOLUME:?Set AIRFLOW_POSTGRES_VOLUME in airflow/.env}
+    external: true

@@ -83,13 +83,14 @@ Registry application writes PostgreSQL state. Storage, processing, acceptance, p
 
 ## Self-hosted application deployment
 
-The root [Compose file](compose.yaml) defines the permanent project `dataris`: the production-built frontend, API, registry PostgreSQL, Keycloak, and Airflow API/scheduler/DAG processor with its metadata PostgreSQL. All services share the private Compose network. Existing databases, certificates, Keycloak data, managed storage, configuration, and Airflow logs are selected by `airflow/.env`; Compose keeps those named volumes and host paths intact. `dataris_postgres-data` from the abandoned local project is not selected.
+The root [Compose file](compose.yaml) and deployment wrapper use the permanent project `dataris-public-pilot`: the production-built frontend, API, registry PostgreSQL, Keycloak, and Airflow API/scheduler/DAG processor with its metadata PostgreSQL. All services share the private Compose network. Existing databases, certificates, Keycloak data, managed storage, configuration, and Airflow logs are selected by `airflow/.env`; the four named volumes are external so Compose cannot create replacements. `dataris_postgres-data` from the abandoned local project is not selected.
 
 On Windows, keep the existing ignored `airflow/.env` and `.identity` files, then use the existing wrapper:
 
 ```powershell
 ./deploy/compose.ps1 setup
 ./deploy/compose.ps1 start
+./deploy/compose.ps1 start-retained
 ./deploy/compose.ps1 ready
 ./deploy/compose.ps1 status
 ./deploy/compose.ps1 logs
@@ -97,18 +98,17 @@ On Windows, keep the existing ignored `airflow/.env` and `.identity` files, then
 ./deploy/compose.ps1 stop
 ```
 
-The application is <http://127.0.0.1:8088/>. API callback, Keycloak, and Airflow use loopback ports 8010, 9080, and 8080. The API port is retained for the existing OIDC callback; browser API requests use the frontend's same-origin `/api` proxy. Setup preserves existing credentials and creates only missing local configuration. `start` runs the existing explicit registry/Airflow initialization operations and then starts the complete Compose project. `stop`, `status`, `ready`, and `logs` address that same project. Keep the local development profile on loopback; the Keycloak service uses `start-dev` and is not a public production configuration.
+The application is <http://127.0.0.1:8088/>. API callback, Keycloak, and Airflow use loopback ports 8010, 9080, and 8080. The API port is retained for the existing OIDC callback; browser API requests use the frontend's same-origin `/api` proxy, which refreshes Docker DNS after API replacement. Setup preserves existing credentials and creates only missing local configuration. `start-retained` starts or rebuilds the existing deployment without rerunning registry migrations or Airflow metadata initialization. Keep the local development profile on loopback; the Keycloak service uses `start-dev` and is not a public production configuration.
 
-For native Linux, install PowerShell 7, Docker Compose, `uv`, and CPython 3.12. Copy `airflow/.env.example` to `airflow/.env`, set secrets and absolute `DATARIS_STORAGE_ROOT` and `DATARIS_CONFIG_ROOT` paths, and provide the deployment's existing configuration files under the configuration root. Preserve the configured database credentials and set volume names to the existing values when reusing a deployment. The example volume names are for a fresh deployment. The same wrapper creates the local identity and Airflow password files with owner-only permissions and performs first-use initialization:
+For native Linux, install PowerShell 7, Docker Compose, `uv`, and CPython 3.12. Copy `airflow/.env.example` to `airflow/.env`, set secrets and absolute `DATARIS_STORAGE_ROOT` and `DATARIS_CONFIG_ROOT` paths, and provide the deployment's existing configuration files under the configuration root. Preserve the configured database credentials and volume names when reusing a deployment. The same wrapper creates the local identity and Airflow password files with owner-only permissions and performs first-use initialization:
 
 ```sh
 pwsh ./deploy/compose.ps1 setup
-docker compose --env-file airflow/.env ps -a
-docker compose --env-file airflow/.env logs --tail=100
-docker compose --env-file airflow/.env stop
+pwsh ./deploy/compose.ps1 start-retained
+pwsh ./deploy/compose.ps1 status
 ```
 
-After initialization, `docker compose --env-file airflow/.env up -d` is the normal startup command on Windows and Linux. Host Vite remains available through `npm run dev` as an optional development workflow; it is not part of deployment readiness. The engine-only CLI remains available with the `runtime` profile. CPU and memory values are configurable through per-service `DATARIS_<SERVICE>_CPUS`, `DATARIS_<SERVICE>_MEMORY_LIMIT`, `AIRFLOW_<SERVICE>_CPUS`, and `AIRFLOW_<SERVICE>_MEMORY_LIMIT` variables; unset limits do not impose capacity assumptions.
+Use the deployment wrapper for all service operations so the retained environment file and canonical Compose project are always selected. Host Vite remains available through `npm run dev` as an optional development workflow; it is not part of deployment readiness. The engine-only CLI remains available with the `runtime` profile. CPU and memory values are configurable through per-service `DATARIS_<SERVICE>_CPUS`, `DATARIS_<SERVICE>_MEMORY_LIMIT`, `AIRFLOW_<SERVICE>_CPUS`, and `AIRFLOW_<SERVICE>_MEMORY_LIMIT` variables; unset limits do not impose capacity assumptions.
 
 Run the authenticated persistence browser journey against the ready deployment with `./deploy/compose.ps1 verify-browser`. It checks Chrome, Node/npm, local credentials, API/web readiness, Keycloak authentication, and existing workspace access without creating new records.
 
