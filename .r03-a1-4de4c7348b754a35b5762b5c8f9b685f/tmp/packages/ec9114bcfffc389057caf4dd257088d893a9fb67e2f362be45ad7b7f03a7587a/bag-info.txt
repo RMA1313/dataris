@@ -1,3 +1,0 @@
-Bag-Software-Agent: bagit.py v1.9.0 <https://github.com/LibraryOfCongress/bagit-python>
-Bagging-Date: 2026-12-16
-Payload-Oxum: 1944.1

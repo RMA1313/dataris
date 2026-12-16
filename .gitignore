@@ -2,7 +2,6 @@
 __pycache__/
 *.py[cod]
 *$py.class
-.venv/
 .venv*/
 venv/
 env/
@@ -19,7 +18,10 @@ apps/web/artifacts/
 .coverage
 .coverage.*
 htmlcov/
+coverage/
 mutants/
+playwright-report/
+test-results/
 
 # Build artifacts
 build/
@@ -29,13 +31,11 @@ dist/
 .local-certificates/
 .local-data/
 database.yml
+!airflow/config/database.yml
 .wheel-verify/
 .wheel-verify-*/
 .audit-verify/
-.audit-verify-*/
-.compose-test-*/
 .local-certificates-*/
-.coverage.*
 .uv-cache/
 .tox/
 .nox/
@@ -53,10 +53,15 @@ database.yml
 .env
 .env.*
 !.env.example
+!.env.identity.example
 airflow/.identity/
 *.key
 *.pem
 *.crt
+
+# Legacy R03 runtime credentials
+/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/dsn.txt
+/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/tmp/a2-runtime.env
 
 # Editor and operating-system files
 .vscode/

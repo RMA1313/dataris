@@ -1,1 +1,0 @@
-postgresql+psycopg://dataris_verify_4de4c734:=4ddc1e6d69e7443b91e8fa8d45056b85@127.0.0.1:54566/dataris_verify
