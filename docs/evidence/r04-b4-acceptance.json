@@ -1,0 +1,74 @@
+{
+  "checkpoint": "R04-B4",
+  "status": "complete",
+  "captured_at_utc": "2026-12-17",
+  "scope": "Silver, Gold, Scrapy crawl, package, and local publication recovery boundaries; B1-B3 evidence reused",
+  "verification_environment": {
+    "operating_system": "Windows",
+    "python": "CPython 3.12.13",
+    "environment": ".venv-app",
+    "database": "PostgreSQL 17.12 disposable execution-owned container",
+    "deployment_project": "dataris-public-pilot"
+  },
+  "silver": {
+    "registered_execution_reuse": "same succeeded execution and output reused for unchanged input/configuration",
+    "reference_change": "reuse invalidated when reference lineage/version identity changed",
+    "intermediate_reuse": "verified structural intermediate reused by two-stage alignment",
+    "integrity": "registered output/evidence integrity checked before reuse",
+    "resume_boundary": "completed-stage/output reuse only; invalid/missing stage retries while valid upstream assets remain",
+    "fine_grained_resume": "unsupported"
+  },
+  "gold": {
+    "registered_execution_reuse": "same succeeded output reused for unchanged dependencies and acceptance evidence",
+    "acceptance_change": "changed acceptance fingerprint produced a new output/execution",
+    "integrity": "registered output location and content hash checked before reuse",
+    "resume_boundary": "completed-output reuse only; integration query reruns as a unit",
+    "mid_query_resume": "unsupported"
+  },
+  "crawler": {
+    "implementation": "Scrapy isolated worker with per-invocation temporary response bodies",
+    "durable_frontier": false,
+    "continuation": "safe fresh crawl restart; no persisted frontier continuation claimed",
+    "retry_duplicate_assets": "selected handoff reuses existing acquisition and asset identity/finalization protections",
+    "acceptance": "existing controlled website fixture and crawler tests passed"
+  },
+  "packaging": {
+    "reuse_identity": "stable package fingerprint over registered asset content/identity and metadata",
+    "retry_boundary": "reuse verified complete package or rebuild package as a unit",
+    "fixity": "BagIt manifests, Data Package inventory and package fingerprint validated",
+    "negative_integrity": "changed payload and rewritten descriptor rejected"
+  },
+  "publication": {
+    "retry_boundary": "stable publication identity; retry failed local transfer and reconcile completed destination",
+    "retry_result": "successful retry after injected transfer failure; repeat returned no_change",
+    "duplicate_settlement": "stable publication record and attempt identities preserve single completion settlement",
+    "overwrite": "existing incomplete/conflicting immutable destination rejected",
+    "authorization": "affirmative persisted policy and acceptance evidence required before transfer",
+    "integrity": "package validation and full local SHA-256 readback with manifest-bound completion marker",
+    "formal_s3_publication": "unsupported; rclone remains transfer-only"
+  },
+  "focused_verification": {
+    "postgresql": "5 passed: Silver reuse, Silver reference invalidation, Silver two-stage intermediate reuse, Gold acceptance invalidation, publication attempt identity recovery",
+    "postgresql_package": "3 passed: package build/fixity, payload corruption rejection, descriptor/fingerprint rejection",
+    "offline_crawler_publication_package": "7 passed",
+    "ruff": "passed on ten affected Python/test files",
+    "ruff_format": "10 files already formatted",
+    "initial_offline_postgresql_cases": "3 expected skips without integration mode; all rerun and passed in the owned PostgreSQL integration run",
+    "full_verification": "not run (out of scope)"
+  },
+  "canonical_deployment": {
+    "compose_project": "dataris-public-pilot",
+    "services_healthy": 8,
+    "persistent_volumes_recreated": false,
+    "deployment_mutation": false
+  },
+  "limitations": [
+    "Generic reclamation of orphaned running operations remains unsupported.",
+    "Silver/Gold row-level or mid-query resume is unsupported.",
+    "Durable Scrapy crawl-frontier recovery is unsupported.",
+    "Per-resource package-construction checkpointing is unsupported.",
+    "Formal S3 publication is unsupported; rclone is transfer-only.",
+    "R04-C isolated recovery-set restoration remains required and was not started."
+  ],
+  "overall_r04": "incomplete"
+}
