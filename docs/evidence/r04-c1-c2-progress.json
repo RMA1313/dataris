@@ -11,9 +11,9 @@
     "canonical_project": "dataris-public-pilot"
   },
   "implementation": {
-    "bronze_engine_fence": "Airflow passes operation UUID and attempt through the CLI; local Bronze output is written, flushed/fsynced, and hashed in execution-owned .dataris-staging before ownership locking. A short owner-fenced PostgreSQL transaction exclusively hard-links the prepared file to the deterministic final path, registers verified asset/location evidence, and commits the processing result. Remote staged finalization retains its existing ownership lock.",
+    "bronze_engine_fence": "Airflow passes operation UUID and attempt through the CLI; local Bronze output is written, flushed/fsynced, and hashed in execution-owned .dataris-staging before ownership locking. A short owner-fenced PostgreSQL transaction exclusively hard-links the prepared file to the deterministic final path, registers verified asset/location evidence, and commits the processing result. Remote Bronze output is uploaded and independently read back before a short fenced transaction registers the finalized asset/location and processing result.",
     "c1_a02_lock_contention_measurement": "Revised real PostgreSQL 17 Windows regression pauses output writing for about 1 second before ownership locking; ownership transfer completes during the pause with no PostgreSQL lock wait. The stale attempt is rejected before publication. Previously measured pre-correction baseline: ownership transfer waited on a transactionid lock during 78 ms of atomic publication (26.6 ms waiter transaction age; 37.0 ms blocker age; 62 ms observed wait).",
-    "c1_a02_backend_evaluation": "Measured backend: local filesystem publication path. Network-mounted filesystems use the same local path and may make fsync/replace slower or less predictable; not directly measured. Remote S3 upload, staging inspection, conditional final copy, and final inspection occur under the ownership fence; not directly measured. Shorter external I/O is feasible only if immutable attempt-specific publication is treated as potentially orphaned until a short fenced registry/result commit accepts it; storage completion alone does not establish an accepted asset.",
+    "c1_a02_backend_evaluation": "Measured backends: local filesystem publication and S3-compatible RustFS. Local publication is fenced around exclusive hard-link plus registry/result commit. S3 staging upload, conditional create and independent readback occur outside ownership locking; a short PostgreSQL owner-fenced transaction accepts the attempt-owned immutable key. RustFS check transferred ownership while remote finalization was paused, without a database lock wait. Network-mounted filesystem behavior remains unmeasured.",
     "attempt_identity": "Initial and retried operations persist exact attempt-specific Airflow run IDs.",
     "uncertain_dispatch": "Submission uncertainty preserves queued state; retry checks the exact run before resubmitting the same identity.",
     "reconciliation": "Failed DAG reconciliation requires nonempty terminal task-instance states and preserves unknown or active states.",
@@ -23,7 +23,8 @@
       "Acquisition recovery selects failed attempts and does not reclaim a killed process whose acquisition row remains running.",
       "Cancellation states, worker interruption, API controls, and operation UI controls are incomplete."
     ],
-    "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested."
+    "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested.",
+    "c1_a04_s3_finalization": "Real PostgreSQL 17 plus execution-owned RustFS test passed. Attempt-specific keys use bronze/{operation}/attempt-{n}/{processing-execution}.json. Ownership transferred while the stale attempt's remote finalization call was deliberately delayed; its verified remote object remained unregistered, with no checkpoint or quota settlement. A simulated lost response after remote create left a safely identifiable unregistered object and active reservation. Valid attempt registered exactly one finalized asset/location; remote GET SHA-256 and size matched independent local calculations. Conditional PUT and COPY create behavior was probed on the endpoint; conditional overwrite was rejected and accepted bytes remained unchanged. The reservation was committed exactly once for the single accepted asset. S3 request timeouts are bounded by connect=3s/read=5s and one total SDK attempt. RustFS: rustfs/rustfs:1.0.1-preview.17-glibc; execution-owned container cleaned. Focused integration: 7 passed across Bronze PostgreSQL and S3 storage lifecycle."
   },
   "verification": {
     "ruff": "passed for changed Python files",
@@ -54,6 +55,7 @@
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
+    "c1_a04": true,
     "r04_c1": false,
     "r04_c2": false,
     "overall_r04": false

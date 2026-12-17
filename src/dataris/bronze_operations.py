@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -19,7 +18,6 @@ from dataris.local_storage import (
     StorageAccessError,
     create_staging_file,
     discard_staged_file,
-    finalize_staged_asset,
     inspect_file,
     resolve_local_path,
 )
@@ -65,15 +63,6 @@ def execute_registered_asset(
         ).one_or_none()
         if owner is None or owner.status != "running" or owner.attempt != operation_attempt:
             raise RegistryError("Application operation attempt no longer owns Bronze execution")
-
-    @contextmanager
-    def ownership_fence():
-        if operation_id is None:
-            yield
-            return
-        with connection_factory() as connection, connection.begin():
-            require_owner(connection)
-            yield
 
     with connection_factory() as connection:
         require_owner(connection)
@@ -377,9 +366,45 @@ def execute_registered_asset(
     if staging is not None:
         artifact_id, location_id = uuid4(), uuid4()
         completed_at = datetime.fromisoformat(processed["processing"]["completed_at"])
+        # A remote object is immutable and attempt-owned until the fenced
+        # transaction below accepts it. The key is deliberately not shared by
+        # retries, so a stale writer can never replace accepted output.
+        attempt_key = (
+            f"bronze/{operation_id or execution_id}/attempt-{operation_attempt or 1}/"
+            f"{execution_id}.json"
+        )
         try:
+            backend = S3StorageBackend(root)
+            with staging.path.open("rb") as source_stream:
+                result = backend.write_staged(
+                    attempt_key,
+                    source_stream,
+                    max_bytes=len(artifact_bytes),
+                    expected_sha256=hashlib.sha256(artifact_bytes).hexdigest(),
+                )
+            if result.observed_byte_size != len(artifact_bytes):
+                raise StorageAccessError("Remote evidence size differs from prepared output")
+            expected_hash = hashlib.sha256(artifact_bytes).hexdigest()
+            if result.observed_sha256 != expected_hash:
+                raise StorageAccessError("Remote evidence SHA-256 differs from prepared output")
+            discard_staged_file(root, staging)
+            evidence_ref = {
+                "asset_id": str(artifact_id),
+                "location_id": str(location_id),
+                "storage_id": str(root.id),
+                "relative_path": attempt_key,
+                "sha256": result.observed_sha256,
+                "integrity_status": "verified",
+            }
+            status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
             with connection_factory() as connection, connection.begin():
                 require_owner(connection)
+                verification = {
+                    "observed_sha256": result.observed_sha256,
+                    "observed_byte_size": result.observed_byte_size,
+                    "verified_at": result.inspected_at.isoformat(),
+                    "evidence_ref": f"processing:{execution_id}",
+                }
                 registry.register_asset(
                     connection,
                     {
@@ -389,11 +414,18 @@ def execute_registered_asset(
                         "role": "supporting_evidence",
                         "original_filename": f"{execution_id}.json",
                         "media_type": "application/json",
-                        "byte_size": len(artifact_bytes),
-                        "integrity": {"status": "unverified", "verification_scope": "none"},
+                        "byte_size": result.observed_byte_size,
+                        "integrity": {
+                            "status": "verified",
+                            "verification_scope": "full_content",
+                            "observed_sha256": result.observed_sha256,
+                            "observed_byte_size": result.observed_byte_size,
+                            "verified_at": result.inspected_at.isoformat(),
+                            "verification_evidence_ref": f"processing:{execution_id}",
+                        },
                         "provenance_refs": [f"asset:{asset.id}", f"processing:{execution_id}"],
                         "relationships": [],
-                        "state": "staging",
+                        "state": "finalized",
                     },
                 )
                 registry.register_location(
@@ -403,30 +435,12 @@ def execute_registered_asset(
                         "location_id": str(location_id),
                         "asset_ref": str(artifact_id),
                         "storage_ref": str(root.id),
-                        "relative_path": relative_path,
+                        "relative_path": attempt_key,
                         "availability": "available",
-                        "integrity_status": "unverified",
+                        "integrity_status": "verified",
+                        "verification": verification,
                     },
                 )
-            with ownership_fence():
-                result = finalize_staged_asset(
-                    registry,
-                    connection_factory,
-                    asset_id=artifact_id,
-                    location_id=location_id,
-                    staged=staging,
-                )
-            evidence_ref = {
-                "asset_id": str(artifact_id),
-                "location_id": str(location_id),
-                "storage_id": str(root.id),
-                "relative_path": relative_path,
-                "sha256": result.observed_sha256,
-                "integrity_status": "verified",
-            }
-            status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
-            with connection_factory() as connection, connection.begin():
-                require_owner(connection)
                 registry.finish_processing_execution_in_transaction(
                     connection,
                     execution_id,
@@ -448,15 +462,21 @@ def execute_registered_asset(
         except Exception as error:
             if staging.path.exists():
                 discard_staged_file(root, staging)
-            registry.finish_processing_execution(
-                connection_factory,
-                execution_id,
-                status="failed",
-                stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
-                evidence_refs=[],
-                result={"error_category": type(error).__name__},
-                completed_at=datetime.now(UTC),
+            ownership_rejected = (
+                operation_id is not None
+                and isinstance(error, RegistryError)
+                and "no longer owns Bronze execution" in str(error)
             )
+            if not ownership_rejected:
+                registry.finish_processing_execution(
+                    connection_factory,
+                    execution_id,
+                    status="failed",
+                    stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
+                    evidence_refs=[],
+                    result={"error_category": type(error).__name__},
+                    completed_at=datetime.now(UTC),
+                )
             raise
     if destination is None:
         raise StorageAccessError("Evidence artifact path was not resolved")

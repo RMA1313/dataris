@@ -459,8 +459,9 @@ class S3StorageBackend:
                 )
 
     def _verify_conditional_create(self) -> None:
-        """Prove this endpoint rejects an overwrite using only an owned probe key."""
+        """Prove conditional PUT and COPY reject overwrites on an owned probe key."""
         probe_key = f"{self.prefix + '/' if self.prefix else ''}.dataris-staging/probe-{uuid4()}"
+        copy_probe_key = f"{probe_key}-copy"
         first = b"dataris-conditional-probe-a"
         second = b"dataris-conditional-probe-b"
         try:
@@ -489,6 +490,38 @@ class S3StorageBackend:
                     )
             finally:
                 body.close()
+            self.client.copy_object(
+                Bucket=self.bucket,
+                Key=copy_probe_key,
+                CopySource={"Bucket": self.bucket, "Key": probe_key},
+                IfNoneMatch="*",
+            )
+            try:
+                self.client.copy_object(
+                    Bucket=self.bucket,
+                    Key=copy_probe_key,
+                    CopySource={"Bucket": self.bucket, "Key": probe_key},
+                    IfNoneMatch="*",
+                )
+            except Exception as error:
+                status = (
+                    getattr(error, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+                )
+                if status not in {409, 412}:
+                    raise StorageAccessError(
+                        "S3 conditional-copy behavior could not be verified"
+                    ) from error
+            else:
+                raise StorageAccessError("S3 endpoint accepted a conditional-copy overwrite")
+            copied = self.client.get_object(Bucket=self.bucket, Key=copy_probe_key)
+            copied_body = copied["Body"]
+            try:
+                if copied_body.read(len(first) + 1) != first:
+                    raise StorageAccessError(
+                        "S3 endpoint changed an object during conditional-copy verification"
+                    )
+            finally:
+                copied_body.close()
             self._conditional_create_verified = True
         except StorageAccessError:
             raise
@@ -497,6 +530,7 @@ class S3StorageBackend:
         finally:
             try:
                 self.client.delete_object(Bucket=self.bucket, Key=probe_key)
+                self.client.delete_object(Bucket=self.bucket, Key=copy_probe_key)
             except Exception as error:
                 LOGGER.warning(
                     "Owned S3 capability-probe cleanup failed error_type=%s",

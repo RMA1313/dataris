@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ from sqlalchemy import create_engine, select, text, update
 from dataris import bronze_operations
 from dataris.asset_registry import AssetRegistry
 from dataris.bronze_operations import execute_registered_asset, retrieve_processing_execution
+from dataris.local_storage import StorageAccessError
 from dataris.registry import (
     application_operation_checkpoints,
     application_operations,
@@ -381,12 +383,39 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
     entered_boundary = threading.Event()
     release_attempt = threading.Event()
     attempt_errors: list[BaseException] = []
+    remote_bucket: str | None = None
+    s3_client = None
+    s3_backend = None
     try:
         dataset_id, asset_id, input_root_id, evidence_root_id = (uuid4() for _ in range(4))
         project_id, actor_id, operation_id, reservation_id = (uuid4() for _ in range(4))
         input_dir, evidence_dir = tmp_path / "input", tmp_path / "evidence"
         input_dir.mkdir()
         evidence_dir.mkdir()
+        s3_endpoint = os.environ.get("DATARIS_TEST_S3_ENDPOINT")
+        remote_bucket = f"dataris-c1a04-{uuid4().hex[:16]}" if s3_endpoint else None
+        if remote_bucket:
+            import boto3
+
+            monkeypatch.setenv(
+                "DATARIS_TEST_S3_ACCESS",
+                os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris-test-access"),
+            )
+            monkeypatch.setenv(
+                "DATARIS_TEST_S3_SECRET",
+                os.environ.get("DATARIS_TEST_S3_SECRET", "dataris-test-secret"),
+            )
+
+            s3_client = boto3.client(
+                "s3",
+                endpoint_url=s3_endpoint,
+                region_name="us-east-1",
+                aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris-test-access"),
+                aws_secret_access_key=os.environ.get(
+                    "DATARIS_TEST_S3_SECRET", "dataris-test-secret"
+                ),
+            )
+            s3_client.create_bucket(Bucket=remote_bucket)
         source = input_dir / "observations.csv"
         source.write_text('"Region","Value"\n"0114",25395\n"0115",17778\n', encoding="utf-8")
         expected_hash = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -409,9 +438,29 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
             registry.register_storage_root(
                 connection, _root(input_root_id, input_dir, "preserved_data", "denied")
             )
-            registry.register_storage_root(
-                connection, _root(evidence_root_id, evidence_dir, "derived_outputs", "allowed")
+            evidence_root = (
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(evidence_root_id),
+                    "type": "object_storage",
+                    "role": "derived_outputs",
+                    "root": {
+                        "uri": f"s3://{remote_bucket}/evidence",
+                        "bucket": remote_bucket,
+                        "prefix": "evidence",
+                        "region": "us-east-1",
+                        "endpoint_url": s3_endpoint,
+                        "access_key_environment_variable": "DATARIS_TEST_S3_ACCESS",
+                        "secret_key_environment_variable": "DATARIS_TEST_S3_SECRET",
+                    },
+                    "access": {"read": "allowed", "write": "allowed"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                }
+                if remote_bucket
+                else _root(evidence_root_id, evidence_dir, "derived_outputs", "allowed")
             )
+            registry.register_storage_root(connection, evidence_root)
         register_existing_file(
             registry,
             db.connect,
@@ -461,6 +510,19 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
             if not release_attempt.wait(timeout=30):
                 raise TimeoutError("test did not release stale Bronze attempt")
 
+        real_write_staged = bronze_operations.S3StorageBackend.write_staged
+        if remote_bucket:
+
+            def delayed_remote_write(self, *args, **kwargs):
+                entered_boundary.set()
+                if not release_attempt.wait(timeout=30):
+                    raise TimeoutError("test did not release delayed S3 write")
+                return real_write_staged(self, *args, **kwargs)
+
+            monkeypatch.setattr(
+                bronze_operations.S3StorageBackend, "write_staged", delayed_remote_write
+            )
+
         def run_stale_attempt() -> None:
             try:
                 execute_registered_asset(
@@ -471,7 +533,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                     configuration=configuration,
                     operation_id=operation_id,
                     operation_attempt=1,
-                    before_output_persistence=pause_before_output,
+                    before_output_persistence=None if remote_bucket else pause_before_output,
                 )
             except BaseException as error:
                 attempt_errors.append(error)
@@ -479,8 +541,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         attempt_thread = threading.Thread(target=run_stale_attempt, daemon=True)
         attempt_thread.start()
         assert entered_boundary.wait(timeout=30), "Attempt 1 did not reach output boundary"
-        # A01's pre-persistence pause is outside database locks; ownership can
-        # transfer before preparation/publication starts.
+        # Ownership transfers while the actual S3 upload is deliberately held.
         with db.begin() as connection:
             owner = (
                 connection.execute(
@@ -551,9 +612,83 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 ).first()
                 is None
             )
-        assert list((evidence_dir / "bronze").glob("*.json")) == []
-        staged = evidence_dir / ".dataris-staging"
-        assert staged.exists() and list(staged.iterdir()) == []
+        if remote_bucket:
+            from dataris.storage_backends import S3StorageBackend
+
+            with db.connect() as connection:
+                configured_root = registry.get_storage_root(connection, evidence_root_id)
+            assert configured_root is not None
+            s3_backend = S3StorageBackend(configured_root)
+            stale_key = f"bronze/{operation_id}/attempt-1/{stale_executions[0]['id']}.json"
+            assert s3_client is not None
+            stale_remote = s3_backend.inspect(stale_key)
+            assert stale_remote.observed_byte_size > 0
+            assert (
+                stale_remote.observed_sha256
+                == hashlib.sha256(
+                    s3_client.get_object(Bucket=remote_bucket, Key=s3_backend.key(stale_key))[
+                        "Body"
+                    ].read()
+                ).hexdigest()
+            )
+            assert (
+                s3_client.head_object(Bucket=remote_bucket, Key=s3_backend.key(stale_key))[
+                    "ContentLength"
+                ]
+                == stale_remote.observed_byte_size
+            )
+        else:
+            assert list((evidence_dir / "bronze").glob("*.json")) == []
+            staged = evidence_dir / ".dataris-staging"
+            assert staged.exists() and list(staged.iterdir()) == []
+
+        if remote_bucket:
+
+            def interrupted_after_remote_commit(self, *args, **kwargs):
+                real_write_staged(self, *args, **kwargs)
+                raise StorageAccessError("simulated ambiguous response after remote commit")
+
+            monkeypatch.setattr(
+                bronze_operations.S3StorageBackend,
+                "write_staged",
+                interrupted_after_remote_commit,
+            )
+            with pytest.raises(StorageAccessError, match="ambiguous response"):
+                execute_registered_asset(
+                    registry,
+                    db.connect,
+                    asset_id=asset_id,
+                    evidence_storage_id=evidence_root_id,
+                    configuration=configuration,
+                    operation_id=operation_id,
+                    operation_attempt=2,
+                )
+            with db.connect() as connection:
+                ambiguous_execution = (
+                    connection.execute(
+                        select(processing_executions)
+                        .where(processing_executions.c.asset_id == asset_id)
+                        .order_by(processing_executions.c.started_at.desc())
+                    )
+                    .mappings()
+                    .first()
+                )
+                unsettled_reservation = connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.id == reservation_id
+                    )
+                ).scalar_one()
+            assert ambiguous_execution is not None
+            assert ambiguous_execution["status"] == "failed"
+            assert ambiguous_execution["evidence_refs"] == []
+            assert unsettled_reservation == "active"
+            ambiguous_key = f"bronze/{operation_id}/attempt-2/{ambiguous_execution['id']}.json"
+            assert s3_backend is not None
+            ambiguous_object = s3_backend.inspect(ambiguous_key)
+            assert ambiguous_object.observed_byte_size > 0
+            monkeypatch.setattr(
+                bronze_operations.S3StorageBackend, "write_staged", real_write_staged
+            )
 
         accepted = execute_registered_asset(
             registry,
@@ -570,10 +705,38 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         persisted_accepted = retrieve_processing_execution(
             registry, db.connect, accepted["execution_id"]
         )
-        output_path = evidence_dir / output["relative_path"]
-        stored = output_path.read_bytes()
-        assert hashlib.sha256(stored).hexdigest() == output["sha256"]
-        assert output_path.name == f"{accepted['execution_id']}.json"
+        if remote_bucket:
+            assert s3_client is not None
+            assert s3_backend is not None
+            accepted_remote = s3_backend.inspect(output["relative_path"])
+            assert accepted_remote.observed_sha256 == output["sha256"]
+            assert accepted_remote.observed_byte_size == len(
+                s3_client.get_object(
+                    Bucket=remote_bucket, Key=s3_backend.key(output["relative_path"])
+                )["Body"].read()
+            )
+            stored = s3_client.get_object(
+                Bucket=remote_bucket, Key=s3_backend.key(output["relative_path"])
+            )["Body"].read()
+            assert hashlib.sha256(stored).hexdigest() == output["sha256"]
+            assert len(stored) == accepted_remote.observed_byte_size
+            with (
+                pytest.raises(StorageAccessError, match="non-overwriting") as overwrite,
+                io.BytesIO(b"obsolete overwrite") as changed,
+            ):
+                s3_backend.write_staged(
+                    output["relative_path"],
+                    changed,
+                    max_bytes=100,
+                    expected_sha256=hashlib.sha256(b"obsolete overwrite").hexdigest(),
+                )
+            assert overwrite.value.__cause__ is not None
+            assert s3_backend.inspect(output["relative_path"]).observed_sha256 == output["sha256"]
+        else:
+            output_path = evidence_dir / output["relative_path"]
+            stored = output_path.read_bytes()
+            assert hashlib.sha256(stored).hexdigest() == output["sha256"]
+            assert output_path.name == f"{accepted['execution_id']}.json"
         with db.begin() as connection:
             connection.execute(
                 application_operation_checkpoints.insert().values(
@@ -628,9 +791,11 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 .mappings()
                 .all()
             )
-            assert len(executions) == 2
+            assert len(executions) == (3 if remote_bucket else 2)
             assert [item["status"] for item in executions].count("succeeded") == 1
             assert [item["status"] for item in executions].count("running") == 1
+            if remote_bucket:
+                assert [item["status"] for item in executions].count("failed") == 1
             assert executions[-1]["evidence_refs"] == [output]
             checkpoints = (
                 connection.execute(
@@ -676,6 +841,18 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         assert registered_outputs[0]["integrity"]["observed_sha256"] == output["sha256"]
     finally:
         release_attempt.set()
+        if remote_bucket:
+            assert s3_client is not None
+            try:
+                for page in s3_client.get_paginator("list_objects_v2").paginate(
+                    Bucket=remote_bucket
+                ):
+                    keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+                    if keys:
+                        s3_client.delete_objects(Bucket=remote_bucket, Delete={"Objects": keys})
+                s3_client.delete_bucket(Bucket=remote_bucket)
+            except Exception as error:
+                pytest.fail(f"Could not clean up execution-owned S3 bucket: {error}")
         db.dispose()
         with engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
