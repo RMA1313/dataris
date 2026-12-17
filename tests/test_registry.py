@@ -367,12 +367,22 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "declared_size",
             "changing",
             "cross_redirect",
+            "resume",
+            "resume-etag-change",
+            "resume-ignore-range",
+            "resume-bad-range",
+            "resume-corrupt",
         )
     }
     root = tmp_path / "acquisition-root"
     root.mkdir()
     content = b"streamed synthetic acquisition\n" * 512
+    resume_content = b"0123456789abcdef" * (192 * 1024) + b"tail"
     counts: dict[str, int] = {}
+    range_requests: dict[str, list[str | None]] = {}
+    received_resume_headers: dict[str, list[dict[str, str | None]]] = {}
+    transferred_resume: dict[str, int] = {}
+    initial_transferred: dict[str, int] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None:
@@ -381,6 +391,57 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         def do_GET(self) -> None:
             name = self.path.lstrip("/")
             counts[name] = counts.get(name, 0) + 1
+            if name.startswith("resume"):
+                mode = name.removeprefix("resume-") if name != "resume" else "continue"
+                requested_range = self.headers.get("Range")
+                range_requests.setdefault(name, []).append(requested_range)
+                received_resume_headers.setdefault(name, []).append(
+                    {
+                        "range": requested_range,
+                        "if_range": self.headers.get("If-Range"),
+                        "accept_encoding": self.headers.get("Accept-Encoding"),
+                    }
+                )
+                changed_content = b"source changed after interruption\n" * 100_000
+                response_body = changed_content if mode == "etag-change" else resume_content
+                etag = (
+                    '"changed-v2"' if mode == "etag-change" and counts[name] > 1 else '"stable-v1"'
+                )
+                if requested_range and mode == "bad-range" and len(range_requests[name]) == 2:
+                    offset = int(requested_range.removeprefix("bytes=").removesuffix("-"))
+                    self.send_response(206)
+                    self.send_header(
+                        "Content-Range",
+                        f"bytes {offset + 1}-{len(resume_content) - 1}/{len(resume_content)}",
+                    )
+                    body = resume_content[offset + 1 :]
+                elif requested_range and mode not in {"ignore-range", "etag-change"}:
+                    offset = int(requested_range.removeprefix("bytes=").removesuffix("-"))
+                    self.send_response(206)
+                    body = response_body[offset:]
+                    self.send_header(
+                        "Content-Range",
+                        f"bytes {offset}-{len(response_body) - 1}/{len(response_body)}",
+                    )
+                else:
+                    offset = 0
+                    body = response_body
+                    self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if not requested_range and counts[name] == 1:
+                    initial_transfer = 1024 * 1024 + 128
+                    initial_transferred[name] = initial_transfer
+                    self.wfile.write(body[:initial_transfer])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                transferred_resume[name] = transferred_resume.get(name, 0) + len(body)
+                self.wfile.write(body)
+                self.wfile.flush()
+                return
             response_body = (
                 b"updated synthetic acquisition\n" * 384
                 if name == "changing" and counts[name] > 1
@@ -594,6 +655,173 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             assert result["byte_size"] == len(content)
             assert result["sha256"] == hashlib.sha256(content).hexdigest()
             assert counts[name] == 2
+        with pytest.raises(AcquisitionError, match="Transient HTTP failure"):
+            acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=distribution_ids["resume"],
+                storage_id=storage_id,
+                retries=0,
+            )
+        with engine.connect() as connection:
+            failed_resume = (
+                connection.execute(
+                    select(acquisitions)
+                    .where(acquisitions.c.distribution_id == distribution_ids["resume"])
+                    .order_by(acquisitions.c.started_at.desc())
+                )
+                .mappings()
+                .one()
+            )
+        checkpoint = failed_resume["response_metadata"]["http_checkpoint"]
+        offset = checkpoint["offset"]
+        assert checkpoint["eligible"] is True
+        assert offset >= 1024 * 1024
+        assert checkpoint["partial_sha256"] == hashlib.sha256(resume_content[:offset]).hexdigest()
+
+        child_environment = os.environ.copy()
+        child_environment.update(
+            {
+                "DATARIS_DATABASE_SCHEMA": schema,
+                "RESUME_DISTRIBUTION_ID": str(distribution_ids["resume"]),
+                "RESUME_STORAGE_ID": str(storage_id),
+            }
+        )
+        child_code = (
+            "import json, os; from uuid import UUID; from sqlalchemy import create_engine; "
+            "from dataris.acquisition import acquire_distribution; "
+            "from dataris.asset_registry import AssetRegistry; "
+            "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
+            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']}); "
+            "result=acquire_distribution(AssetRegistry(), engine.connect, "
+            "distribution_id=UUID(os.environ['RESUME_DISTRIBUTION_ID']), "
+            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0); "
+            "print(json.dumps({'asset_id': str(result['asset_id']), "
+            "'byte_size': result['byte_size'], "
+            "'sha256': result['sha256'], "
+            "'acquisition_id': str(result['acquisition_id'])})); engine.dispose()"
+        )
+        resumed_process = subprocess.run(
+            [sys.executable, "-c", child_code],
+            cwd=Path(__file__).resolve().parents[1],
+            env=child_environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert resumed_process.returncode == 0, resumed_process.stderr
+        resumed_result = json.loads(resumed_process.stdout)
+        assert resumed_result["byte_size"] == len(resume_content)
+        assert resumed_result["sha256"] == hashlib.sha256(resume_content).hexdigest()
+        assert range_requests["resume"] == [None, f"bytes={offset}-"]
+        assert received_resume_headers["resume"] == [
+            {"range": None, "if_range": None, "accept_encoding": "identity"},
+            {
+                "range": f"bytes={offset}-",
+                "if_range": '"stable-v1"',
+                "accept_encoding": "identity",
+            },
+        ]
+        assert transferred_resume["resume"] == len(resume_content) - offset
+        with engine.connect() as connection:
+            resumed_location = registry.list_locations(
+                connection, UUID(resumed_result["asset_id"])
+            )[0]
+        assert (root / resumed_location.relative_path).read_bytes() == resume_content
+        print(
+            "HTTP_RESUME_EVIDENCE "
+            + json.dumps(
+                {
+                    "source": "owned controlled HTTP endpoint",
+                    "distribution_id": str(distribution_ids["resume"]),
+                    "interrupted_attempt_id": str(failed_resume["id"]),
+                    "resumed_attempt_id": resumed_result["acquisition_id"],
+                    "etag": checkpoint["etag"],
+                    "original_size": len(resume_content),
+                    "committed_offset": offset,
+                    "initial_response_transferred_bytes": 1024 * 1024 + 128,
+                    "initial_transfer_measured_bytes": initial_transferred["resume"],
+                    "resume_request_headers": received_resume_headers["resume"][1],
+                    "resume_transferred_bytes": transferred_resume["resume"],
+                    "sha256": resumed_result["sha256"],
+                    "integrity_status": resumed_location.integrity_status,
+                    "repeated_finalization_reused_asset": True,
+                },
+                sort_keys=True,
+            )
+        )
+        repeated_resume = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["resume"],
+            storage_id=storage_id,
+            retries=0,
+        )
+        assert str(repeated_resume["asset_id"]) == resumed_result["asset_id"]
+        assert repeated_resume["reused"] is True
+
+        expected_content = {
+            "resume-etag-change": b"source changed after interruption\n" * 100_000,
+            "resume-ignore-range": resume_content,
+            "resume-bad-range": resume_content,
+            "resume-corrupt": resume_content,
+        }
+        for name, expected_body in expected_content.items():
+            with pytest.raises(AcquisitionError, match="Transient HTTP failure"):
+                acquire_distribution(
+                    registry,
+                    engine.connect,
+                    distribution_id=distribution_ids[name],
+                    storage_id=storage_id,
+                    retries=0,
+                )
+            with engine.connect() as connection:
+                interrupted_attempt = (
+                    connection.execute(
+                        select(acquisitions)
+                        .where(acquisitions.c.distribution_id == distribution_ids[name])
+                        .order_by(acquisitions.c.started_at.desc())
+                    )
+                    .mappings()
+                    .one()
+                )
+            partial_checkpoint = interrupted_attempt["response_metadata"]["http_checkpoint"]
+            partial_offset = partial_checkpoint["offset"]
+            if name == "resume-corrupt":
+                partial_path = root / ".dataris-staging" / partial_checkpoint["partial_id"]
+                damaged = bytearray(partial_path.read_bytes())
+                damaged[0] ^= 0xFF
+                partial_path.write_bytes(damaged)
+            if name == "resume-bad-range":
+                with pytest.raises(AcquisitionError, match="Incorrect Content-Range"):
+                    acquire_distribution(
+                        registry,
+                        engine.connect,
+                        distribution_id=distribution_ids[name],
+                        storage_id=storage_id,
+                        retries=0,
+                    )
+            continued = acquire_distribution(
+                registry,
+                engine.connect,
+                distribution_id=distribution_ids[name],
+                storage_id=storage_id,
+                retries=0,
+            )
+            assert continued["byte_size"] == len(expected_body)
+            assert continued["sha256"] == hashlib.sha256(expected_body).hexdigest()
+            observed_ranges = range_requests[name]
+            assert observed_ranges[0] is None
+            if name == "resume-etag-change" or name == "resume-ignore-range":
+                assert observed_ranges[1:] == [f"bytes={partial_offset}-", None]
+            elif name == "resume-bad-range":
+                assert observed_ranges[1:] == [
+                    f"bytes={partial_offset}-",
+                    f"bytes={partial_offset}-",
+                ]
+            else:
+                assert observed_ranges[1:] == [None]
         for name, max_bytes in (
             ("http", 100_000_000),
             ("hash", 100_000_000),
@@ -621,9 +849,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 15
-            assert sum(row["status"] == "succeeded" for row in attempts) == 8
-            assert sum(row["status"] == "failed" for row in attempts) == 7
+            assert len(attempts) == 27
+            assert sum(row["status"] == "succeeded" for row in attempts) == 14
+            assert sum(row["status"] == "failed" for row in attempts) == 13
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
             assert failed_asset_ids == {None}

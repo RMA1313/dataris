@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+import stat
 import time
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -16,13 +19,14 @@ import httpx
 from sqlalchemy import select
 
 from dataris.local_storage import (
+    StagedAsset,
     create_staging_file,
     discard_staged_file,
     finalize_staged_asset,
     inspect_file,
     resolve_local_path,
 )
-from dataris.registry import RegistryError, distributions, sources
+from dataris.registry import RegistryError, acquisitions, distributions, sources
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -91,6 +95,46 @@ def acquire_distribution(
     relative_path = f"{distribution_id}/{asset_id}/{filename}"
     started = datetime.now(UTC)
     source_reference = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    request_fingerprint = hashlib.sha256(
+        json.dumps(
+            {
+                "url": requested_url,
+                "headers": {"accept-encoding": "identity"},
+                "expected_sha256": expected_sha,
+                "expected_size": expected_size,
+                "max_bytes": max_bytes,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    acquisition_identity = hashlib.sha256(
+        f"{distribution_id}:{storage_id}:{request_fingerprint}".encode()
+    ).hexdigest()
+    previous_checkpoint: dict[str, Any] | None = None
+    with connection_factory() as connection:
+        prior = (
+            connection.execute(
+                select(acquisitions)
+                .where(
+                    acquisitions.c.distribution_id == distribution_id,
+                    acquisitions.c.storage_id == storage_id,
+                    acquisitions.c.status == "failed",
+                )
+                .order_by(acquisitions.c.started_at.desc())
+            )
+            .mappings()
+            .first()
+        )
+        if prior is not None:
+            candidate = prior["response_metadata"].get("http_checkpoint")
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("eligible") is True
+                and candidate.get("fingerprint") == request_fingerprint
+                and candidate.get("url") == requested_url
+            ):
+                previous_checkpoint = dict(candidate)
     with connection_factory() as connection, connection.begin():
         registry.start_acquisition(
             connection,
@@ -103,7 +147,52 @@ def acquire_distribution(
             started_at=started,
         )
     try:
-        staging = create_staging_file(root)
+        owned_path = None
+        operation_id = None
+        if previous_checkpoint is not None:
+            candidate_operation_id = None
+            candidate_path = None
+            try:
+                candidate_operation_id = UUID(previous_checkpoint["partial_id"])
+                if root.storage_type == "object_storage":
+                    from dataris.configuration import materialization_settings
+
+                    temporary_root, _ = materialization_settings()
+                    candidate_path = (
+                        temporary_root
+                        / "dataris-staging"
+                        / str(root.id)
+                        / str(candidate_operation_id)
+                    )
+                else:
+                    candidate_path = resolve_local_path(
+                        root,
+                        f".dataris-staging/{candidate_operation_id}",
+                        allow_missing=True,
+                    )
+                owned_path = candidate_path
+                operation_id = candidate_operation_id
+                staged_info = owned_path.lstat()
+                if (
+                    not stat.S_ISREG(staged_info.st_mode)
+                    or staged_info.st_size != previous_checkpoint["offset"]
+                ):
+                    raise ValueError("Partial staging content changed")
+                if (
+                    hashlib.sha256(owned_path.read_bytes()).hexdigest()
+                    != previous_checkpoint["partial_sha256"]
+                ):
+                    raise ValueError("Partial staging integrity changed")
+            except (KeyError, OSError, TypeError, ValueError):
+                if candidate_operation_id is not None and candidate_path is not None:
+                    with suppress(OSError):
+                        discard_staged_file(
+                            root, StagedAsset(candidate_operation_id, candidate_path)
+                        )
+                previous_checkpoint = None
+                owned_path = None
+                operation_id = None
+        staging = create_staging_file(root, operation_id=operation_id, owned_path=owned_path)
     except Exception:
         registry.finish_acquisition(
             connection_factory,
@@ -118,6 +207,7 @@ def acquire_distribution(
     size = 0
     digest = hashlib.sha256()
     request_attempts = 0
+    current_checkpoint: dict[str, Any] | None = None
     try:
         for attempt in range(retries + 1):
             try:
@@ -134,7 +224,16 @@ def acquire_distribution(
                         request_attempts += 1
                         if request_attempts > (retries + 1) * 6:
                             raise AcquisitionError("HTTP request attempt limit exceeded")
-                        with client.stream("GET", current_url) as response:
+                        request_headers: dict[str, str] = {}
+                        resume_offset = 0
+                        if previous_checkpoint is not None:
+                            resume_offset = int(previous_checkpoint["offset"])
+                            request_headers["Range"] = f"bytes={resume_offset}-"
+                            if previous_checkpoint.get("etag"):
+                                request_headers["If-Range"] = previous_checkpoint["etag"]
+                            elif previous_checkpoint.get("last_modified"):
+                                request_headers["If-Range"] = previous_checkpoint["last_modified"]
+                        with client.stream("GET", current_url, headers=request_headers) as response:
                             if response.is_redirect:
                                 if redirects >= 5:
                                     raise AcquisitionError("Redirect limit exceeded")
@@ -169,9 +268,69 @@ def acquire_distribution(
                                 current_url = str(target)
                                 redirects += 1
                                 continue
-                            size = 0
+                            resumed = resume_offset > 0 and response.status_code == 206
+                            content_range = response.headers.get("content-range", "")
+                            range_match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+|\*)", content_range)
+                            validator_matches = (
+                                not previous_checkpoint
+                                or (
+                                    bool(previous_checkpoint.get("etag"))
+                                    and response.headers.get("etag")
+                                    == previous_checkpoint.get("etag")
+                                )
+                                or (
+                                    not previous_checkpoint.get("etag")
+                                    and bool(previous_checkpoint.get("last_modified"))
+                                    and response.headers.get("last-modified")
+                                    == previous_checkpoint.get("last_modified")
+                                )
+                            )
+                            encoding_ok = (
+                                response.headers.get("content-encoding", "identity").lower()
+                                == "identity"
+                            )
+                            if resumed and (
+                                range_match is None or int(range_match.group(1)) != resume_offset
+                            ):
+                                raise AcquisitionError("Incorrect Content-Range rejected")
+                            if resumed and range_match is not None:
+                                range_end = int(range_match.group(2))
+                                range_total = (
+                                    int(range_match.group(3))
+                                    if range_match.group(3) != "*"
+                                    else None
+                                )
+                                range_bytes = range_end - resume_offset + 1
+                                response_length = response.headers.get("content-length")
+                                if (
+                                    range_bytes < 1
+                                    or (range_total is not None and range_end >= range_total)
+                                    or (
+                                        response_length is not None
+                                        and int(response_length) != range_bytes
+                                    )
+                                ):
+                                    raise AcquisitionError("Content-Range length is inconsistent")
+                            if resumed and (not encoding_ok or not validator_matches):
+                                resumed = False
+                                previous_checkpoint = None
+                            if response.status_code == 206 and resume_offset == 0:
+                                raise AcquisitionError("Unrequested partial HTTP response rejected")
+                            if resume_offset and not resumed:
+                                previous_checkpoint = None
+                                staging.path.write_bytes(b"")
+                                size = 0
+                                digest = hashlib.sha256()
+                                response.close()
+                                continue
+                            size = resume_offset if resumed else 0
                             digest = hashlib.sha256()
-                            staging.path.write_bytes(b"")
+                            if resumed:
+                                with staging.path.open("rb") as partial:
+                                    for old_block in iter(lambda: partial.read(1024 * 1024), b""):
+                                        digest.update(old_block)
+                            else:
+                                staging.path.write_bytes(b"")
                             response_meta = {
                                 "status": str(response.status_code),
                                 "content_type": response.headers.get(
@@ -212,9 +371,14 @@ def acquire_distribution(
                             ):
                                 raise AcquisitionError("Unsafe redirect target")
                             length = response.headers.get("content-length")
-                            if length is not None and int(length) > max_bytes:
+                            total_length = (
+                                int(range_match.group(3))
+                                if resumed and range_match and range_match.group(3) != "*"
+                                else (int(length) if length is not None else None)
+                            )
+                            if total_length is not None and total_length > max_bytes:
                                 raise AcquisitionError("Response exceeds configured size limit")
-                            with staging.path.open("wb") as target:
+                            with staging.path.open("ab" if resumed else "wb") as target:
                                 for block in response.iter_bytes(1024 * 1024):
                                     size += len(block)
                                     if size > max_bytes:
@@ -223,6 +387,45 @@ def acquire_distribution(
                                         )
                                     target.write(block)
                                     digest.update(block)
+                                    target.flush()
+                                    os.fsync(target.fileno())
+                                    response_etag = response.headers.get("etag")
+                                    strong_etag = (
+                                        response_etag
+                                        if response_etag
+                                        and not response_etag.lstrip().startswith("W/")
+                                        else None
+                                    )
+                                    current_checkpoint = {
+                                        "eligible": bool(
+                                            strong_etag or response.headers.get("last-modified")
+                                        ),
+                                        "acquisition_identity": acquisition_identity,
+                                        "attempt_id": str(acquisition_id),
+                                        "fingerprint": request_fingerprint,
+                                        "url": requested_url,
+                                        "partial_id": str(staging.operation_id),
+                                        "partial_location": (
+                                            f".dataris-staging/{staging.operation_id}"
+                                        ),
+                                        "offset": size,
+                                        "committed_offset": size,
+                                        "partial_sha256": digest.copy().hexdigest(),
+                                        "etag": strong_etag,
+                                        "last_modified": response.headers.get("last-modified"),
+                                        "expected_length": total_length,
+                                        "checkpointed_at": datetime.now(UTC).isoformat(),
+                                    }
+                                    with connection_factory() as connection, connection.begin():
+                                        connection.execute(
+                                            acquisitions.update()
+                                            .where(acquisitions.c.id == acquisition_id)
+                                            .values(
+                                                response_metadata={
+                                                    "http_checkpoint": current_checkpoint
+                                                }
+                                            )
+                                        )
                                 target.flush()
                             headers = {
                                 "content_type": response.headers.get(
@@ -234,10 +437,28 @@ def acquire_distribution(
                                 headers["etag"] = response.headers["etag"]
                             if response.headers.get("last-modified"):
                                 headers["last_modified"] = response.headers["last-modified"]
-                            if length and size != int(length):
+                            if length and not resumed and size != int(length):
                                 raise AcquisitionError(
                                     "Response length does not match its declaration"
                                 )
+                            if (
+                                resumed
+                                and range_match is not None
+                                and (
+                                    int(range_match.group(2)) != size - 1
+                                    or (length is not None and size - resume_offset != int(length))
+                                    or (
+                                        range_match.group(3) != "*"
+                                        and size != int(range_match.group(3))
+                                    )
+                                )
+                            ):
+                                with staging.path.open("r+b") as partial:
+                                    partial.truncate(resume_offset)
+                                    partial.flush()
+                                    os.fsync(partial.fileno())
+                                current_checkpoint = previous_checkpoint
+                                raise AcquisitionError("Content-Range length is inconsistent")
                             if expected_size is not None and size != expected_size:
                                 raise AcquisitionError(
                                     "Response does not match registered expected size"
@@ -396,8 +617,13 @@ def acquire_distribution(
             "distribution_id": distribution_id,
         }
     except Exception as error:
-        with suppress(OSError):
-            discard_staged_file(root, staging)
+        retained_checkpoint = current_checkpoint or previous_checkpoint
+        eligible_checkpoint = (
+            retained_checkpoint is not None and retained_checkpoint.get("eligible") is True
+        )
+        if not eligible_checkpoint:
+            with suppress(OSError):
+                discard_staged_file(root, staging)
         with suppress(RegistryError):
             with connection_factory() as connection:
                 partial_asset = registry.get_asset(connection, asset_id)
@@ -415,7 +641,10 @@ def acquire_distribution(
             status="failed",
             completed_at=datetime.now(UTC),
             failure_category=category,
-            response_metadata=response_meta,
+            response_metadata={
+                **response_meta,
+                **({"http_checkpoint": retained_checkpoint} if eligible_checkpoint else {}),
+            },
         )
         if isinstance(error, (AcquisitionError, RegistryError)):
             raise

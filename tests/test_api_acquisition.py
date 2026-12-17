@@ -8,9 +8,11 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
@@ -20,9 +22,6 @@ from dataris.asset_registry import AssetRegistry
 from dataris.registry import Registry, RegistryError, acquisitions, api_checkpoints
 
 pytestmark = pytest.mark.postgres
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _postgres_engine(tmp_path: Path):
@@ -79,12 +78,16 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
     race_checkpoint_on_request = False
     race_scope_key: str | None = None
     bodies = [b'{"rows":[1,2],"cursor":"0001"}\n', b'{"rows":[3],"cursor":"0002"}\n']
+    resume_page_requests: list[int] = []
+    interrupt_third_page = True
+    expired_page_requests: list[int] = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:
             return
 
         def do_GET(self) -> None:
+            nonlocal interrupt_third_page
             path = self.path.split("?", 1)[0]
             counts[path] = counts.get(path, 0) + 1
             if path == "/redirect":
@@ -130,6 +133,40 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 body = b"id,value\r\n001,exact\r\n"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/csv; charset=iso-8859-1")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/resume-pages":
+                page_number = int(self.path.split("page=", 1)[1])
+                resume_page_requests.append(page_number)
+                body = json.dumps({"rows": [{"id": page_number}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                if page_number < 3:
+                    self.send_header("Link", f'</resume-pages?page={page_number + 1}>; rel="next"')
+                self.end_headers()
+                if page_number == 3 and interrupt_third_page:
+                    interrupt_third_page = False
+                    self.wfile.write(body[: max(1, len(body) // 2)])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                self.wfile.write(body)
+                return
+            if path == "/expired-pages":
+                page_number = int(self.path.split("page=", 1)[1])
+                expired_page_requests.append(page_number)
+                if page_number == 2:
+                    self.send_response(410)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = b'{"rows":[{"id":1}]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Link", '</expired-pages?page=2>; rel="next"')
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -311,6 +348,159 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             [],
         ]
 
+        resume_query = {
+            "endpoint": base_url + "/resume-pages",
+            "params": {"page": 1},
+            "pagination": {"type": "next_link"},
+        }
+        with pytest.raises(httpx.RemoteProtocolError):
+            acquire_api(
+                registry,
+                engine.connect,
+                source_id=source_id,
+                dataset_id=dataset_id,
+                storage_id=storage_id,
+                query=resume_query,
+                retries=0,
+            )
+        with engine.connect() as connection:
+            interrupted_attempt = (
+                connection.execute(
+                    select(acquisitions)
+                    .where(
+                        acquisitions.c.source_id == source_id,
+                        acquisitions.c.status == "failed",
+                    )
+                    .order_by(acquisitions.c.started_at.desc())
+                )
+                .mappings()
+                .first()
+            )
+        assert interrupted_attempt is not None
+        checkpoint = interrupted_attempt["response_metadata"]["api_checkpoint"]
+        assert checkpoint["last_committed_page"] == 2
+        assert checkpoint["next_url"].endswith("/resume-pages?page=3")
+        assert checkpoint["committed_records"] == 2
+        child_environment = os.environ.copy()
+        child_environment.update(
+            {
+                "DATARIS_DATABASE_SCHEMA": schema,
+                "RESUME_SOURCE_ID": str(source_id),
+                "RESUME_DATASET_ID": str(dataset_id),
+                "RESUME_STORAGE_ID": str(storage_id),
+                "RESUME_QUERY": json.dumps(resume_query),
+            }
+        )
+        child_code = (
+            "import json, os; from uuid import UUID; from sqlalchemy import create_engine; "
+            "from dataris.api_acquisition import acquire_api; "
+            "from dataris.asset_registry import AssetRegistry; "
+            "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
+            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']}); "
+            "result=acquire_api(AssetRegistry(), engine.connect, "
+            "source_id=UUID(os.environ['RESUME_SOURCE_ID']), "
+            "dataset_id=UUID(os.environ['RESUME_DATASET_ID']), "
+            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), "
+            "query=json.loads(os.environ['RESUME_QUERY']), retries=0); "
+            "print(json.dumps({'acquisition_id': str(result['acquisition_id']), "
+            "'pages': result['pages']}, default=str)); engine.dispose()"
+        )
+        resumed_process = subprocess.run(
+            [sys.executable, "-c", child_code],
+            cwd=Path(__file__).resolve().parents[1],
+            env=child_environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert resumed_process.returncode == 0, resumed_process.stderr
+        resumed_result = json.loads(resumed_process.stdout)
+        resumed_pages = resumed_result["pages"]
+        assert resume_page_requests == [1, 2, 3, 3]
+        assert [str(page["asset_id"]) for page in resumed_pages[:2]] == [
+            page["asset_id"] for page in checkpoint["pages"]
+        ]
+        assert len({page["asset_id"] for page in resumed_pages}) == 3
+        assert sum(page["record_count"] for page in resumed_pages) == 3
+        resumed_rows = []
+        resumed_page_bodies = []
+        for page in resumed_pages:
+            with engine.connect() as connection:
+                location = registry.list_locations(connection, UUID(page["asset_id"]))[0]
+            page_body = (root / location.relative_path).read_bytes()
+            resumed_page_bodies.append(page_body)
+            resumed_rows.extend(json.loads(page_body)["rows"])
+        assert resumed_rows == [{"id": 1}, {"id": 2}, {"id": 3}]
+        raw_response_sha256 = hashlib.sha256(b"".join(resumed_page_bodies)).hexdigest()
+        print(
+            "API_RESUME_EVIDENCE "
+            + json.dumps(
+                {
+                    "interrupted_attempt_id": str(interrupted_attempt["id"]),
+                    "resumed_attempt_id": resumed_result["acquisition_id"],
+                    "requested_pages": resume_page_requests,
+                    "committed_page_numbers": [page["page"] for page in checkpoint["pages"]],
+                    "continuation": "/resume-pages?page=3",
+                    "request_configuration_fingerprint": checkpoint["scope_key"],
+                    "committed_pages_before_restart": checkpoint["last_committed_page"],
+                    "committed_records_before_restart": checkpoint["committed_records"],
+                    "final_page_count": len(resumed_pages),
+                    "final_record_count": sum(page["record_count"] for page in resumed_pages),
+                    "page_sha256": [page["sha256"] for page in resumed_pages],
+                    "page_asset_ids": [str(page["asset_id"]) for page in resumed_pages],
+                    "total_output_bytes": sum(page["byte_size"] for page in resumed_pages),
+                    "acquisition_page_manifest_sha256": hashlib.sha256(
+                        "".join(page["sha256"] for page in resumed_pages).encode()
+                    ).hexdigest(),
+                    "raw_response_concat_sha256": raw_response_sha256,
+                    "source_consistency": checkpoint["source_consistency"],
+                    "unique_page_assets": len({page["asset_id"] for page in resumed_pages}),
+                },
+                sort_keys=True,
+            )
+        )
+
+        changed_configuration = {**resume_query, "params": {"page": 99}}
+        changed_run = acquire_api(
+            registry,
+            engine.connect,
+            source_id=source_id,
+            dataset_id=dataset_id,
+            storage_id=storage_id,
+            query=changed_configuration,
+            retries=0,
+        )
+        assert resume_page_requests[-1] == 99
+        assert len(changed_run["pages"]) == 1
+
+        expired_query = {
+            "endpoint": base_url + "/expired-pages",
+            "params": {"page": 1},
+            "pagination": {"type": "next_link"},
+        }
+        with pytest.raises(httpx.HTTPStatusError):
+            acquire_api(
+                registry,
+                engine.connect,
+                source_id=source_id,
+                dataset_id=dataset_id,
+                storage_id=storage_id,
+                query=expired_query,
+                retries=0,
+            )
+        with pytest.raises(RegistryError, match="continuation expired"):
+            acquire_api(
+                registry,
+                engine.connect,
+                source_id=source_id,
+                dataset_id=dataset_id,
+                storage_id=storage_id,
+                query=expired_query,
+                retries=0,
+            )
+        assert expired_page_requests == [1, 2]
+
         with pytest.raises(ValueError, match="cycle"):
             run({"path": "/cycle", "pagination": {"type": "next_link"}})
         query = {
@@ -326,6 +516,9 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 "params": query["params"],
                 "pagination": query["pagination"],
                 "cursor": query["cursor"],
+                "strategy": "incremental",
+                "secret_headers": {},
+                "max_bytes": 100_000_000,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -343,6 +536,18 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 query=query,
                 retries=1,
             )
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    select(api_checkpoints.c.cursor).where(
+                        api_checkpoints.c.source_id == source_id,
+                        api_checkpoints.c.dataset_id == dataset_id,
+                        api_checkpoints.c.scope_key == scope_key,
+                    )
+                ).scalar_one()
+                == "raced"
+            )
+        race_checkpoint_on_request = False
         with pytest.raises(ValueError, match="maximum"):
             acquire_api(
                 registry,
@@ -364,7 +569,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 .scalars()
                 .all()
             )
-            assert checkpoint_rows == ["raced"]
+            assert checkpoint_rows == ["0001"]
             records = (
                 connection.execute(
                     select(acquisitions).where(acquisitions.c.source_id == source_id)
@@ -372,7 +577,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 .mappings()
                 .all()
             )
-            assert sum(row["status"] == "succeeded" for row in records) == 5
+            assert sum(row["status"] == "succeeded" for row in records) == 7
             assert any(row["status"] == "failed" for row in records)
             assert all(row["requested_url"].startswith(base_url) for row in records)
         # A snapshot request remains independent of the incremental checkpoint.
@@ -390,6 +595,9 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 "params": {},
                 "pagination": {"type": "none"},
                 "cursor": late_failure_query["cursor"],
+                "strategy": "incremental",
+                "secret_headers": {},
+                "max_bytes": 100_000_000,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -411,7 +619,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 registry.get_api_checkpoint(
                     connection, source_id, dataset_id, late_failure_scope_key
                 )
-                is None
+                == "retry"
             )
             failed_records = (
                 connection.execute(

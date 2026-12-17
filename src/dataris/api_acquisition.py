@@ -19,8 +19,10 @@ if TYPE_CHECKING:
 from dataris.local_storage import (
     create_staging_file,
     finalize_staged_asset,
+    inspect_file,
+    resolve_local_path,
 )
-from dataris.registry import RegistryError, sources
+from dataris.registry import RegistryError, acquisitions, sources
 
 
 def _same_api_origin(candidate: str, endpoint: Any) -> bool:
@@ -118,7 +120,15 @@ def acquire_api(
     ):
         raise ValueError("Incremental mode requires an explicit cursor rule")
     scope = json.dumps(
-        {"endpoint": endpoint, "params": params, "pagination": pagination, "cursor": cursor_rule},
+        {
+            "endpoint": endpoint,
+            "params": params,
+            "pagination": pagination,
+            "cursor": cursor_rule,
+            "strategy": strategy,
+            "secret_headers": query.get("secret_headers", {}),
+            "max_bytes": max_bytes,
+        },
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -135,8 +145,43 @@ def acquire_api(
             if strategy == "incremental"
             else None
         )
+        prior = (
+            connection.execute(
+                select(acquisitions)
+                .where(
+                    acquisitions.c.source_id == source_id,
+                    acquisitions.c.dataset_id == dataset_id,
+                    acquisitions.c.storage_id == storage_id,
+                    acquisitions.c.requested_url
+                    == f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
+                    acquisitions.c.status == "failed",
+                )
+                .order_by(acquisitions.c.started_at.desc())
+            )
+            .mappings()
+            .first()
+        )
+        prior_progress = (
+            prior["response_metadata"].get("api_checkpoint") if prior is not None else None
+        )
+        if (
+            isinstance(prior_progress, dict)
+            and prior_progress.get("scope_key") == scope_key
+            and prior_progress.get("invalid_continuation") is True
+        ):
+            raise RegistryError(
+                "Saved API continuation expired; change request configuration to start a fresh run"
+            )
+        if (
+            not isinstance(prior_progress, dict)
+            or prior_progress.get("scope_key") != scope_key
+            or prior_progress.get("eligible") is not True
+        ):
+            prior_progress = None
     if source is None or root is None:
         raise RegistryError("Source or storage root is not registered")
+    if prior_progress is not None:
+        _verify_checkpoint_pages(registry, connection_factory, root, prior_progress)
     secret_headers: dict[str, str] = {}
     secret_references = query.get("secret_headers", {})
     if not isinstance(secret_references, dict):
@@ -172,13 +217,31 @@ def acquire_api(
             started_at=started,
         )
     pages: list[dict[str, Any]] = []
+    if prior_progress is not None:
+        pages = [
+            {
+                **entry,
+                "asset_id": UUID(entry["asset_id"]),
+                "location_id": UUID(entry["location_id"]),
+            }
+            for entry in prior_progress.get("pages", [])
+        ]
     next_cursor = checkpoint
-    page_offset = start_offset
-    current_url: str | httpx.URL = endpoint
-    current_params = dict(params)
-    has_next_link = False
-    seen_requests: set[str] = set()
-    acquired_bytes = 0
+    cursor_before = checkpoint
+    page_offset = (
+        int(prior_progress.get("next_offset", start_offset)) if prior_progress else start_offset
+    )
+    current_url: str | httpx.URL = (
+        prior_progress.get("next_url", endpoint) if prior_progress else endpoint
+    )
+    current_params = (
+        dict(params) if not prior_progress or not prior_progress.get("next_url") else {}
+    )
+    has_next_link = bool(prior_progress and prior_progress.get("has_next_link"))
+    seen_requests: set[str] = set(
+        prior_progress.get("requested_request_hashes", []) if prior_progress else []
+    )
+    acquired_bytes = sum(int(page.get("byte_size", 0)) for page in pages)
     request_attempts = 0
     try:
         with client_factory(
@@ -187,15 +250,19 @@ def acquire_api(
             trust_env=False,
             headers=secret_headers,
         ) as client:
-            for page_number in range(max_pages):
+            page_limit = 0 if pagination["type"] == "none" and pages else max_pages
+            for page_number in range(len(pages), page_limit):
                 request_params = dict(current_params)
                 if pagination["type"] == "offset":
                     request_params[pagination.get("offset_parameter", "offset")] = page_offset
                     request_params[pagination.get("limit_parameter", "limit")] = page_size
-                request_key = str(httpx.Request("GET", current_url, params=request_params).url)
-                if request_key in seen_requests:
+                request_key = str(
+                    httpx.Request("GET", current_url, params=request_params or None).url
+                )
+                request_identity = hashlib.sha256(request_key.encode()).hexdigest()
+                if request_identity in seen_requests:
                     raise ValueError("API pagination cycle detected")
-                seen_requests.add(request_key)
+                seen_requests.add(request_identity)
                 if pagination["type"] == "offset":
                     current_params[pagination.get("offset_parameter", "offset")] = page_offset
                     current_params[pagination.get("limit_parameter", "limit")] = page_size
@@ -211,7 +278,7 @@ def acquire_api(
                             if request_attempts > max_pages * (retries + 1) * 6:
                                 raise ValueError("API HTTP request attempt limit exceeded")
                             with client.stream(
-                                "GET", request_url, params=current_params
+                                "GET", request_url, params=current_params or None
                             ) as response:
                                 if response.is_redirect:
                                     if redirect_hops >= 5:
@@ -349,6 +416,7 @@ def acquire_api(
                         "asset_id": page_id,
                         "location_id": location_id,
                         "byte_size": finalized.observed_byte_size,
+                        "record_count": _record_count(body),
                         "sha256": finalized.observed_sha256,
                         "status": response_metadata["status"],
                         "media_type": media,
@@ -367,20 +435,61 @@ def acquire_api(
                         raise ValueError(
                             "Response did not contain the configured cursor field"
                         ) from None
+                if strategy == "incremental" and next_cursor != checkpoint:
+                    with connection_factory() as connection, connection.begin():
+                        registry.set_api_checkpoint(
+                            connection,
+                            source_id=source_id,
+                            dataset_id=dataset_id,
+                            scope_key=scope_key,
+                            cursor=next_cursor,
+                            expected_cursor=checkpoint,
+                        )
+                    checkpoint = next_cursor
+                next_url_checkpoint = None
+                should_stop = False
                 if pagination["type"] == "offset":
                     page_offset += page_size
                     if _page_is_empty(body):
-                        break
+                        should_stop = True
                 elif pagination["type"] == "next_link":
                     link = response_metadata["links"].get("next", {}).get("url")
                     has_next_link = bool(link)
                     if not link:
-                        break
-                    next_url = str(httpx.URL(current_url).join(link))
-                    if not _same_api_origin(next_url, parsed):
-                        raise ValueError("API pagination link leaves its configured origin")
-                    current_url, current_params = next_url, {}
+                        should_stop = True
+                    else:
+                        next_url = str(httpx.URL(current_url).join(link))
+                        if not _same_api_origin(next_url, parsed):
+                            raise ValueError("API pagination link leaves its configured origin")
+                        current_url, current_params = next_url, {}
+                        next_url_checkpoint = next_url
                 else:
+                    should_stop = True
+                progress = {
+                    "eligible": True,
+                    "acquisition_identity": scope_key,
+                    "attempt_id": str(acquisition_id),
+                    "scope_key": scope_key,
+                    "pagination_mode": pagination["type"],
+                    "pages": _json_safe(pages),
+                    "last_committed_page": page_number + 1,
+                    "next_offset": page_offset,
+                    "next_url": next_url_checkpoint,
+                    "has_next_link": bool(next_url_checkpoint),
+                    "next_cursor": next_cursor,
+                    "committed_records": sum(int(page.get("record_count", 0)) for page in pages),
+                    "requested_request_hashes": sorted(seen_requests),
+                    "source_consistency": "provider_not_established",
+                    "checkpointed_at": datetime.now(UTC).isoformat(),
+                }
+                with connection_factory() as connection, connection.begin():
+                    connection.execute(
+                        acquisitions.update()
+                        .where(acquisitions.c.id == acquisition_id)
+                        .values(response_metadata={"api_checkpoint": progress})
+                    )
+                prior_progress = progress
+                if should_stop:
                     break
             else:
                 if pagination["type"] != "none":
@@ -390,20 +499,11 @@ def acquire_api(
         if pagination["type"] == "next_link" and has_next_link:
             raise ValueError("API pagination exceeded configured maximum pages")
         with connection_factory() as connection, connection.begin():
-            if strategy == "incremental" and next_cursor != checkpoint:
-                registry.set_api_checkpoint(
-                    connection,
-                    source_id=source_id,
-                    dataset_id=dataset_id,
-                    scope_key=scope_key,
-                    cursor=next_cursor,
-                    expected_cursor=checkpoint,
-                )
             summary = {
                 "strategy": strategy,
                 "scope_key": scope_key,
                 "pages": _json_safe(pages),
-                "cursor_before": checkpoint,
+                "cursor_before": cursor_before,
                 "cursor_after": next_cursor if strategy == "incremental" else None,
             }
             registry.finish_acquisition_in_transaction(
@@ -422,22 +522,27 @@ def acquire_api(
             "dataset_id": dataset_id,
             "strategy": strategy,
             "pages": pages,
-            "cursor_before": checkpoint,
+            "cursor_before": cursor_before,
             "cursor_after": next_cursor if strategy == "incremental" else None,
         }
-    except Exception:
+    except Exception as error:
+        invalid_continuation = isinstance(
+            error, httpx.HTTPStatusError
+        ) and error.response.status_code in {400, 404, 410, 422}
+        failed_progress = {
+            **(prior_progress or {}),
+            "eligible": bool(prior_progress is not None and not invalid_continuation),
+            "pages": _json_safe(pages),
+            "invalid_continuation": invalid_continuation,
+            "checkpointed_at": datetime.now(UTC).isoformat(),
+        }
         registry.finish_acquisition(
             connection_factory,
             acquisition_id,
             status="failed",
             completed_at=datetime.now(UTC),
             failure_category="api",
-            response_metadata={
-                "strategy": strategy,
-                "scope_key": scope_key,
-                "completed_pages": _json_safe(pages),
-                "checkpoint_unchanged": True,
-            },
+            response_metadata={"api_checkpoint": failed_progress},
         )
         raise
 
@@ -465,3 +570,66 @@ def _page_is_empty(body: bytes) -> bool:
             if isinstance(value, list):
                 return not value
     return not body
+
+
+def _record_count(body: bytes) -> int:
+    try:
+        document = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return 0
+    if isinstance(document, list):
+        return len(document)
+    if isinstance(document, dict):
+        for key in ("data", "results", "items", "rows"):
+            value = document.get(key)
+            if isinstance(value, list):
+                return len(value)
+        return 1
+    return 0
+
+
+def _verify_checkpoint_pages(
+    registry: AssetRegistry,
+    connection_factory: Any,
+    root: Any,
+    checkpoint: dict[str, Any],
+) -> None:
+    """Require every persisted page reference to retain its verified raw bytes."""
+    from dataris.asset_registry import StorageRootRecord
+
+    if not isinstance(root, StorageRootRecord):
+        raise RegistryError("API page checkpoint storage identity is invalid")
+    for page in checkpoint.get("pages", []):
+        try:
+            asset_id = UUID(page["asset_id"])
+            location_id = UUID(page["location_id"])
+            expected_sha256 = page["sha256"]
+            expected_size = int(page["byte_size"])
+        except (KeyError, TypeError, ValueError):
+            raise RegistryError("API page checkpoint identity is invalid") from None
+        with connection_factory() as connection:
+            asset = registry.get_asset(connection, asset_id)
+            locations = registry.list_locations(connection, asset_id)
+        location = next((item for item in locations if item.id == location_id), None)
+        if (
+            asset is None
+            or asset.state != "finalized"
+            or location is None
+            or location.storage_id != root.id
+            or location.integrity_status != "verified"
+        ):
+            raise RegistryError("Saved API page output is no longer verified")
+        try:
+            if root.storage_type == "object_storage":
+                from dataris.storage_backends import S3StorageBackend
+
+                inspection = S3StorageBackend(root).inspect(location.relative_path)
+            else:
+                inspection = inspect_file(resolve_local_path(root, location.relative_path))
+        except OSError:
+            raise RegistryError("Saved API page output is unavailable") from None
+        if (
+            inspection.observed_sha256 != expected_sha256
+            or inspection.observed_byte_size != expected_size
+        ):
+            raise RegistryError("Saved API page output integrity changed")

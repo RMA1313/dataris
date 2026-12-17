@@ -1,0 +1,133 @@
+{
+  "checkpoint": "R04-B2",
+  "status": "complete",
+  "verification_environment": {
+    "operating_system": "Windows",
+    "python": "CPython 3.12.13",
+    "database": "PostgreSQL 17.12 disposable execution-owned container",
+    "http_endpoint": "owned controlled loopback fixture",
+    "acquisition_process_restart": "separate Python subprocess"
+  },
+  "http_download": {
+    "distribution_id": "e649c69a-ac8f-42f0-91a3-43ffabff21f7",
+    "interrupted_attempt_id": "b8f78310-3bb6-43a1-bbb2-5ad091204dbb",
+    "resumed_attempt_id": "0773faaf-8e05-4952-8d3c-a761ba87479d",
+    "etag": "\"stable-v1\"",
+    "original_size": 3145732,
+    "initial_response_transferred_bytes": 1048704,
+    "committed_offset": 1048576,
+    "resume_request_headers": {
+      "range": "bytes=1048576-",
+      "if_range": "\"stable-v1\"",
+      "accept_encoding": "identity"
+    },
+    "bytes_transferred_during_resume": 2097156,
+    "final_sha256": "729729e037c94cc02a9fb5ea1c669c9a6a55aa114678b45e808ae26fb55496d9",
+    "integrity": "verified",
+    "repeated_acquisition_reused_existing_asset": true,
+    "negative_cases": {
+      "changed_etag": "continuation invalidated and full response restarted",
+      "incorrect_content_range": "rejected; prior verified partial retained",
+      "server_ignores_range": "fresh full response restarted safely",
+      "corrupted_local_partial": "discarded and not reused"
+    },
+    "observed_resume_headers": {
+      "range": "bytes=1048576-",
+      "if_range": "\"stable-v1\"",
+      "accept_encoding": "identity"
+    }
+  },
+  "paginated_api": {
+    "interrupted_attempt_id": "c3beb4ba-1b6f-4d26-b40c-6877a66086c1",
+    "resumed_attempt_id": "9e208aef-99bf-4dd6-a1d8-e3f8a1f187cb",
+    "request_configuration_fingerprint": "75c7a1bf9f068306c5b51692cd36fe26267f99e93fe1bd2db81b94860fda44a0",
+    "committed_pages_before_restart": [
+      1,
+      2
+    ],
+    "committed_records_before_restart": 2,
+    "continuation": "/resume-pages?page=3",
+    "actual_requested_pages": [
+      1,
+      2,
+      3,
+      3
+    ],
+    "final_page_count": 3,
+    "final_record_count": 3,
+    "unique_page_assets": 3,
+    "total_output_bytes": 63,
+    "page_assets": [
+      {
+        "id": "4278e0c2-2478-4a54-958c-d08c4ca2b552",
+        "sha256": "f8b40cf36a98ed52a52162f33d82138563c688e917d4686526203e732c15d79a"
+      },
+      {
+        "id": "13f1197c-8de4-4ec8-aec2-80e8dfeb6807",
+        "sha256": "0f02763bd1bed5776d3f9cd9bd2ee1a32d6045a383aaa3edd2be76d17a279632"
+      },
+      {
+        "id": "1837544c-d0c8-40e4-a7ec-776020ff2312",
+        "sha256": "baecce7c29e1e56639632bd4571cac52b337a01e1858e1897d07f8d988164bc0"
+      }
+    ],
+    "source_consistency": "provider_not_established",
+    "retry_duplicates": "page 3 was requested twice because its first response did not complete or commit; pages 1 and 2 were not requested again",
+    "expired_continuation": "410 recorded; next invocation failed closed without requesting earlier pages",
+    "raw_response_concat_sha256": "3d90fff7670f6397055a53da678d48c3b5443a7932807797d25fc99ec792ed7d",
+    "acquisition_page_manifest_sha256": "9f37b52f1ce92ad005b8c5b5afe171c8e5a1e9f10f0f57b7e90513411ac8997b",
+    "changed_request_configuration": "Configured page=99 request began from page 99; old page=3 continuation was not reused"
+  },
+  "persistence": {
+    "http_checkpoint": "existing acquisitions.response_metadata JSONB",
+    "api_page_progress": "existing acquisitions.response_metadata JSONB",
+    "incremental_cursor": "existing api_checkpoints table, advanced after durable page finalization",
+    "migration_required": false
+  },
+  "focused_verification": {
+    "postgres_acquisition_and_pagination": "passed: 2",
+    "ruff": "passed",
+    "formatting": "passed",
+    "pyright": "passed",
+    "full_verification": "not run",
+    "storage_boundaries": "20 passed; 1 supported Windows symlink limitation",
+    "api_cursor_compare_and_set": "passed: 1"
+  },
+  "remaining_limitations": [
+    "A hard process termination leaving an acquisition row running is not automatically reclaimed.",
+    "An expired next-link continuation requires an explicit request configuration change before a fresh run.",
+    "Provider snapshot consistency is not established by the controlled API."
+  ],
+  "canonical_deployment": {
+    "compose_project": "dataris-public-pilot",
+    "healthy_services": [
+      "airflow-api-server",
+      "airflow-dag-processor",
+      "airflow-postgres",
+      "airflow-scheduler",
+      "api",
+      "frontend",
+      "keycloak",
+      "postgres"
+    ],
+    "persistent_volumes_recreated": false,
+    "r04_b2_migration_applied": false
+  },
+  "cleanup": {
+    "removed_verification_containers": [
+      "dataris-r04a-migration-eb56d4e374914bfba728f11c63f11931",
+      "dataris-r03b-s3-e720a32c481c"
+    ],
+    "removed_unused_verification_images": [
+      "dataris-api:m14-c-review",
+      "dataris:m11-silver"
+    ],
+    "anonymous_verification_volume_preserved": true,
+    "unrelated_containers_images_and_volumes_touched": false
+  },
+  "repository": {
+    "primary_working_tree": "C:/Users/Win 10/Documents/project/Dataris",
+    "additional_worktrees_or_environments_created": false,
+    "changes_committed": false
+  }
+}
