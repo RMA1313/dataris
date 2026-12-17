@@ -119,6 +119,17 @@ Use one maintenance window and one recovery-set directory on a different persist
 
 The consistent-set procedure depends on quiescing all writers before database and filesystem capture. Independent online database and filesystem copies do not provide cross-system consistency. A restore uses an isolated PostgreSQL instance and a separate restored filesystem tree; verify the Dataris records and the bytes at every restored location before redirecting production services. Do not restore over the retained pilot or reuse its volumes for a drill.
 
+On the retained Windows host, set `DATARIS_BACKUP_ROOT` in the ignored `airflow/.env` to an external directory whose ACL is restricted to the operator, SYSTEM, and Administrators. The backup root must be outside the Git working tree and have enough free space for both databases, managed storage, Airflow logs, and configuration. The reusable wrapper commands are:
+
+```powershell
+./deploy/compose.ps1 stop
+./deploy/compose.ps1 backup
+./deploy/compose.ps1 verify-backup
+./deploy/compose.ps1 start-retained
+```
+
+`backup` refuses to run while canonical application/workflow services are active. It keeps both PostgreSQL databases running, writes custom-format `pg_dump` files directly into a timestamped `Dataris-Recovery-*` directory, copies managed storage, Airflow logs, protected config, deployment environment, identity files, and the Airflow password file, then writes a SHA-256/size manifest with Git revision and image IDs. Database passwords are passed to short-lived PostgreSQL client containers through process environment and exist only in their private temporary filesystem. `verify-backup` checks every manifest size and hash and runs `pg_restore --list` in an isolated client container for each dump. The wrapper never removes prior recovery sets. Keep private keys/certificates in the approved secret store as described above; they are not included in this general recovery set.
+
 For a bounded restore drill, create uniquely named Docker volumes and an internal-only network for the run, restore the dumps into fresh databases, mount the copied assets read-only, and use a temporary database configuration. Retrieve representative Bronze, Silver, and Gold assets through `dataris storage show`/`storage verify`; compare observed SHA-256 and byte size with the restored registry record. Retrieve the matching processing/acceptance/product/publication records and verify package/publication manifest hashes. Remove only the uniquely named drill container, network, and volumes created by that drill after recording evidence.
 
 The 2026-12-13 bounded drill restored 110 registered assets with exact size and SHA-256 agreement (zero mismatches, 3,921,859 bytes). Registry counts matched for 33 acquisitions, 48 processing executions, 18 acceptance decisions, one Gold product version, 11 packages, nine publications and 23 delivery attempts. Airflow counts matched for 51 DAG runs, 462 task instances, 1,374 Airflow logs and 73 jobs. Bronze, Silver and Gold records and files, including the accepted Gold product, package and completed publication, were retrievable from the isolated restore. Dump hashes and capture notes are in the external recovery set identified in `ROADMAP.md`.

@@ -334,7 +334,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')
                 ).scalar_one()
-                == "0021_operation_checkpoints"
+                == "0023_upload_asset_fk"
             )
             for purpose in (
                 "derived_outputs",
@@ -388,7 +388,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0021_operation_checkpoints"
+                == "0023_upload_asset_fk"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -430,6 +430,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_workspace_projects",
                 "application_operations",
                 "application_operation_checkpoints",
+                "application_upload_sessions",
                 "project_storage_policies",
                 "project_storage_locations",
                 "project_storage_quotas",
@@ -506,7 +507,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0021_operation_checkpoints"
+            assert revision == "0023_upload_asset_fk"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -552,6 +553,10 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 for table in inspector.get_table_names(schema=schema)
                 for item in inspector.get_foreign_keys(table, schema=schema)
             }
+            assert (
+                "application_upload_sessions",
+                "application_upload_sessions_asset_id_fkey",
+            ) not in foreign_keys
             assert ("distributions", "fk_distributions_source_dataset") in foreign_keys
             assert (
                 "dataset_snapshots",
@@ -592,7 +597,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 43
+            assert rows == 44
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

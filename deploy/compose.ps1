@@ -1,6 +1,11 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('setup', 'start', 'start-retained', 'validate-config', 'stop', 'status', 'ready', 'logs', 'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry', 'recreate-airflow', 'recreate-application', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification')]
+    [ValidateSet(
+        'setup', 'start', 'start-retained', 'validate-config', 'stop', 'status', 'ready', 'logs',
+        'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry',
+        'recreate-airflow', 'recreate-application', 'backup', 'verify-backup',
+        'verify-focused', 'verify-browser', 'verify-full', 'recover-verification'
+    )]
     [string]$Action
 )
 
@@ -231,7 +236,102 @@ function Build-RetainedAirflowImage {
     Invoke-DeploymentCompose -ComposeArguments @('--profile', 'operations', 'build', 'airflow-init')
 }
 
+function Get-BackupRoot {
+    $Configured = Get-DeploymentValue -Name 'DATARIS_BACKUP_ROOT'
+    if (-not $Configured) { throw 'Set DATARIS_BACKUP_ROOT in airflow/.env to an external protected directory.' }
+    $Root = [System.IO.Path]::GetFullPath($Configured, $RepositoryRoot)
+    $GitRoot = (& git -C $RepositoryRoot rev-parse --show-toplevel).Trim()
+    if ($Root.StartsWith($GitRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Backup destination must be outside the Git working tree.' }
+    if (-not (Test-Path -LiteralPath $Root -PathType Container)) { throw 'Configured backup destination does not exist.' }
+    $Acl = Get-Acl -LiteralPath $Root
+    if (-not $Acl.AreAccessRulesProtected -or @($Acl.Access | Where-Object { $_.IdentityReference -notin @($Acl.Owner, 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators') -and $_.AccessControlType -eq 'Allow' }).Count) { throw 'Backup destination ACL is not restricted to its owner, SYSTEM, and Administrators.' }
+    return $Root
+}
+
+function Assert-BackupWritersQuiesced {
+    $Running = & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile ps --status running --services 2>$null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect canonical deployment writer state.' }
+    $ActiveServices = @($Running | Where-Object { $_ -and $_ -notin @('postgres', 'airflow-postgres') })
+    if ($ActiveServices.Count) { throw 'Stop workflow submissions and canonical application writers with deploy/compose.ps1 stop before backup.' }
+}
+
+function New-RecoverySet {
+    Assert-BackupWritersQuiesced
+    $Root = Get-BackupRoot
+    $Capacity = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($Root)).AvailableFreeSpace
+    $StorageRoot = Get-DeploymentValue -Name 'DATARIS_STORAGE_ROOT'
+    $ConfigRoot = Get-DeploymentValue -Name 'DATARIS_CONFIG_ROOT'
+    if (-not $StorageRoot -or -not $ConfigRoot) { throw 'Configured storage and protected configuration roots are required.' }
+    $Timestamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
+    $SetPath = Join-Path $Root "Dataris-Recovery-$Timestamp"
+    New-Item -ItemType Directory -Path $SetPath -ErrorAction Stop | Out-Null
+    & icacls.exe $SetPath /inheritance:r /grant:r "$env:USERDOMAIN\$env:USERNAME`:(OI)(CI)F" 'SYSTEM:(OI)(CI)F' 'BUILTIN\Administrators:(OI)(CI)F' *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restrict recovery-set directory ACL.' }
+    $Files = Join-Path $SetPath 'files'
+    New-Item -ItemType Directory -Path $Files | Out-Null
+    $Databases = Join-Path $SetPath 'databases'
+    New-Item -ItemType Directory -Path $Databases | Out-Null
+    $DatabaseMount = "${Databases}:/recovery"
+    foreach ($Name in @('postgres', 'airflow-postgres')) {
+        $Database = if ($Name -eq 'postgres') { Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB' } else { 'airflow' }
+        $User = if ($Name -eq 'postgres') { Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER' } else { 'airflow' }
+        $Dump = Join-Path $Databases "$Name.dump"
+        $Container = if ($Name -eq 'postgres') { 'postgres' } else { 'airflow-postgres' }
+        $DatabaseMount = "${Databases}:/recovery"
+        $PasswordName = if ($Name -eq 'postgres') { 'DATARIS_POSTGRES_PASSWORD' } else { 'AIRFLOW_DB_PASSWORD' }
+        $Password = Get-DeploymentValue -Name $PasswordName
+        if (-not $Password) { throw "Database password setting is missing: $PasswordName" }
+        $PassfileContent = "${Container}:5432:${Database}:${User}:$Password`n"
+        $EscapedPassword = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PassfileContent))
+        & docker run --rm --network "${DeploymentProjectName}_default" --volume $DatabaseMount --env "DATARIS_PGPASS_B64=$EscapedPassword" --env "DATARIS_DATABASE=$Database" --env "DATARIS_DATABASE_USER=$User" --env "DATARIS_DATABASE_HOST=$Container" --env "DATARIS_DUMP_NAME=$Name" --entrypoint sh 'postgres:17-alpine' -ec 'umask 077; printf %s "$DATARIS_PGPASS_B64" | base64 -d > /tmp/pgpass; PGPASSFILE=/tmp/pgpass pg_dump -Fc -h "$DATARIS_DATABASE_HOST" -U "$DATARIS_DATABASE_USER" -d "$DATARIS_DATABASE" -f "/recovery/$DATARIS_DUMP_NAME.dump"; rm -f /tmp/pgpass; unset DATARIS_PGPASS_B64'
+        $Password = $null
+        $PassfileContent = $null
+        $EscapedPassword = $null
+        if ($LASTEXITCODE -ne 0) { throw "pg_dump failed for $Name." }
+    }
+    foreach ($Source in @((Join-Path $StorageRoot 'storage'), (Join-Path $StorageRoot 'airflow-logs'), $ConfigRoot, $EnvironmentFile, $IdentityDirectory, (Join-Path $StorageRoot 'airflow-secrets'))) {
+        if (-not (Test-Path -LiteralPath $Source)) { throw "Required recovery input is missing: $Source" }
+        $Destination = Join-Path $Files ([IO.Path]::GetFileName($Source))
+        if ((Get-Item -LiteralPath $Source).PSIsContainer) {
+            & robocopy.exe $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP *> $null
+            if ($LASTEXITCODE -ge 8) { throw "Recovery file copy failed for $Source (robocopy $LASTEXITCODE)." }
+        } else { Copy-Item -LiteralPath $Source -Destination $Destination }
+    }
+    $Entries = @(Get-ChildItem -LiteralPath $SetPath -File -Recurse | ForEach-Object { [pscustomobject]@{ path=$_.FullName.Substring($SetPath.Length + 1).Replace('\','/'); bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
+    $Manifest = [ordered]@{ captured_at_utc=$Timestamp; git_revision=(& git -C $RepositoryRoot rev-parse HEAD).Trim(); image_ids=@(Invoke-DeploymentCompose -ComposeArguments @('images', '--format', 'json') | ConvertFrom-Json | ForEach-Object {$_.ID}); free_bytes_at_start=$Capacity; files=$Entries }
+    $Manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Encoding utf8
+    Write-Host "Recovery set captured: $SetPath"
+}
+
+function Test-RecoverySet {
+    $Root = Get-BackupRoot
+    $Sets = @(
+        Get-ChildItem -LiteralPath $Root -Directory -Filter 'Dataris-Recovery-*' |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json') } |
+            Sort-Object Name -Descending
+    )
+    if (-not $Sets.Count) { throw 'No recovery sets found.' }
+    $SetPath = $Sets[0].FullName
+    $Manifest = Get-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Raw | ConvertFrom-Json
+    foreach ($Entry in $Manifest.files) {
+        $Path = Join-Path $SetPath $Entry.path.Replace('/', '\')
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Recovery file missing: $($Entry.path)" }
+        $Item = Get-Item -LiteralPath $Path
+        $Hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($Item.Length -ne $Entry.bytes -or $Hash -ne $Entry.sha256) { throw "Recovery checksum mismatch: $($Entry.path)" }
+    }
+    foreach ($DumpName in @('postgres.dump', 'airflow-postgres.dump')) {
+        $Dump = Join-Path (Join-Path $SetPath 'databases') $DumpName
+        $DatabaseMount = "$((Join-Path $SetPath 'databases')):/recovery:ro"
+        $List = & docker run --rm --network none --volume $DatabaseMount --entrypoint pg_restore 'postgres:17-alpine' --list "/recovery/$DumpName" 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $List) { throw "PostgreSQL dump is unreadable: $DumpName" }
+    }
+    Write-Host "Recovery set verified: $SetPath"
+}
+
 switch ($Action) {
+    'backup' { New-RecoverySet }
+    'verify-backup' { Test-RecoverySet }
     'setup' {
         Initialize-DevelopmentEnvironment
         & $PSCommandPath start

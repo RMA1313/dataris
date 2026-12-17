@@ -2,13 +2,270 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from dataris_api.acquisition import MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES, _safe_filename
 from dataris_api.config import ApplicationSettings
 from dataris_api.main import create_app
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from sqlalchemy.engine import Engine
+
+
+pytestmark = pytest.mark.postgres
+
+
+@pytest.fixture
+def upload_engine() -> Iterator[Engine]:
+    from dataris_api.identity import identity_metadata
+    from sqlalchemy import MetaData, create_engine
+
+    from dataris.registry import registry_metadata
+
+    dsn = os.environ.get("DATARIS_TEST_DSN")
+    if not dsn:
+        pytest.skip("requires verifier-owned PostgreSQL")
+    engine = create_engine(dsn)
+    schema = f"upload_test_{uuid.uuid4().hex}"
+    with engine.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    composed = MetaData()
+    for table in registry_metadata.sorted_tables:
+        table.to_metadata(composed, schema=schema)
+    for table in identity_metadata.sorted_tables:
+        if f"{schema}.{table.name}" not in composed.tables:
+            table.to_metadata(composed, schema=schema)
+    composed.create_all(engine)
+    try:
+        yield engine.execution_options(schema_translate_map={None: schema})
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
+@pytest.fixture
+def upload_journey(upload_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Build a real authenticated application path over isolated PostgreSQL and staging."""
+    from dataris_api.authorization import assign_scoped_role, bootstrap_admin
+    from dataris_api.identity import (
+        create_session,
+        digest,
+        resolve_user,
+    )
+    from dataris_api.main import _csrf_valid
+
+    from dataris.asset_registry import AssetRegistry
+
+    monkeypatch.setenv("DATARIS_TEMP_STORAGE_ROOT", str(tmp_path / "materialized"))
+    now = datetime.now(UTC)
+    owner_cookie, owner_csrf = None, None
+    other_cookie, other_csrf = None, None
+    s3_client = None
+    s3_bucket = None
+    remote_root = None
+    with upload_engine.begin() as connection:
+        from dataris_api.authorization import assign_scoped_role, bootstrap_admin
+
+        owner = resolve_user(connection, {"iss": "https://id.example", "sub": "upload-owner"}, now)
+        other = resolve_user(connection, {"iss": "https://id.example", "sub": "upload-other"}, now)
+        bootstrap_admin(connection, owner["id"], now)
+        raw, csrf, _ = create_session(connection, owner["id"], now, 3600)
+        other_raw, other_token, _ = create_session(connection, other["id"], now, 3600)
+        owner_cookie, owner_csrf = raw, csrf
+        other_cookie, other_csrf = other_raw, other_token
+
+    app = FastAPI()
+    app.state.engine = upload_engine
+    app.state.csrf_valid = _csrf_valid
+
+    def authenticate(request):
+        token = request.cookies.get("dataris_session")
+        is_other = token == other_cookie
+        selected_user = other["id"] if is_other else owner["id"]
+        selected_csrf = other_csrf if is_other else owner_csrf
+        request.state.session = {
+            "user_id": selected_user,
+            "csrf_hash": digest(selected_csrf or ""),
+            "session_id": uuid.uuid4(),
+        }
+
+    app.state.authenticate_session = authenticate
+    from dataris_api.acquisition import router as acquisition_router
+    from dataris_api.catalog import router as catalog_router
+    from dataris_api.storage import router as storage_router
+    from dataris_api.workspaces import router as workspace_router
+
+    for router in (workspace_router, catalog_router, storage_router, acquisition_router):
+        app.include_router(router)
+
+    client = TestClient(app, raise_server_exceptions=False)
+    client.cookies.set("dataris_session", owner_cookie)
+    client.cookies.set("dataris_csrf", owner_csrf)
+    headers = {"X-CSRF-Token": owner_csrf}
+    workspace = client.post(
+        "/api/v1/workspaces", json={"name": "Upload test", "description": ""}, headers=headers
+    )
+    assert workspace.status_code == 201, workspace.text
+    workspace_id = workspace.json()["id"]
+    with upload_engine.begin() as connection:
+        assign_scoped_role(
+            connection, owner["id"], "workspace_owner", "workspace", workspace_id, now
+        )
+    project = client.post(
+        f"/api/v1/workspaces/{workspace_id}/projects",
+        json={"name": "Upload project", "description": ""},
+        headers=headers,
+    )
+    assert project.status_code == 201, project.text
+    project_id = project.json()["id"]
+    quota = client.put(
+        f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/quota",
+        json={
+            "quota_bytes": 100_000,
+            "operation_limit_bytes": 100_000,
+            "temporary_limit_bytes": 100_000,
+        },
+        headers=headers,
+    )
+    assert quota.status_code == 200, quota.text
+    remote_endpoint = os.environ.get("DATARIS_TEST_S3_ENDPOINT")
+    if remote_endpoint:
+        import boto3
+        from botocore.config import Config
+
+        s3_client = boto3.client(
+            "s3",
+            endpoint_url=remote_endpoint,
+            region_name="us-east-1",
+            aws_access_key_id=os.environ["DATARIS_TEST_S3_ACCESS"],
+            aws_secret_access_key=os.environ["DATARIS_TEST_S3_SECRET"],
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        s3_bucket = f"dataris-upload-{uuid.uuid4().hex[:16]}"
+        s3_client.create_bucket(Bucket=s3_bucket)
+    root_path = tmp_path / "managed"
+    root_path.mkdir()
+    storage_id = uuid.uuid4()
+    with upload_engine.begin() as connection:
+        registry = AssetRegistry()
+        local_document = {
+            "contract_version": "1.0",
+            "storage_id": str(storage_id),
+            "type": "local_filesystem",
+            "role": "preserved_data",
+            "root": {"uri": str(root_path)},
+            "access": {"read": "allowed", "write": "allowed"},
+            "capacity": {"minimum_free_bytes": 0},
+            "availability": "required",
+        }
+        if s3_bucket:
+            remote_id = uuid.uuid4()
+            remote_document = {
+                "contract_version": "1.0",
+                "storage_id": str(remote_id),
+                "type": "object_storage",
+                "role": "preserved_data",
+                "root": {
+                    "uri": f"s3://{s3_bucket}/uploads",
+                    "bucket": s3_bucket,
+                    "prefix": "uploads",
+                    "region": "us-east-1",
+                    "endpoint_url": remote_endpoint,
+                    "access_key_environment_variable": "DATARIS_TEST_S3_ACCESS",
+                    "secret_key_environment_variable": "DATARIS_TEST_S3_SECRET",
+                },
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+                "access_boundary_ref": "urn:dataris:test:owned-upload-s3",
+            }
+            remote_root = AssetRegistry().register_storage_root(connection, remote_document)
+        else:
+            remote_root = None
+        registry.register_storage_root(connection, local_document)
+    selected_storage = remote_root.id if remote_root else storage_id
+    for endpoint, body in (
+        ("locations", {"storage_ids": [str(selected_storage)]}),
+        ("policies", {"purpose": "preserved_data", "storage_id": str(selected_storage)}),
+    ):
+        response = client.put(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/storage/{endpoint}",
+            json=body,
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+    dataset_id = str(uuid.uuid4())
+    dataset = client.post(
+        f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets",
+        json={
+            "document": {
+                "contract_version": "1.0",
+                "id": dataset_id,
+                "kind": "dataset",
+                "name": "Upload dataset",
+                "description": "synthetic",
+            }
+        },
+        headers=headers,
+    )
+    assert dataset.status_code == 201, dataset.text
+
+    def session(content: bytes, *, filename: str = "payload.csv"):
+        response = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions",
+            data={
+                "dataset_id": dataset_id,
+                "filename": filename,
+                "expected_size": len(content),
+                "expected_sha256": hashlib.sha256(content).hexdigest(),
+            },
+            headers=headers,
+        )
+        return response
+
+    def path_for(session_id: str) -> Path:
+        if remote_root:
+            return (
+                Path(os.environ["DATARIS_TEMP_STORAGE_ROOT"])
+                / "dataris-staging"
+                / str(remote_root.id)
+                / session_id
+            )
+        return root_path / ".dataris-staging" / session_id
+
+    yield {
+        "client": client,
+        "engine": upload_engine,
+        "app": app,
+        "workspace": workspace_id,
+        "project": project_id,
+        "dataset": dataset_id,
+        "headers": headers,
+        "other_cookie": other_cookie,
+        "other_csrf": other_csrf,
+        "owner_cookie": owner_cookie,
+        "session": session,
+        "root": root_path,
+        "s3": s3_client,
+        "s3_bucket": s3_bucket,
+        "remote_storage_id": str(selected_storage),
+        "path_for": path_for,
+    }
+    client.close()
 
 
 @pytest.mark.parametrize(
@@ -46,3 +303,364 @@ def test_upload_route_uses_fastapi_sync_worker_boundary() -> None:
     from dataris_api.acquisition import upload_asset
 
     assert not __import__("inspect").iscoroutinefunction(upload_asset)
+
+
+def test_upload_session_planned_asset_has_no_pre_finalization_foreign_key() -> None:
+    from dataris.registry import application_upload_sessions
+
+    asset_column = application_upload_sessions.c.asset_id
+    assert not asset_column.foreign_keys
+
+
+def _session_url(journey, session_id: str) -> str:
+    return (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/acquisitions/upload-sessions/{session_id}"
+    )
+
+
+def _upload_chunk(journey, session_id: str, offset: int, content: bytes):
+    return journey["client"].patch(
+        _session_url(journey, session_id),
+        content=content,
+        headers={
+            **journey["headers"],
+            "Upload-Offset": str(offset),
+            "Content-Length": str(len(content)),
+        },
+    )
+
+
+def _stored_session(journey, session_id: str):
+    from dataris.registry import application_upload_sessions
+
+    with journey["engine"].connect() as connection:
+        return (
+            connection.execute(
+                select(application_upload_sessions).where(
+                    application_upload_sessions.c.id == uuid.UUID(session_id)
+                )
+            )
+            .mappings()
+            .one()
+        )
+
+
+def _quota_usage(journey):
+    from dataris_api.quotas import usage
+
+    with journey["engine"].connect() as connection:
+        return usage(connection, uuid.UUID(journey["project"]))
+
+
+def test_upload_session_identity_offsets_staging_and_restart(upload_journey, monkeypatch):
+    journey = upload_journey
+    content = b"identity and restart bytes"
+    created = journey["session"](content)
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    # A reconstructed app and client see the same persisted session through the API.
+    from fastapi.testclient import TestClient
+
+    rebuilt = FastAPI()
+    rebuilt.state.engine = journey["engine"]
+    rebuilt.state.authenticate_session = journey["app"].state.authenticate_session
+    from dataris_api.acquisition import router
+
+    rebuilt.include_router(router)
+    restarted_client = TestClient(rebuilt, raise_server_exceptions=False)
+    restarted_client.cookies.set(
+        "dataris_session", journey["client"].cookies.get("dataris_session")
+    )
+    restarted_client.cookies.set("dataris_csrf", journey["headers"]["X-CSRF-Token"])
+    assert restarted_client.get(_session_url(journey, session_id)).json()["offset"] == 0
+    mismatch = journey["client"].post(
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}/acquisitions/upload-sessions",
+        data={
+            "dataset_id": journey["dataset"],
+            "filename": "payload.csv",
+            "expected_size": len(content),
+            "expected_sha256": "0" * 64,
+        },
+        headers=journey["headers"],
+    )
+    assert mismatch.status_code == 201
+    mismatch_id = mismatch.json()["id"]
+    wrong_file = journey["client"].patch(
+        _session_url(journey, mismatch_id),
+        content=content,
+        headers={**journey["headers"], "Upload-Offset": "0", "Content-Length": str(len(content))},
+    )
+    assert wrong_file.status_code == 200
+    assert (
+        journey["client"]
+        .post(_session_url(journey, mismatch_id) + "/finalize", headers=journey["headers"])
+        .status_code
+        == 409
+    )
+    first = content[:8]
+    assert _upload_chunk(journey, session_id, 0, first).status_code == 200
+    conflict = _upload_chunk(journey, session_id, 0, content[8:])
+    assert conflict.status_code == 409
+    assert _stored_session(journey, session_id)["committed_offset"] == len(first)
+    staged = journey["path_for"](session_id)
+    staged.write_bytes(first + b"uncommitted-tail")
+    assert restarted_client.get(_session_url(journey, session_id)).json()["offset"] == len(first)
+    assert staged.read_bytes() == first
+    staged.write_bytes(b"corrupt!")
+    assert restarted_client.get(_session_url(journey, session_id)).status_code == 409
+    assert _stored_session(journey, session_id)["status"] == "failed"
+    restarted_client.close()
+
+
+def test_upload_session_parallel_write_quota_and_oversize(upload_journey):
+    journey = upload_journey
+    content = b"a" * 240
+    created = journey["session"](content)
+    assert created.status_code == 201
+    session_id = created.json()["id"]
+    barrier = threading.Barrier(2)
+
+    def write_chunk():
+        barrier.wait(timeout=10)
+        return _upload_chunk(journey, session_id, 0, content[:120]).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = sorted([pool.submit(write_chunk), pool.submit(write_chunk)], key=id)
+        statuses = sorted(f.result(timeout=30) for f in outcomes)
+    assert statuses == [200, 409]
+    assert _stored_session(journey, session_id)["committed_offset"] == 120
+    set_quota = journey["client"].put(
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}/storage/quota",
+        json={
+            "quota_bytes": 4096,
+            "operation_limit_bytes": 4096,
+            "temporary_limit_bytes": 4096,
+        },
+        headers=journey["headers"],
+    )
+    assert set_quota.status_code == 200
+    exhausted = journey["session"](b"q" * 4097)
+    assert exhausted.status_code == 413
+    oversized = journey["client"].post(
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}/acquisitions/upload-sessions",
+        data={
+            "dataset_id": journey["dataset"],
+            "filename": "large.bin",
+            "expected_size": 100_000_001,
+            "expected_sha256": hashlib.sha256(b"x").hexdigest(),
+        },
+        headers=journey["headers"],
+    )
+    assert oversized.status_code == 413
+    assert _quota_usage(journey)["reserved_bytes"] == len(content)
+
+
+def test_upload_session_project_authorization_cancellation_expiry_and_asset_preservation(
+    upload_journey,
+):
+    journey = upload_journey
+    content = b"preserve active and accepted data"
+    created = journey["session"](content)
+    session_id = created.json()["id"]
+    other_client = journey["client"]
+    other_client.cookies.set("dataris_session", journey["other_cookie"])
+    other_headers = {"X-CSRF-Token": journey["other_csrf"]}
+    assert other_client.get(_session_url(journey, session_id)).status_code == 404
+    denied_cancel = other_client.delete(_session_url(journey, session_id), headers=other_headers)
+    assert denied_cancel.status_code == 404
+    assert _stored_session(journey, session_id)["status"] == "active"
+    journey["client"].cookies.set("dataris_session", journey["owner_cookie"])
+    assert (
+        journey["client"]
+        .delete(_session_url(journey, session_id), headers=journey["headers"])
+        .status_code
+        == 204
+    )
+    assert _quota_usage(journey)["reserved_bytes"] == 0
+    assert not journey["path_for"](session_id).exists()
+
+    expiring = journey["session"](content)
+    expiring_id = expiring.json()["id"]
+    accepted = journey["session"](content)
+    accepted_id = accepted.json()["id"]
+    assert _upload_chunk(journey, accepted_id, 0, content).status_code == 200
+    assert (
+        journey["client"]
+        .post(_session_url(journey, accepted_id) + "/finalize", headers=journey["headers"])
+        .status_code
+        == 200
+    )
+    with journey["engine"].begin() as connection:
+        from dataris.registry import application_upload_sessions
+
+        connection.execute(
+            application_upload_sessions.update()
+            .where(application_upload_sessions.c.id == uuid.UUID(expiring_id))
+            .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+        )
+    assert journey["client"].get(_session_url(journey, expiring_id)).status_code == 200
+    assert _stored_session(journey, expiring_id)["status"] == "expired"
+    assert _stored_session(journey, accepted_id)["status"] == "finalized"
+    assert journey["path_for"](accepted_id).exists() is False
+    assert _quota_usage(journey)["committed_bytes"] == len(content)
+
+
+def test_upload_session_finalization_settlement_retry_is_idempotent(upload_journey, monkeypatch):
+    journey = upload_journey
+    content = b"verified settlement retry content"
+    created = journey["session"](content)
+    session_id = created.json()["id"]
+    assert _upload_chunk(journey, session_id, 0, content).status_code == 200
+    import dataris_api.acquisition as acquisition
+
+    real_settle = acquisition.settle
+    interrupted = False
+
+    def fail_commit(connection, reservation_id, actual_bytes, *, commit, asset_id=None):
+        nonlocal interrupted
+        if commit and not interrupted:
+            interrupted = True
+            raise RuntimeError("test interruption after physical finalization")
+        return real_settle(
+            connection, reservation_id, actual_bytes, commit=commit, asset_id=asset_id
+        )
+
+    monkeypatch.setattr(acquisition, "settle", fail_commit)
+    first = journey["client"].post(
+        _session_url(journey, session_id) + "/finalize", headers=journey["headers"]
+    )
+    assert first.status_code == 500
+    row = _stored_session(journey, session_id)
+    assert row["status"] == "finalizing"
+    asset_id, location_id = row["asset_id"], row["location_id"]
+    from dataris.asset_registry import AssetRegistry
+
+    with journey["engine"].connect() as connection:
+        asset = AssetRegistry().get_asset(connection, asset_id)
+        locations = AssetRegistry().list_locations(connection, asset_id)
+    assert asset is not None and asset.state == "finalized"
+    assert len(locations) == 1 and locations[0].id == location_id
+    with journey["engine"].connect() as connection:
+        root = AssetRegistry().get_storage_root(connection, locations[0].storage_id)
+    assert root is not None
+    if root.storage_type == "object_storage":
+        from dataris.storage_backends import S3StorageBackend
+
+        remote_content = S3StorageBackend(root).open(locations[0].relative_path).read()
+        assert hashlib.sha256(remote_content).hexdigest() == hashlib.sha256(content).hexdigest()
+    else:
+        from dataris.local_storage import inspect_file
+
+        physical = Path(root.configuration["root"]["uri"]) / locations[0].relative_path
+        assert inspect_file(physical).observed_sha256 == hashlib.sha256(content).hexdigest()
+    retried = journey["client"].post(
+        _session_url(journey, session_id) + "/finalize", headers=journey["headers"]
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["asset_id"] == str(asset_id)
+    assert journey["client"].post(
+        _session_url(journey, session_id) + "/finalize", headers=journey["headers"]
+    ).json()["asset_id"] == str(asset_id)
+    assert _stored_session(journey, session_id)["status"] == "finalized"
+    usage_after = _quota_usage(journey)
+    assert usage_after["committed_bytes"] == len(content)
+    assert usage_after["reserved_bytes"] == 0
+
+
+def test_s3_upload_session_resumes_and_finalizes_remote_content(upload_journey, tmp_path):
+    journey = upload_journey
+    if journey["s3"] is None:
+        pytest.skip("requires explicitly configured disposable S3-compatible endpoint")
+    content = bytes(range(251)) * 31
+    content_sha256 = hashlib.sha256(content).hexdigest()
+    first_part = content[:2048]
+    remaining = content[len(first_part) :]
+    created = journey["session"](content, filename="remote.csv")
+    assert created.status_code == 201, created.text
+    session_id = created.json()["id"]
+    reservation_id = _stored_session(journey, session_id)["reservation_id"]
+    staging = (
+        Path(os.environ["DATARIS_TEMP_STORAGE_ROOT"])
+        / "dataris-staging"
+        / journey["remote_storage_id"]
+        / session_id
+    )
+    assert staging.exists()
+    initial = _upload_chunk(journey, session_id, 0, first_part)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["offset"] == len(first_part)
+    # Simulate the client disappearing after its acknowledged checkpoint.
+    resumed_session = journey["client"].get(_session_url(journey, session_id))
+    assert resumed_session.status_code == 200
+    assert resumed_session.json()["id"] == session_id
+    assert resumed_session.json()["offset"] == len(first_part)
+    assert _upload_chunk(journey, session_id, len(first_part), remaining).json()["offset"] == len(
+        content
+    )
+    finalized = journey["client"].post(
+        _session_url(journey, session_id) + "/finalize", headers=journey["headers"]
+    )
+    assert finalized.status_code == 200, finalized.text
+    asset_id = finalized.json()["asset_id"]
+    assert finalized.json()["sha256"] == content_sha256
+    from dataris.asset_registry import AssetRegistry, asset_locations
+    from dataris.registry import project_storage_reservations
+
+    with journey["engine"].connect() as connection:
+        locations = AssetRegistry().list_locations(connection, uuid.UUID(asset_id))
+        root = AssetRegistry().get_storage_root(connection, uuid.UUID(journey["remote_storage_id"]))
+        reservation = (
+            connection.execute(
+                select(project_storage_reservations).where(
+                    project_storage_reservations.c.id == reservation_id
+                )
+            )
+            .mappings()
+            .one()
+        )
+        count = connection.execute(
+            select(text("count(*)"))
+            .select_from(asset_locations)
+            .where(asset_locations.c.asset_id == uuid.UUID(asset_id))
+        ).scalar_one()
+    assert root is not None
+    key = f"{root.configuration['root']['prefix']}/{locations[0].relative_path}"
+    remote = journey["s3"].get_object(Bucket=journey["s3_bucket"], Key=key)
+    remote_bytes = remote["Body"].read()
+    assert len(remote_bytes) == len(content)
+    assert hashlib.sha256(remote_bytes).hexdigest() == content_sha256
+    assert count == 1
+    assert len(locations) == 1 and locations[0].storage_id == uuid.UUID(
+        journey["remote_storage_id"]
+    )
+    assert locations[0].relative_path == f"uploads/{journey['dataset']}/{asset_id}/remote.csv"
+    assert reservation["state"] == "committed"
+    assert reservation["actual_bytes"] == len(content)
+    assert reservation["asset_id"] == uuid.UUID(asset_id)
+    assert _quota_usage(journey)["committed_bytes"] == len(content)
+    assert _quota_usage(journey)["reserved_bytes"] == 0
+    assert not staging.exists()
+    print(
+        "S3_UPLOAD_EVIDENCE "
+        + __import__("json").dumps(
+            {
+                "session_id": session_id,
+                "asset_id": asset_id,
+                "expected_size": len(content),
+                "committed_offset": len(first_part),
+                "resumed_bytes": len(remaining),
+                "sha256": content_sha256,
+                "remote_object_size": len(remote_bytes),
+                "registry_location_count": count,
+                "quota_committed_bytes": len(content),
+                "quota_reserved_bytes": 0,
+                "storage_id": str(locations[0].storage_id),
+                "location_id": str(locations[0].id),
+                "relative_path": locations[0].relative_path,
+            },
+            sort_keys=True,
+        ),
+    )
+    journey["s3"].delete_object(Bucket=journey["s3_bucket"], Key=key)
+    journey["s3"].delete_bucket(Bucket=journey["s3_bucket"])

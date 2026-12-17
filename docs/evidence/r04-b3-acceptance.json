@@ -1,0 +1,92 @@
+{
+  "acceptance_scope": "R04-B3 operational acceptance complete; R04-B and overall R04 remain incomplete",
+  "captured_at_utc": "2026-12-17",
+  "backup": {
+    "destination": "C:/Users/Win 10/Dataris-backups",
+    "recovery_set": "Dataris-Recovery-20261217T102851Z",
+    "destination_outside_git_worktree": true,
+    "acl_restricted": true,
+    "manifest_sha256_verified": true,
+    "postgres_dumps_readable": true,
+    "isolated_restore": false
+  },
+  "deployment": {
+    "compose_project": "dataris-public-pilot",
+    "healthy_services": 8,
+    "migration_head": "0023_upload_asset_fk",
+    "identity_reset": false
+  },
+  "browser_upload": {
+    "authenticated_add_data_flow": true,
+    "synthetic_file_bytes": 10485760,
+    "sha256": "4be33820e30c09e96c8feef492a7ccad35100e5af86b87cec5ead82bc9738f75",
+    "session_id": "2a7f9e42-1f01-4655-ac42-fc39042aa3ea",
+    "asset_id": "3b2cf553-4267-4723-8af4-767cf3e1fb1b",
+    "committed_offset_before_interruption": 4194304,
+    "resumed_request_offset": 4194304,
+    "remaining_bytes": 6291456,
+    "asset_location_count": 1,
+    "quota_reserved_bytes": 10485760,
+    "quota_committed_bytes": 10485760,
+    "finalization_retry_same_asset": true
+  },
+  "verification": {
+    "upload_boundary_tests": "8 passed previously; 13 PostgreSQL upload integration cases passed in this run",
+    "postgres_migration_integration": "1 passed",
+    "postgres_upload_session_integration": "13 passed (owned PostgreSQL 17.12); resumable local and S3 sessions, concurrency, failures, cancellation, expiration, persistence, retry",
+    "postgres_quota_authorization_integration": "4 passed (2 quota persistence, workspace S3 journey, plus upload-session quota assertions)",
+    "changed_python_ruff": "passed (upload integration test, API acquisition, workspace integration)",
+    "changed_python_format": "passed",
+    "pyright": "repository Pyright findings remain unrelated R04-C items: 9 existing errors in test_operations_dispatch.py and src/dataris/cli.py; no upload-file diagnostics",
+    "existing_s3_workspace_integration": "passed: test_authenticated_api_enforces_scope_and_archives_without_deleting using execution-owned RustFS",
+    "frontend_typecheck_lint_build": "passed",
+    "s3_resumable_upload": "passed against pinned rustfs/rustfs:1.0.1-preview.17-glibc@sha256:168cf82c53ace52c5de9670b75074736c4ed6451e6395ae6d51fb3c6cd5fa425",
+    "interrupted_finalization_recovery": "passed: test-only settle boundary raised once after verified physical finalization; retry reused same asset/location and committed reservation once",
+    "negative_acceptance_matrix": {
+      "different_content_resume": "passed: mismatched expected SHA-256 rejected at finalize (409)",
+      "conflicting_offsets": "passed: stale committed offset rejected (409)",
+      "concurrent_prefix_writes": "passed: same-session race yielded one 200 and one 409; one checkpoint persisted",
+      "trailing_bytes_reconciliation": "passed: GET truncated uncommitted tail to persisted offset",
+      "corrupted_partial_content": "passed: GET rejected prefix digest mismatch (409) and persisted failed state",
+      "quota_exhaustion": "passed: reservation over quota rejected (413)",
+      "oversized_content": "passed: declared size over 100 MB rejected (413)",
+      "cross_project_session_access": "passed: other authenticated project identity received 404",
+      "unauthorized_cancellation": "passed: unauthorized DELETE received 404 with active row preserved",
+      "authorized_cancellation_resource_release": "passed: owner DELETE yielded cancelled row, released reservation, removed staging",
+      "expiration_preserves_assets_and_active_content": "passed: expired session changed status and released reservation; separately finalized asset remained registered",
+      "application_restart_session_persistence": "passed: reconstructed FastAPI app read same session ID and committed offset"
+    },
+    "canonical_services": "8/8 healthy in dataris-public-pilot; read-only status check",
+    "full_verification": "not run (per scope)",
+    "s3_session_evidence": {
+      "session_id": "07b4f9e3-e677-43f0-81c0-f51458ade8a1",
+      "asset_id": "376ecc39-e452-4311-bf01-19a853019983",
+      "expected_size": 7781,
+      "first_chunk_bytes": 2048,
+      "resumed_offset": 2048,
+      "resumed_bytes": 5733,
+      "final_sha256": "e262d815c30c9e2f959dc68d3072d8c57715f9ef67ca309ebabf468ad9a05fd7",
+      "remote_object_size": 7781,
+      "registry_location_count": 1,
+      "quota_committed_bytes": 7781,
+      "quota_reserved_bytes": 0,
+      "staging_cleanup": "passed",
+      "storage_id": "07504456-9ef3-4b3e-8e89-e647fb3f98d2",
+      "location_id": "68f5c63c-3a69-4d15-8fdc-fefda6b9a77a",
+      "relative_path": "uploads/b9bb8100-11e1-40c4-b00f-ee1af26c4ccc/376ecc39-e452-4311-bf01-19a853019983/remote.csv"
+    },
+    "test_only_finalization_retry": {
+      "interrupt_result": "first finalization HTTP 500 after physical finalization",
+      "retry_result": "200 finalized",
+      "repeated_retry": "same asset ID",
+      "settlement": "one committed reservation; zero reserved bytes"
+    },
+    "focused_pyright": "passed: 0 errors on upload test and acquisition implementation"
+  },
+  "backup_boundary": {
+    "recovery_set": "Dataris-Recovery-20261217T102851Z",
+    "manifest_sha256_and_postgres_archive_readability": "passed previously",
+    "isolated_recovery_set_restoration": "mandatory R04-C acceptance; not claimed"
+  },
+  "current_r04_b3_status": "complete"
+}
