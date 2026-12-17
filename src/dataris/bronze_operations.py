@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
+
+from sqlalchemy import select
 
 from dataris.bronze import process_bronze
 from dataris.configuration import materialization_settings
@@ -21,7 +24,7 @@ from dataris.local_storage import (
     resolve_local_path,
 )
 from dataris.quality import AssessmentContext, QualityRule
-from dataris.registry import RegistryError
+from dataris.registry import RegistryError, application_operations
 from dataris.storage_backends import S3StorageBackend, open_registered_asset
 from dataris.validation import SchemaRegistry
 
@@ -43,10 +46,37 @@ def execute_registered_asset(
     evidence_storage_id: UUID,
     configuration: Mapping[str, Any],
     checkpoint_execution_id: UUID | None = None,
+    operation_id: UUID | None = None,
+    operation_attempt: int | None = None,
+    before_output_persistence: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Verify, inspect, persist evidence and record one Bronze execution."""
     SchemaRegistry().validate(_BRONZE_CONFIG, configuration)
+    if (operation_id is None) != (operation_attempt is None):
+        raise RegistryError("Application ownership requires both operation and attempt identities")
+
+    def require_owner(connection: Connection) -> None:
+        if operation_id is None:
+            return
+        owner = connection.execute(
+            select(application_operations.c.status, application_operations.c.attempt)
+            .where(application_operations.c.id == operation_id)
+            .with_for_update()
+        ).one_or_none()
+        if owner is None or owner.status != "running" or owner.attempt != operation_attempt:
+            raise RegistryError("Application operation attempt no longer owns Bronze execution")
+
+    @contextmanager
+    def ownership_fence():
+        if operation_id is None:
+            yield
+            return
+        with connection_factory() as connection, connection.begin():
+            require_owner(connection)
+            yield
+
     with connection_factory() as connection:
+        require_owner(connection)
         asset = registry.get_asset(connection, asset_id)
         if asset is None:
             raise RegistryError(f"Unknown asset identity {asset_id}")
@@ -273,15 +303,20 @@ def execute_registered_asset(
         if after.observed_sha256 != before.observed_sha256:
             raise StorageAccessError("Source changed during Bronze processing")
     except Exception as error:
-        registry.finish_processing_execution(
-            connection_factory,
-            execution_id,
-            status="failed",
-            stage_outcomes={"processing": {"outcome": "failed"}},
-            evidence_refs=[],
-            result={"error_category": type(error).__name__},
-            completed_at=datetime.now(UTC),
-        )
+        if not (
+            operation_id is not None
+            and isinstance(error, RegistryError)
+            and "no longer owns Bronze execution" in str(error)
+        ):
+            registry.finish_processing_execution(
+                connection_factory,
+                execution_id,
+                status="failed",
+                stage_outcomes={"processing": {"outcome": "failed"}},
+                evidence_refs=[],
+                result={"error_category": type(error).__name__},
+                completed_at=datetime.now(UTC),
+            )
         raise
     finally:
         if materialized is not None:
@@ -308,6 +343,8 @@ def execute_registered_asset(
         processed, sort_keys=True, separators=(",", ":"), default=str
     ).encode()
     try:
+        if before_output_persistence is not None:
+            before_output_persistence()
         if not isinstance(configured, str) or not configured:
             raise StorageAccessError("Evidence storage root is not configured")
         if root.storage_type == "object_storage":
@@ -318,32 +355,31 @@ def execute_registered_asset(
                 os.fsync(stream.fileno())
         else:
             destination = resolve_local_path(root, relative_path, allow_missing=True)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination = resolve_local_path(root, relative_path, allow_missing=True)
-            temporary = destination.with_name(destination.name + ".tmp-" + uuid4().hex)
-            with temporary.open("xb") as stream:
-                stream.write(artifact_bytes)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, destination)
     except Exception as error:
         if staging is not None and staging.path.exists():
             discard_staged_file(root, staging)
-        registry.finish_processing_execution(
-            connection_factory,
-            execution_id,
-            status="failed",
-            stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
-            evidence_refs=[],
-            result={"error_category": type(error).__name__},
-            completed_at=datetime.now(UTC),
+        ownership_rejected = (
+            operation_id is not None
+            and isinstance(error, RegistryError)
+            and "no longer owns Bronze execution" in str(error)
         )
+        if not ownership_rejected:
+            registry.finish_processing_execution(
+                connection_factory,
+                execution_id,
+                status="failed",
+                stage_outcomes={"evidence_persistence": {"outcome": "failed"}},
+                evidence_refs=[],
+                result={"error_category": type(error).__name__},
+                completed_at=datetime.now(UTC),
+            )
         raise
     if staging is not None:
         artifact_id, location_id = uuid4(), uuid4()
         completed_at = datetime.fromisoformat(processed["processing"]["completed_at"])
         try:
             with connection_factory() as connection, connection.begin():
+                require_owner(connection)
                 registry.register_asset(
                     connection,
                     {
@@ -372,13 +408,14 @@ def execute_registered_asset(
                         "integrity_status": "unverified",
                     },
                 )
-            result = finalize_staged_asset(
-                registry,
-                connection_factory,
-                asset_id=artifact_id,
-                location_id=location_id,
-                staged=staging,
-            )
+            with ownership_fence():
+                result = finalize_staged_asset(
+                    registry,
+                    connection_factory,
+                    asset_id=artifact_id,
+                    location_id=location_id,
+                    staged=staging,
+                )
             evidence_ref = {
                 "asset_id": str(artifact_id),
                 "location_id": str(location_id),
@@ -389,6 +426,7 @@ def execute_registered_asset(
             }
             status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
             with connection_factory() as connection, connection.begin():
+                require_owner(connection)
                 registry.finish_processing_execution_in_transaction(
                     connection,
                     execution_id,
@@ -434,8 +472,42 @@ def execute_registered_asset(
     }
     status = "failed" if processed["processing"]["outcome"] == "failed" else "succeeded"
     completed = datetime.fromisoformat(processed["processing"]["completed_at"])
+    published = False
+    prepared = None
     try:
+        # Prepare durable bytes in an execution-owned location before taking the
+        # application-operation row lock. The staging identity is also the
+        # processing execution identity, so abandoned preparations are auditable.
+        prepared = create_staging_file(root, operation_id=execution_id)
+        with prepared.path.open("wb") as stream:
+            stream.write(artifact_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        prepared_inspection = inspect_file(prepared.path)
+        if (
+            prepared_inspection.observed_sha256 != artifact_hash
+            or prepared_inspection.observed_byte_size != len(artifact_bytes)
+        ):
+            raise StorageAccessError("Prepared evidence failed integrity verification")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination = resolve_local_path(root, relative_path, allow_missing=True)
         with connection_factory() as connection, connection.begin():
+            require_owner(connection)
+            # Hard-link publication is exclusive and same-filesystem. It never
+            # overwrites an accepted output. The link and authoritative registry
+            # commit share the short owner-fenced transaction boundary.
+            try:
+                os.link(prepared.path, destination)
+            except FileExistsError as error:
+                existing = inspect_file(destination)
+                if existing.observed_sha256 != artifact_hash:
+                    raise StorageAccessError(
+                        "Evidence destination already contains different content"
+                    ) from error
+                raise StorageAccessError(
+                    "Evidence destination already exists without an accepted registry result"
+                ) from error
+            published = True
             registry.register_asset(
                 connection,
                 {
@@ -486,18 +558,31 @@ def execute_registered_asset(
                 result=processed,
                 completed_at=completed,
             )
-    except Exception:
-        destination.unlink(missing_ok=True)
-        registry.finish_processing_execution(
-            connection_factory,
-            execution_id,
-            status="failed",
-            stage_outcomes={"persistence": {"outcome": "failed"}},
-            evidence_refs=[],
-            result={"error_category": "PersistenceFailure"},
-            completed_at=datetime.now(UTC),
+    except Exception as error:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        ownership_rejected = (
+            operation_id is not None
+            and isinstance(error, RegistryError)
+            and "no longer owns Bronze execution" in str(error)
         )
+        if not ownership_rejected and not published:
+            registry.finish_processing_execution(
+                connection_factory,
+                execution_id,
+                status="failed",
+                stage_outcomes={"persistence": {"outcome": "failed"}},
+                evidence_refs=[],
+                result={"error_category": "PersistenceFailure"},
+                completed_at=datetime.now(UTC),
+            )
+        # If publication happened, preserve both names after any DB error:
+        # commit outcome may be ambiguous and reconciliation must compare them.
+        if prepared is not None and prepared.path.exists() and not published:
+            discard_staged_file(root, prepared)
         raise
+    if prepared is not None and prepared.path.exists():
+        discard_staged_file(root, prepared)
     return {
         "execution_id": execution_id,
         "asset_id": asset.id,

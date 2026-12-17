@@ -20,6 +20,7 @@ from dataris.registry import (
     project_storage_locations,
     project_storage_policies,
     project_storage_quotas,
+    project_storage_reservations,
     storage_roots,
 )
 
@@ -181,13 +182,94 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attem
         raise RuntimeError("Airflow rejected operation submission") from error
 
 
+def _airflow_run(request: Request, dag_run_id: str, operation_id: UUID, attempt: int) -> dict:
+    """Read the exact attempt's authoritative Airflow state; errors remain uncertain."""
+    settings = request.app.state.settings
+    origin_parts = urlsplit(settings.airflow_api_origin)
+    if (
+        origin_parts.scheme != "http"
+        or origin_parts.hostname != "airflow-api-server"
+        or origin_parts.port != 8080
+    ):
+        raise RuntimeError("Airflow API origin is invalid")
+    password = json.loads(settings.airflow_password_file.read_text(encoding="utf-8"))[
+        settings.airflow_username
+    ]
+    import urllib.request
+
+    origin = settings.airflow_api_origin.rstrip("/")
+    token_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
+        f"{origin}/auth/token",
+        data=json.dumps({"username": settings.airflow_username, "password": password}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(token_request, timeout=5) as response:  # noqa: S310
+        token = json.loads(response.read()).get("access_token")
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("Airflow did not issue an access token")
+    run_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
+        f"{origin}/api/v2/dags/dataris_application_bronze/dagRuns/{dag_run_id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(run_request, timeout=5) as response:  # noqa: S310
+        run = json.loads(response.read())
+    if run.get("dag_run_id") != dag_run_id or run.get("conf") != {
+        "operation_id": str(operation_id),
+        "attempt": attempt,
+    }:
+        raise RuntimeError("Airflow attempt identity could not be verified")
+    return run
+
+
+def _airflow_task_states(request: Request, dag_run_id: str) -> list[str] | None:
+    """Return every exact run task state, preserving work if Airflow is uncertain."""
+    settings = request.app.state.settings
+    origin_parts = urlsplit(settings.airflow_api_origin)
+    if (
+        origin_parts.scheme != "http"
+        or origin_parts.hostname != "airflow-api-server"
+        or origin_parts.port != 8080
+    ):
+        raise RuntimeError("Airflow API origin is invalid")
+    password = json.loads(settings.airflow_password_file.read_text(encoding="utf-8"))[
+        settings.airflow_username
+    ]
+    import urllib.request
+
+    origin = settings.airflow_api_origin.rstrip("/")
+    token_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
+        f"{origin}/auth/token",
+        data=json.dumps({"username": settings.airflow_username, "password": password}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(token_request, timeout=5) as response:  # noqa: S310
+        token = json.loads(response.read()).get("access_token")
+    if not isinstance(token, str) or not token:
+        return None
+    task_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
+        f"{origin}/api/v2/dags/dataris_application_bronze/dagRuns/{dag_run_id}/taskInstances",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    with urllib.request.urlopen(task_request, timeout=5) as response:  # noqa: S310
+        payload = json.loads(response.read())
+    instances = payload.get("task_instances")
+    if not isinstance(instances, list) or not instances:
+        return None
+    if any(
+        not isinstance(item, dict) or not isinstance(item.get("state"), str) for item in instances
+    ):
+        return None
+    return [str(item["state"]) for item in instances]
+
+
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/bronze", status_code=202)
 def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
         raise HTTPException(403, "CSRF validation failed")
     operation_id = uuid4()
-    run_id = f"dataris_{operation_id.hex}"
     attempt = 1
     attempt_run_id = _attempt_dag_run_id(operation_id, attempt)
     engine = request.app.state.engine
@@ -246,7 +328,7 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
                     kind="bronze",
                     input_asset_id=body.asset_id,
                     output_storage_id=output_storage_id,
-                    airflow_run_id=run_id,
+                    airflow_run_id=attempt_run_id,
                     status="queued",
                 )
             )
@@ -258,15 +340,19 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
         with engine.begin() as connection:
             connection.execute(
                 update(application_operations)
-                .where(application_operations.c.id == operation_id)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.attempt == 0,
+                    application_operations.c.airflow_run_id == attempt_run_id,
+                )
                 .values(
-                    status="failed",
-                    failure={"category": "orchestration_submission_failed"},
+                    failure={"category": "orchestration_submission_uncertain"},
                     updated_at=datetime.now(UTC),
                 )
             )
         raise HTTPException(
-            503, "Operation was recorded but orchestration submission failed"
+            503, "Operation is queued; inspect or retry the same dispatch identity"
         ) from error
     return {
         "operation_id": str(operation_id),
@@ -452,7 +538,7 @@ def redispatch_operation(
                 .where(
                     application_operations.c.id == operation_id,
                     application_operations.c.project_id == project_id,
-                    application_operations.c.status == "failed",
+                    application_operations.c.status.in_(("failed", "queued")),
                 )
                 .with_for_update()
             )
@@ -460,36 +546,200 @@ def redispatch_operation(
             .one_or_none()
         )
         if operation is None:
-            raise HTTPException(409, "Only failed operations can be retried")
+            raise HTTPException(409, "Operation is not eligible for dispatch")
         _authorized_worker(connection, operation)
         checkpoint = _latest_checkpoint(connection, operation_id)
-        attempt = int(operation["attempt"]) + 1
+        was_queued = operation["status"] == "queued"
+        attempt = max(int(operation["attempt"]) + (0 if was_queued else 1), 1)
         attempt_run_id = _attempt_dag_run_id(operation_id, attempt)
-        connection.execute(
-            update(application_operations)
-            .where(application_operations.c.id == operation_id)
-            .values(status="queued", failure={}, updated_at=datetime.now(UTC))
-        )
+        if was_queued:
+            if operation["airflow_run_id"] != attempt_run_id:
+                raise HTTPException(409, "Queued operation dispatch identity is inconsistent")
+        else:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "failed",
+                    application_operations.c.attempt == operation["attempt"],
+                )
+                .values(
+                    status="queued",
+                    airflow_run_id=attempt_run_id,
+                    failure={},
+                    updated_at=datetime.now(UTC),
+                )
+            )
+    if was_queued:
+        try:
+            existing_run = _airflow_run(request, attempt_run_id, operation_id, attempt)
+        except Exception as error:
+            from urllib.error import HTTPError
+
+            if not isinstance(error, HTTPError) or error.code != 404:
+                raise HTTPException(503, "Airflow dispatch state is uncertain") from error
+            try:
+                _airflow_submit(request, attempt_run_id, operation_id, attempt)
+            except Exception as submit_error:
+                raise HTTPException(
+                    503, "Operation remains queued for the same dispatch identity"
+                ) from submit_error
+            return {
+                "operation_id": str(operation_id),
+                "status": "queued",
+                "attempt": attempt,
+                "airflow_run_id": attempt_run_id,
+                "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+            }
+        else:
+            if existing_run.get("state") not in {"queued", "running"}:
+                raise HTTPException(409, "Existing Airflow run is terminal; reconcile it first")
+            return {
+                "operation_id": str(operation_id),
+                "status": "queued",
+                "attempt": attempt,
+                "airflow_run_id": attempt_run_id,
+                "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+            }
     try:
         _airflow_submit(request, attempt_run_id, operation_id, attempt)
     except Exception as error:
         with engine.begin() as connection:
             connection.execute(
                 update(application_operations)
-                .where(application_operations.c.id == operation_id)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.attempt == int(operation["attempt"]),
+                    application_operations.c.airflow_run_id == attempt_run_id,
+                )
                 .values(
-                    status="failed",
-                    failure={"category": "orchestration_submission_failed"},
+                    failure={"category": "orchestration_submission_uncertain"},
                     updated_at=datetime.now(UTC),
                 )
             )
         raise HTTPException(
-            503, "Operation remains recorded and can be dispatched again"
+            503, "Operation remains queued; retry checks the same Airflow dispatch identity"
         ) from error
     return {
         "operation_id": str(operation_id),
         "status": "queued",
         "attempt": attempt,
         "airflow_run_id": attempt_run_id,
+        "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+    }
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/reconcile",
+)
+def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, request: Request):
+    """Recover only a persisted operation whose exact Airflow attempt terminated."""
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    engine = request.app.state.engine
+    with engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        operation = (
+            connection.execute(
+                select(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.project_id == project_id,
+                    application_operations.c.status.in_(("queued", "running")),
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if operation is None:
+            raise HTTPException(409, "Operation is not awaiting reconciliation")
+        attempt = int(operation["attempt"]) + (1 if operation["status"] == "queued" else 0)
+        attempt = max(attempt, 1)
+        run_id = _attempt_dag_run_id(operation_id, attempt)
+        if operation["airflow_run_id"] not in {run_id, f"dataris_{operation_id.hex}"}:
+            raise HTTPException(409, "Persisted Airflow run identity is inconsistent")
+    try:
+        run = _airflow_run(request, run_id, operation_id, attempt)
+    except Exception as error:
+        raise HTTPException(
+            503, "Airflow attempt state is uncertain; operation preserved"
+        ) from error
+    state = run.get("state")
+    if state not in {"failed", "success"}:
+        return {"operation_id": str(operation_id), "state": "preserved", "airflow_state": state}
+    try:
+        task_states = _airflow_task_states(request, run_id)
+    except Exception as error:
+        raise HTTPException(503, "Airflow task state is uncertain; operation preserved") from error
+    terminal_task_states = {"failed", "success", "skipped", "removed"}
+    if task_states is None or any(item not in terminal_task_states for item in task_states):
+        return {
+            "operation_id": str(operation_id),
+            "state": "uncertain",
+            "airflow_state": state,
+            "task_states": task_states,
+        }
+    if state == "success":
+        # A successful run must have settled PostgreSQL state.
+        with engine.begin() as connection:
+            current = connection.execute(
+                select(application_operations.c.status).where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.project_id == project_id,
+                )
+            ).scalar_one_or_none()
+        if current == "succeeded":
+            return {"operation_id": str(operation_id), "state": "completed"}
+        raise HTTPException(409, "Airflow succeeded but application settlement needs investigation")
+    with engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        current = (
+            connection.execute(
+                select(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.project_id == project_id,
+                    application_operations.c.status.in_(("queued", "running")),
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        expected_attempt = attempt - (1 if current and current["status"] == "queued" else 0)
+        if current is None or int(current["attempt"]) != expected_attempt:
+            raise HTTPException(409, "Operation ownership changed during reconciliation")
+        checkpoint = _latest_checkpoint(connection, operation_id)
+        reservation = connection.execute(
+            select(project_storage_reservations.c.state).where(
+                project_storage_reservations.c.project_id == project_id,
+                project_storage_reservations.c.operation_id == str(operation_id),
+                project_storage_reservations.c.purpose == "bronze_outputs",
+            )
+        ).scalar_one_or_none()
+        if reservation != "active":
+            raise HTTPException(409, "Quota reservation is not active; operation preserved")
+        connection.execute(
+            update(application_operations)
+            .where(
+                application_operations.c.id == operation_id,
+                application_operations.c.status.in_(("queued", "running")),
+                application_operations.c.attempt == expected_attempt,
+                application_operations.c.airflow_run_id == run_id,
+            )
+            .values(
+                status="failed",
+                failure={"category": "airflow_attempt_terminated", "attempt": attempt},
+                updated_at=datetime.now(UTC),
+            )
+        )
+    return {
+        "operation_id": str(operation_id),
+        "state": "recoverable",
+        "terminated_attempt": attempt,
+        "airflow_run_id": run_id,
         "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
     }

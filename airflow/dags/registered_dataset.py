@@ -655,6 +655,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         DatabaseSettings.from_mapping(database_configuration["database"])
     )
     execution_claimed = False
+    output_ids: list[str] = []
     try:
         with database.begin() as connection:
             operation = (
@@ -718,7 +719,11 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 )
             connection.execute(
                 update(application_operations)
-                .where(application_operations.c.id == operation["id"])
+                .where(
+                    application_operations.c.id == operation["id"],
+                    application_operations.c.status == "queued",
+                    application_operations.c.attempt == int(operation["attempt"]),
+                )
                 .values(
                     status="running",
                     attempt=attempt,
@@ -758,6 +763,10 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             os.environ["DATARIS_BRONZE_CONFIG"],
             "--evidence-storage-id",
             str(output_id),
+            "--operation-id",
+            str(operation_id),
+            "--operation-attempt",
+            str(attempt),
         ]
         if checkpoint_execution_id is not None:
             cli_arguments.extend(["--checkpoint-execution-id", str(checkpoint_execution_id)])
@@ -769,6 +778,18 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         if not output_ids:
             raise AirflowException("Bronze processing produced no registered output evidence")
         with database.begin() as connection:
+            owner = (
+                connection.execute(
+                    select(application_operations.c.status, application_operations.c.attempt)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
+                raise AirflowException("Application attempt ownership was transferred")
+            attempt_number = int(owner["attempt"])
             execution = (
                 connection.execute(
                     select(processing_executions).where(
@@ -818,7 +839,6 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             ):
                 raise AirflowException("Bronze checkpoint output integrity could not be verified")
             verified_stage = "verified_processing_execution"
-            attempt_number = int(operation["attempt"]) + 1
             checkpoint_values = {
                 "id": __import__("uuid").uuid4(),
                 "operation_id": operation_id,
@@ -870,6 +890,17 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         ):
             raise AirflowException("Test-only interruption after verified checkpoint persistence")
         with database.begin() as connection:
+            owner = (
+                connection.execute(
+                    select(application_operations.c.status, application_operations.c.attempt)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
+                raise AirflowException("Application attempt ownership was transferred")
             output_rows = (
                 connection.execute(
                     select(
@@ -904,7 +935,17 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 raise AirflowException("Bronze output exceeded its reserved quota")
             connection.execute(
                 update(project_storage_reservations)
-                .where(project_storage_reservations.c.id == reservation["id"])
+                .where(
+                    project_storage_reservations.c.id == reservation["id"],
+                    project_storage_reservations.c.state == "active",
+                    select(application_operations.c.id)
+                    .where(
+                        application_operations.c.id == operation_id,
+                        application_operations.c.status == "running",
+                        application_operations.c.attempt == attempt_number,
+                    )
+                    .exists(),
+                )
                 .values(
                     actual_bytes=output_bytes,
                     asset_id=output_rows[0]["id"],
@@ -914,7 +955,11 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             )
             connection.execute(
                 update(application_operations)
-                .where(application_operations.c.id == operation_id)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt_number,
+                )
                 .values(
                     status="succeeded",
                     execution_id=result["execution_id"],
@@ -974,7 +1019,11 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                     )
                 connection.execute(
                     update(application_operations)
-                    .where(application_operations.c.id == operation_id)
+                    .where(
+                        application_operations.c.id == operation_id,
+                        application_operations.c.status == "running",
+                        application_operations.c.attempt == attempt,
+                    )
                     .values(
                         status="failed",
                         failure={"category": "bronze_execution_failed"},

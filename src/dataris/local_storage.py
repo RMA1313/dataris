@@ -532,6 +532,13 @@ def _configured_root(root: StorageRootRecord) -> Path:
         configured = unquote(parsed.path)
         if parsed.netloc:
             configured = f"//{parsed.netloc}{configured}"
+        if (
+            os.name == "nt"
+            and len(configured) > 2
+            and configured[0] == "/"
+            and configured[2] == ":"
+        ):
+            configured = configured[1:]
     base = Path(configured)
     if not base.is_absolute():
         raise StorageAccessError("Storage root must be absolute")

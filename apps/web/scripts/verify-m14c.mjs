@@ -75,7 +75,12 @@ async function verifyStorageLifecycle(page) {
   const projectId = await createProject(page, workspaceId, `Storage journey ${stamp}`)
   const sourcePath = `/var/lib/dataris/storage/browser-acceptance-${stamp}/source`
   const destinationPath = `/var/lib/dataris/storage/browser-acceptance-${stamp}/destination`
-  execFileSync('docker', ['exec', 'dataris-api-1', 'mkdir', '-p', sourcePath, destinationPath], { stdio: 'inherit' })
+  const apiContainers = execFileSync('docker', [
+    'ps', '--filter', 'label=com.docker.compose.project=dataris-public-pilot',
+    '--filter', 'label=com.docker.compose.service=api', '--format', '{{.ID}}',
+  ], { encoding: 'utf8' }).trim().split(/\r?\n/).filter(Boolean)
+  assert.equal(apiContainers.length, 1, 'verification requires the single canonical API container')
+  execFileSync('docker', ['exec', apiContainers[0], 'mkdir', '-p', sourcePath, destinationPath], { stdio: 'inherit' })
   const datasetId = crypto.randomUUID()
   const dataset = await applicationRequest(page, `/api/v1/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets`, 'POST', {
     document: { contract_version: '1.0', id: datasetId, kind: 'dataset', name: `Synthetic lifecycle dataset ${stamp}` },

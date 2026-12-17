@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import json
+from email.message import Message
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.error import HTTPError
 from uuid import UUID
 
@@ -11,6 +12,9 @@ from dataris_api import operations
 
 if TYPE_CHECKING:
     from pathlib import Path
+    from urllib.request import Request
+
+    from fastapi import Request as FastAPIRequest
 
 
 class Response:
@@ -25,17 +29,20 @@ class Response:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def read(self) -> bytes:
+    def read(self, amt: int = -1) -> bytes:
         return json.dumps(self.value).encode()
 
 
-def _request(password_file: Path) -> SimpleNamespace:
+def _request(password_file: Path) -> FastAPIRequest:
     settings = SimpleNamespace(
         airflow_api_origin="http://airflow-api-server:8080",
         airflow_username="admin",
         airflow_password_file=password_file,
     )
-    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings)))
+    return cast(
+        "FastAPIRequest",
+        SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=settings))),
+    )
 
 
 def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
@@ -58,15 +65,15 @@ def test_airflow_duplicate_dispatch_accepts_only_same_live_attempt(
     password_file.write_text('{"admin":"test-only"}', encoding="utf-8")
     operation_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
     dag_run_id = operations._attempt_dag_run_id(operation_id, 3)
-    requests: list[object] = []
+    requests: list[Request] = []
 
-    def open_url(request: object, timeout: int):
+    def open_url(request: Request, timeout: int):
         requests.append(request)
         url = request.full_url
         if url.endswith("/auth/token"):
             return Response({"access_token": "test-token"})
         if url.endswith("/dagRuns"):
-            raise HTTPError(url, 409, "already exists", None, None)
+            raise HTTPError(url, 409, "already exists", Message(), None)
         return Response(
             {
                 "dag_run_id": dag_run_id,
@@ -78,7 +85,7 @@ def test_airflow_duplicate_dispatch_accepts_only_same_live_attempt(
     monkeypatch.setattr("urllib.request.urlopen", open_url)
     operations._airflow_submit(_request(password_file), dag_run_id, operation_id, 3)
 
-    submission = json.loads(requests[1].data)
+    submission = json.loads(cast("bytes", requests[1].data) or b"{}")
     assert submission["dag_run_id"] == dag_run_id
     assert submission["conf"] == {"operation_id": str(operation_id), "attempt": 3}
     assert len(requests) == 3
@@ -91,15 +98,15 @@ def test_airflow_duplicate_dispatch_never_clears_a_completed_attempt(
     password_file.write_text('{"admin":"test-only"}', encoding="utf-8")
     operation_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
     dag_run_id = operations._attempt_dag_run_id(operation_id, 3)
-    requests: list[object] = []
+    requests: list[Request] = []
 
-    def open_url(request: object, timeout: int):
+    def open_url(request: Request, timeout: int):
         requests.append(request)
         url = request.full_url
         if url.endswith("/auth/token"):
             return Response({"access_token": "test-token"})
         if url.endswith("/dagRuns"):
-            raise HTTPError(url, 409, "already exists", None, None)
+            raise HTTPError(url, 409, "already exists", Message(), None)
         return Response(
             {
                 "dag_run_id": dag_run_id,
@@ -114,3 +121,53 @@ def test_airflow_duplicate_dispatch_never_clears_a_completed_attempt(
 
     assert len(requests) == 3
     assert all(not request.full_url.endswith("/clear") for request in requests)
+
+
+def test_airflow_task_state_inspection_requires_nonempty_exact_run_tasks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    password_file = tmp_path / "airflow-passwords.json"
+    password_file.write_text('{"admin":"test-only"}', encoding="utf-8")
+    requests: list[Request] = []
+
+    def open_url(request: Request, timeout: int):
+        requests.append(request)
+        if request.full_url.endswith("/auth/token"):
+            return Response({"access_token": "test-token"})
+        return Response(
+            {"task_instances": [{"task_id": "execute_registered_bronze", "state": "failed"}]}
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", open_url)
+    states = operations._airflow_task_states(
+        _request(password_file), "dataris_0c27ab6b53b74299b88526f537ec644b_attempt_3"
+    )
+
+    assert states == ["failed"]
+    assert requests[1].full_url.endswith(
+        "/api/v2/dags/dataris_application_bronze/dagRuns/"
+        "dataris_0c27ab6b53b74299b88526f537ec644b_attempt_3/taskInstances"
+    )
+
+
+@pytest.mark.parametrize(
+    "payload", [{}, {"task_instances": []}, {"task_instances": [{"state": None}]}]
+)
+def test_airflow_task_state_inspection_preserves_missing_or_unknown_tasks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, payload: dict[str, object]
+) -> None:
+    password_file = tmp_path / "airflow-passwords.json"
+    password_file.write_text('{"admin":"test-only"}', encoding="utf-8")
+
+    def open_url(request: Request, timeout: int):
+        if request.full_url.endswith("/auth/token"):
+            return Response({"access_token": "test-token"})
+        return Response(payload)
+
+    monkeypatch.setattr("urllib.request.urlopen", open_url)
+    assert (
+        operations._airflow_task_states(
+            _request(password_file), "dataris_0c27ab6b53b74299b88526f537ec644b_attempt_3"
+        )
+        is None
+    )

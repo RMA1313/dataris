@@ -502,6 +502,16 @@ Focused closeout verification on Windows/CPython 3.12.13 used the locked `.venv-
 
 Remaining recovery limitations are explicit in the matrix: no generic orphaned-operation reclamation, no fine-grained Silver/Gold/query or package continuation, no durable crawl frontier, and no formal S3 publication. Previously accepted B1–B3 behavior was reused as evidence rather than repeated. R04-C restoration and other recovery work remain out of scope. **R04-B is done; overall R04 remains incomplete.**
 
+#### R04-C1 — Durable execution ownership and orphan recovery — in progress
+
+The application Bronze Airflow task passes its persisted operation UUID and attempt through the CLI into `execute_registered_asset`. A focused PostgreSQL 17 regression now pauses Attempt 1 immediately before local output persistence, transfers the operation row to Attempt 2 transactionally, and resumes Attempt 1. The stale attempt is rejected before output creation; its processing row remains running with no result or evidence refs, no evidence asset or checkpoint is registered, and its quota reservation stays active. Attempt 2 succeeds and the test verifies the sole registered evidence asset, persisted content hash, attempt-2 checkpoint, succeeded operation, and quota committed to the stored byte size. The test exposed and fixed stale error handling that had incorrectly marked the superseded processing execution failed; local physical publication now occurs under the same PostgreSQL ownership lock and transaction as asset registration and processing-result commitment. The new and existing Bronze PostgreSQL nodes passed (1 each) using execution-owned disposable PostgreSQL 17 containers. Ruff, format check, and focused Pyright passed for the changed files. No migration or dependency was added and nothing was deployed. This acceptance covers managed local storage only; remote S3 and network storage races remain for separate tasks. API/Airflow dispatch and reconciliation remain partial. Acquisition recovery still does not reclaim a killed running attempt; cancellation is not implemented. C1 and C2 are not complete; **R04-C and overall R04 remain incomplete.**
+
+#### R04-C2 — Controlled application-operation cancellation — not implemented
+
+No cancellation or terminal cancellation state is exposed. Airflow's public task-state mutation has not been wired because it must be paired with confirmed worker termination and Dataris output fencing before an operation can safely become cancelled. Queued and running cancellation journeys, API authorization checks, quota settlement, and browser controls remain unverified.
+
+Continuation checkpoint: first add an isolated PostgreSQL regression to `tests/test_bronze_operations.py` that transfers a persisted operation from attempt N to N+1 while N is blocked immediately before output finalization, then assert N cannot finalize or register outputs and cannot settle its reservation. Use that result to validate the engine lock/fence contract, then implement process-identity recovery for acquisition attempts and actual-termination journeys before adding cancellation.
+
 ### M16 — Data Acquisition
 
 **Objective:** Let authorized users safely register an approved source configuration, acquire bytes, and inspect preserved acquisition evidence.

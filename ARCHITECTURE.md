@@ -70,6 +70,8 @@ The existing Python package is the domain execution engine, not a web applicatio
 
 The initial application is a modular monolith with explicit application-service interfaces and module-owned repositories. PostgreSQL remains authoritative for canonical and operational records; managed storage retains bytes. Existing records stay authoritative and new application records reference their UUIDs. No second catalog, asset, execution, acceptance, product, or publication registry is created.
 
+Application Bronze dispatch uses the persisted operation attempt and a deterministic attempt-specific Airflow run ID. PostgreSQL row locks and compare-and-set predicates fence the task's checkpoint and quota/status settlement; uncertain Airflow or task-instance state is preserved for inspection, and retry checks the exact existing run before resubmitting. This does not yet fence asset registration or physical finalization inside the Bronze CLI, nor does it provide durable process ownership for HTTP/API acquisition workers. Those boundaries remain incomplete; elapsed time, PID alone, and DAG state alone are not proof that an external writer has stopped.
+
 | Module | Purpose; reusable engine | Application records and responsibilities | Dependencies and boundary/security |
 | --- | --- | --- | --- |
 | Platform administration | Operate instance configuration, health, migration status and policy; reuse explicit DB/configuration operations. | Instance settings, external identity-provider configuration reference, admin audit events. Admin UI/API is limited to instance operators; migrations remain explicit deployment actions. | IAM and operations; secrets through deployment secret store, no secret readback. |
