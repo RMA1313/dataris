@@ -41,6 +41,7 @@ def test_backend_capabilities_do_not_conflate_filesystem_and_transfer_semantics(
 
     assert local.exclusive_create and local.atomic_rename and local.random_access
     assert mounted.listing_consistency == "unknown" and not mounted.exclusive_create
+    assert mounted.direct_write and not mounted.atomic_rename
     assert transfer.mode == "transfer_only" and not transfer.direct_read
     assert s3.range_read and s3.direct_write and not s3.read_only
     assert s3.conditional_create

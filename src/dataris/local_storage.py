@@ -89,6 +89,9 @@ def resolve_local_path(
     root_config = configuration.get("root", {})
     if configuration.get("type") == "object_storage":
         raise StorageAccessError("Object storage is not a local filesystem root")
+    # Validate that the configured root itself is present before resolving a
+    # child. A disconnected mount must never be treated as an empty directory.
+    _configured_root(root)
     environment_variable = root_config.get("environment_variable")
     configured = root_config.get("fallback_uri") if environment_variable else root_config.get("uri")
     if environment_variable:
@@ -710,10 +713,9 @@ def reconcile_locations(
             )
             verifications.append(verification)
         except StorageAccessError as error:
-            try:
-                missing = not resolve_local_path(root, location.relative_path).exists()
-            except StorageAccessError:
-                missing = error.errno == errno.ENOENT
+            # Only an explicit ENOENT from the storage operation confirms
+            # absence. Retrying through Path.exists() can hide backend errors.
+            missing = error.errno == errno.ENOENT
             availability = "missing" if missing else "inaccessible"
             verification = None
             assessment = LocationAssessment(

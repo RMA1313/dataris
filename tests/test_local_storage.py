@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
-from typing import TYPE_CHECKING
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 import pytest
 
-from dataris.asset_registry import StorageRootRecord, validate_relative_path
+from dataris.asset_registry import AssetRegistry, StorageRootRecord, validate_relative_path
 from dataris.cli import create_parser
 from dataris.local_storage import (
     StorageAccessError,
@@ -19,7 +21,10 @@ from dataris.local_storage import (
 from dataris.registry import RegistryValidationError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
+
+    from sqlalchemy.engine import Connection
 
 
 def _root(path: Path) -> StorageRootRecord:
@@ -65,6 +70,50 @@ def test_non_regular_path_and_missing_path_fail(tmp_path: Path) -> None:
         inspect_file(tmp_path / "missing")
     with pytest.raises(StorageAccessError, match="regular"):
         inspect_file(tmp_path)
+
+
+def test_missing_mount_root_fails_closed(tmp_path: Path) -> None:
+    unavailable = tmp_path / "unavailable-mount"
+    with pytest.raises(StorageAccessError):
+        resolve_local_path(_root(unavailable), "asset.bin", allow_missing=True)
+
+
+def test_reconciliation_classifies_only_explicit_enoent_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataris.local_storage import reconcile_locations
+
+    asset_id = uuid4()
+    asset = type("Asset", (), {"id": asset_id, "integrity": {}})()
+    location = type(
+        "Location",
+        (),
+        {
+            "id": uuid4(),
+            "asset_id": asset_id,
+            "storage_id": uuid4(),
+            "relative_path": "asset.bin",
+            "verification": None,
+        },
+    )()
+    root = object()
+    registry = type(
+        "RegistryStub",
+        (),
+        {"list_locations_with_storage": lambda self, connection: [(asset, location, root)]},
+    )()
+    connection_factory = nullcontext
+    monkeypatch.setattr(
+        "dataris.local_storage.resolve_local_path",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            StorageAccessError(errno.EACCES, "permission denied")
+        ),
+    )
+    assessments = reconcile_locations(
+        cast("AssetRegistry", registry),
+        cast("Callable[[], Connection]", connection_factory),
+    )
+    assert assessments[0].status == "inaccessible"
 
 
 def test_staging_uses_unique_exclusive_files_and_bounded_copy(tmp_path: Path) -> None:
