@@ -889,89 +889,22 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             and os.environ.get("DATARIS_TEST_FAIL_AFTER_CHECKPOINT_OPERATION_ID") == operation_id
         ):
             raise AirflowException("Test-only interruption after verified checkpoint persistence")
+        from dataris.bronze_operations import settle_bronze_operation
+
         with database.begin() as connection:
-            owner = (
-                connection.execute(
-                    select(application_operations.c.status, application_operations.c.attempt)
-                    .where(application_operations.c.id == operation_id)
-                    .with_for_update()
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
-                raise AirflowException("Application attempt ownership was transferred")
-            output_rows = (
-                connection.execute(
-                    select(
-                        assets.c.id, assets.c.byte_size, assets.c.state, assets.c.integrity
-                    ).where(assets.c.id.in_(output_ids))
-                )
-                .mappings()
-                .all()
-            )
-            if len(output_rows) != len(output_ids) or any(
-                item["state"] != "finalized" or item["integrity"].get("status") != "verified"
-                for item in output_rows
-            ):
-                raise AirflowException("Bronze evidence is not finalized and integrity verified")
-            reservation = (
-                connection.execute(
-                    select(project_storage_reservations)
-                    .where(
-                        project_storage_reservations.c.project_id == operation["project_id"],
-                        project_storage_reservations.c.operation_id == str(operation_id),
-                        project_storage_reservations.c.purpose == "bronze_outputs",
-                    )
-                    .with_for_update()
-                )
-                .mappings()
-                .one_or_none()
-            )
-            output_bytes = sum(item["byte_size"] for item in output_rows)
-            if reservation is None or reservation["state"] != "active":
-                raise AirflowException("Bronze output quota reservation is unavailable")
-            if output_bytes > reservation["reserved_bytes"]:
-                raise AirflowException("Bronze output exceeded its reserved quota")
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.id == reservation["id"],
-                    project_storage_reservations.c.state == "active",
-                    select(application_operations.c.id)
-                    .where(
-                        application_operations.c.id == operation_id,
-                        application_operations.c.status == "running",
-                        application_operations.c.attempt == attempt_number,
-                    )
-                    .exists(),
-                )
-                .values(
-                    actual_bytes=output_bytes,
-                    asset_id=output_rows[0]["id"],
-                    state="committed",
-                    updated_at=__import__("sqlalchemy").func.now(),
-                )
-            )
-            connection.execute(
-                update(application_operations)
-                .where(
-                    application_operations.c.id == operation_id,
-                    application_operations.c.status == "running",
-                    application_operations.c.attempt == attempt_number,
-                )
-                .values(
-                    status="succeeded",
-                    execution_id=result["execution_id"],
-                    output_asset_ids=output_ids,
-                    failure={},
-                    updated_at=__import__("sqlalchemy").func.now(),
-                )
+            settled = settle_bronze_operation(
+                connection,
+                operation_id=UUID(operation_id),
+                attempt=attempt_number,
+                execution_id=UUID(str(result["execution_id"])),
+                output_ids=output_ids,
+                evidence=evidence,
             )
         return {
             "operation_id": operation_id,
             "execution_id": str(result["execution_id"]),
             "output_asset_ids": output_ids,
+            "already_settled": not settled,
         }
     except Exception as error:
         with database.begin() as connection:

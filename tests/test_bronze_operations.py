@@ -17,11 +17,16 @@ from sqlalchemy import create_engine, select, text, update
 
 from dataris import bronze_operations
 from dataris.asset_registry import AssetRegistry
-from dataris.bronze_operations import execute_registered_asset, retrieve_processing_execution
+from dataris.bronze_operations import (
+    execute_registered_asset,
+    retrieve_processing_execution,
+    settle_bronze_operation,
+)
 from dataris.local_storage import StorageAccessError
 from dataris.registry import (
     application_operation_checkpoints,
     application_operations,
+    asset_locations,
     processing_executions,
     project_storage_reservations,
 )
@@ -737,6 +742,30 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
             stored = output_path.read_bytes()
             assert hashlib.sha256(stored).hexdigest() == output["sha256"]
             assert output_path.name == f"{accepted['execution_id']}.json"
+        with (
+            pytest.raises(
+                bronze_operations.RegistryError,
+                match="Application attempt ownership was transferred",
+            ),
+            db.begin() as connection,
+        ):
+            settle_bronze_operation(
+                connection,
+                operation_id=operation_id,
+                attempt=1,
+                execution_id=accepted["execution_id"],
+                output_ids=[output["asset_id"]],
+                evidence=[output],
+            )
+        with db.connect() as connection:
+            assert (
+                connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.id == reservation_id
+                    )
+                ).scalar_one()
+                == "active"
+            )
         with db.begin() as connection:
             connection.execute(
                 application_operation_checkpoints.insert().values(
@@ -756,31 +785,63 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                     version=1,
                 )
             )
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.id == reservation_id,
-                    project_storage_reservations.c.state == "active",
-                )
-                .values(
-                    actual_bytes=len(stored),
-                    asset_id=UUID(output["asset_id"]),
-                    state="committed",
-                )
+        with (
+            pytest.raises(RuntimeError, match="injected settlement response loss"),
+            db.begin() as connection,
+        ):
+            assert settle_bronze_operation(
+                connection,
+                operation_id=operation_id,
+                attempt=2,
+                execution_id=accepted["execution_id"],
+                output_ids=[output["asset_id"]],
+                evidence=[output],
             )
-            connection.execute(
-                update(application_operations)
-                .where(
-                    application_operations.c.id == operation_id,
-                    application_operations.c.status == "running",
-                    application_operations.c.attempt == 2,
-                )
-                .values(
-                    status="succeeded",
-                    execution_id=accepted["execution_id"],
-                    output_asset_ids=[output["asset_id"]],
-                )
+            raise RuntimeError("injected settlement response loss")
+        with db.connect() as connection:
+            assert (
+                connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.id == reservation_id
+                    )
+                ).scalar_one()
+                == "active"
             )
+            assert (
+                connection.execute(
+                    select(application_operations.c.status).where(
+                        application_operations.c.id == operation_id
+                    )
+                ).scalar_one()
+                == "running"
+            )
+
+        settle_barrier = threading.Barrier(2)
+        settlement_results: list[bool] = []
+
+        def settle_concurrently() -> None:
+            settle_barrier.wait(timeout=10)
+            with db.begin() as connection:
+                settlement_results.append(
+                    settle_bronze_operation(
+                        connection,
+                        operation_id=operation_id,
+                        attempt=2,
+                        execution_id=accepted["execution_id"],
+                        output_ids=[output["asset_id"]],
+                        evidence=[output],
+                    )
+                )
+
+        settlement_threads = [
+            threading.Thread(target=settle_concurrently, daemon=True) for _ in range(2)
+        ]
+        for thread in settlement_threads:
+            thread.start()
+        for thread in settlement_threads:
+            thread.join(timeout=30)
+        assert all(not thread.is_alive() for thread in settlement_threads)
+        assert sorted(settlement_results) == [False, True]
         with db.connect() as connection:
             executions = (
                 connection.execute(
@@ -830,6 +891,15 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 .mappings()
                 .all()
             )
+            registered_locations = (
+                connection.execute(
+                    select(asset_locations).where(
+                        asset_locations.c.asset_id == UUID(output["asset_id"])
+                    )
+                )
+                .mappings()
+                .all()
+            )
         assert operation["status"] == "succeeded" and operation["attempt"] == 2
         assert operation["execution_id"] == accepted["execution_id"]
         assert operation["output_asset_ids"] == [output["asset_id"]]
@@ -838,7 +908,12 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         assert reservation["asset_id"] == UUID(output["asset_id"])
         assert len(registered_outputs) == 1
         assert registered_outputs[0]["id"] == UUID(output["asset_id"])
+        assert registered_outputs[0]["byte_size"] == len(stored)
         assert registered_outputs[0]["integrity"]["observed_sha256"] == output["sha256"]
+        assert len(registered_locations) == 1
+        assert registered_locations[0]["id"] == UUID(output["location_id"])
+        assert registered_locations[0]["verification"]["observed_byte_size"] == len(stored)
+        assert registered_locations[0]["verification"]["observed_sha256"] == output["sha256"]
     finally:
         release_attempt.set()
         if remote_bucket:

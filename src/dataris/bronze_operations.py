@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from dataris.bronze import process_bronze
 from dataris.configuration import materialization_settings
@@ -22,7 +22,12 @@ from dataris.local_storage import (
     resolve_local_path,
 )
 from dataris.quality import AssessmentContext, QualityRule
-from dataris.registry import RegistryError, application_operations
+from dataris.registry import (
+    RegistryError,
+    application_operations,
+    asset_locations,
+    project_storage_reservations,
+)
 from dataris.storage_backends import S3StorageBackend, open_registered_asset
 from dataris.validation import SchemaRegistry
 
@@ -34,6 +39,138 @@ if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry, StorageRootRecord
 
 _BRONZE_CONFIG = "https://dataris.invalid/schemas/bronze-processing.schema.json"
+
+
+def settle_bronze_operation(
+    connection: Connection,
+    *,
+    operation_id: UUID,
+    attempt: int,
+    execution_id: UUID,
+    output_ids: list[str],
+    evidence: list[Mapping[str, Any]],
+) -> bool:
+    """Settle a verified Bronze result once, preserving already committed success."""
+    from dataris.registry import assets
+
+    owner = (
+        connection.execute(
+            select(application_operations)
+            .where(application_operations.c.id == operation_id)
+            .with_for_update()
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if owner is None:
+        raise RegistryError("Application operation is unavailable")
+    if owner["status"] == "succeeded":
+        if owner["execution_id"] == execution_id and owner["output_asset_ids"] == output_ids:
+            return False
+        raise RegistryError("Application operation was settled with different outputs")
+    if owner["status"] != "running" or owner["attempt"] != attempt:
+        raise RegistryError("Application attempt ownership was transferred")
+
+    expected_refs = {item["asset_id"]: item for item in evidence}
+    if len(expected_refs) != len(evidence) or set(expected_refs) != set(output_ids):
+        raise RegistryError("Bronze output evidence identities are inconsistent")
+    output_rows = (
+        connection.execute(
+            select(
+                assets.c.id,
+                assets.c.byte_size,
+                assets.c.state,
+                assets.c.integrity,
+            )
+            .where(assets.c.id.in_(output_ids))
+            .order_by(assets.c.id)
+        )
+        .mappings()
+        .all()
+    )
+    if len(output_rows) != len(output_ids) or any(
+        item["state"] != "finalized"
+        or item["integrity"].get("status") != "verified"
+        or item["integrity"].get("observed_sha256") != expected_refs[str(item["id"])].get("sha256")
+        or item["integrity"].get("observed_byte_size") != item["byte_size"]
+        for item in output_rows
+    ):
+        raise RegistryError("Bronze evidence is not finalized and integrity verified")
+    location_ids = [UUID(ref["location_id"]) for ref in evidence]
+    locations = (
+        connection.execute(
+            select(asset_locations)
+            .where(asset_locations.c.id.in_(location_ids))
+            .order_by(asset_locations.c.asset_id)
+        )
+        .mappings()
+        .all()
+    )
+    locations_by_asset = {str(item["asset_id"]): item for item in locations}
+    if len(locations_by_asset) != len(evidence) or any(
+        (location := locations_by_asset.get(asset_id)) is None
+        or location["id"] != UUID(ref["location_id"])
+        or location["storage_id"] != UUID(ref["storage_id"])
+        or location["relative_path"] != ref["relative_path"]
+        or location["availability"] != "available"
+        or location["integrity_status"] != "verified"
+        or location["verification"].get("observed_sha256") != ref.get("sha256")
+        or location["verification"].get("observed_byte_size")
+        != next(row["byte_size"] for row in output_rows if str(row["id"]) == asset_id)
+        for asset_id, ref in expected_refs.items()
+    ):
+        raise RegistryError("Bronze output location verification is inconsistent")
+
+    reservation = (
+        connection.execute(
+            select(project_storage_reservations)
+            .where(
+                project_storage_reservations.c.project_id == owner["project_id"],
+                project_storage_reservations.c.operation_id == str(operation_id),
+                project_storage_reservations.c.purpose == "bronze_outputs",
+            )
+            .with_for_update()
+        )
+        .mappings()
+        .one_or_none()
+    )
+    output_bytes = sum(item["byte_size"] for item in output_rows)
+    if reservation is None or reservation["state"] != "active":
+        raise RegistryError("Bronze output quota reservation is unavailable")
+    if output_bytes > reservation["reserved_bytes"]:
+        raise RegistryError("Bronze output exceeded its reserved quota")
+
+    updated_reservation = connection.execute(
+        update(project_storage_reservations)
+        .where(
+            project_storage_reservations.c.id == reservation["id"],
+            project_storage_reservations.c.state == "active",
+        )
+        .values(
+            actual_bytes=output_bytes,
+            asset_id=output_rows[0]["id"],
+            state="committed",
+            updated_at=func.now(),
+        )
+    )
+    updated_operation = connection.execute(
+        update(application_operations)
+        .where(
+            application_operations.c.id == operation_id,
+            application_operations.c.status == "running",
+            application_operations.c.attempt == attempt,
+        )
+        .values(
+            status="succeeded",
+            execution_id=execution_id,
+            output_asset_ids=output_ids,
+            failure={},
+            updated_at=func.now(),
+        )
+    )
+    if updated_reservation.rowcount != 1 or updated_operation.rowcount != 1:
+        raise RegistryError("Bronze quota settlement lost operation ownership")
+    return True
 
 
 def execute_registered_asset(
