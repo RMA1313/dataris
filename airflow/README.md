@@ -1,5 +1,26 @@
 # Dataris single-host operations
 
+## Disposable integration verification
+
+Airflow integration uses the maintained [verification Compose definition](../deploy/compose.verify.yaml), selected directly rather than overlaid on the permanent deployment. The verifier creates an execution-labeled project, independent PostgreSQL volumes/network and synthetic credentials, validates the resolved Compose configuration, applies registry migrations through `0024`, initializes Airflow metadata, and removes only that execution's resources on success or failure. It checks DAG import, a real LocalExecutor child process and persisted task state. Browser mode additionally provisions an isolated Keycloak realm and application state, publishing only ephemeral loopback ports for the browser journey. The current `dataris-airflow:3.4.0` image must already be built; the current API image is validated or built from its existing Dockerfile.
+
+From the repository root in PowerShell, run the preflight and Airflow acceptance:
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow doctor
+uv run --locked --no-sync --group test python scripts/verify.py airflow
+```
+
+For authenticated browser/OIDC acceptance, prepare the existing frontend dependencies with `npm ci --include=dev` in `apps/web` when needed, then run:
+
+```powershell
+uv run --locked --no-sync --group test python scripts/verify.py --profile browser doctor
+uv run --locked --no-sync --group test python scripts/verify.py browser
+```
+
+Verifier scratch data and diagnostics are kept under `.cache/verify/`. Browser acceptance requires Chrome, Node.js, npm and the locked frontend dependencies. Neither profile uses the canonical deployment's volumes, identity, certificates, storage or destination configuration.
+
 Root `compose.yaml` is the sole permanent deployment definition and uses project name `dataris`. It contains the frontend, API, registry PostgreSQL, Keycloak, and Airflow API server, scheduler, DAG processor, and metadata PostgreSQL. Airflow uses LocalExecutor. The browser application is loopback port 8088; the preserved OIDC callback remains on API port 8010, Keycloak on 9080, and Airflow on 8080. Airflow services use the built `dataris-airflow:3.4.0` image; the engine-only CLI remains available through the optional `runtime` profile.
 
 All permanent services use the private `dataris_default` network. Existing persistent volume names are configured explicitly in the ignored `airflow/.env`; in particular, the active registry, Keycloak, certificate, and Airflow metadata volumes keep their existing names. The stale `dataris_postgres-data` volume is not selected. Managed assets use `DATARIS_STORAGE_ROOT/storage`; Airflow task logs use `DATARIS_STORAGE_ROOT/airflow-logs`.

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 
 from scripts import verify
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_cleanup_preserves_matching_name_without_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,3 +171,73 @@ def test_full_doctor_omits_unselected_airflow_s3_and_browser_services(
     assert "S3 endpoint" not in output
     assert "isolated Airflow profile" not in output
     assert "Chrome" not in output
+
+
+def test_airflow_environment_uses_synthetic_identity_and_current_dag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(verify.shutil, "which", lambda _: "docker")
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda _docker, arguments, **_: (
+            docker_calls.append(arguments) or SimpleNamespace(returncode=0, stdout="", stderr="")
+        ),
+    )
+
+    env_file, config, _ = verify.airflow_environment(tmp_path, "a" * 32)
+    variables = dict(
+        line.split("=", 1) for line in env_file.read_text(encoding="utf-8").splitlines()
+    )
+    realm = json.loads((tmp_path / "realm" / "realm-dataris.json").read_text())
+    client = realm["clients"][0]
+    assert variables["VERIFY_EXECUTION_ID"] == "a" * 32
+    assert len(variables["VERIFY_DB_PASSWORD"]) >= 32
+    assert "pilot" not in variables["VERIFY_NETWORK"]
+    assert client["directAccessGrantsEnabled"] is False
+    assert client["redirectUris"] == [f"{variables['VERIFY_API_ORIGIN']}/api/v1/auth/callback"]
+    assert realm["users"][0]["username"] == "verify-user"
+    assert realm["users"][0]["credentials"][0]["value"]
+    assert (tmp_path / "dags" / "registered_dataset.py").read_bytes() == (
+        verify.ROOT / "airflow" / "dags" / "registered_dataset.py"
+    ).read_bytes()
+    assert json.loads((config / "workflow.json").read_text())["workflows"] == []
+    assert len(docker_calls) == 2
+
+
+def test_verification_directory_cleanup_is_contained(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch_root = tmp_path / "verify"
+    monkeypatch.setattr(verify, "VERIFY_TEMP_ROOT", scratch_root)
+    owned = verify.verification_temporary_directory()
+    (owned / "marker").write_text("owned", encoding="utf-8")
+
+    assert verify.remove_verification_directory(owned)
+    assert not owned.exists()
+    outside = tmp_path / "unowned"
+    outside.mkdir()
+    assert not verify.remove_verification_directory(outside)
+    assert outside.is_dir()
+
+
+def test_airflow_scratch_cleanup_uses_only_owned_logs_mount(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(verify.os, "name", "nt")
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda _docker, arguments, **_: (
+            calls.append(arguments) or SimpleNamespace(returncode=0, stdout="", stderr="")
+        ),
+    )
+
+    scratch = tmp_path / "owned-run"
+    scratch.mkdir()
+    assert verify.clear_airflow_bind_mounts("docker", scratch)
+    assert calls[0][-2:] == ["-ec", "rm -rf /verify/logs"]
+    scratch_mount = str(scratch.resolve()).replace("\\", "/") + ":/verify"
+    assert scratch_mount in calls[0]

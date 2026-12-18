@@ -1,0 +1,305 @@
+x-verify-labels: &verify-labels
+  org.dataris.verify.execution: ${VERIFY_EXECUTION_ID:?required}
+
+name: dataris-verification
+
+services:
+  registry-postgres:
+    image: postgres:17.12-bookworm
+    labels: *verify-labels
+    environment:
+      POSTGRES_DB: dataris_verify
+      POSTGRES_USER: dataris_verify
+      POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/certificates/server.crt
+      - -c
+      - ssl_key_file=/run/certificates/server.key
+    volumes:
+      - registry-data:/var/lib/postgresql/data
+      - registry-certificates:/run/certificates:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dataris_verify -d dataris_verify"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  airflow-postgres:
+    image: postgres:17.12-bookworm
+    labels: *verify-labels
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow_verify
+      POSTGRES_PASSWORD: ${VERIFY_AIRFLOW_DB_PASSWORD:?required}
+    volumes:
+      - airflow-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow_verify -d airflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  airflow-init:
+    image: dataris-airflow:3.4.0
+    labels: *verify-labels
+    user: "999:0"
+    entrypoint: /bin/bash
+    command: -c "airflow db migrate && airflow pools set dataris_io 1 'Dataris filesystem and registry operations' && airflow pools set dataris_application 2 'Application Bronze acceptance concurrency limit'"
+    environment: &airflow-environment
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow_verify:${VERIFY_AIRFLOW_DB_PASSWORD:?required}@airflow-postgres/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${VERIFY_FERNET_KEY:?required}
+      AIRFLOW__API__SECRET_KEY: ${VERIFY_API_SECRET:?required}
+      AIRFLOW__API_AUTH__JWT_SECRET: ${VERIFY_API_SECRET:?required}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__PARALLELISM: "4"
+      AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW_HOME: /opt/airflow
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
+      AIRFLOW_ADMIN_USER: admin
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_WORKFLOW_CONFIG: /run/config/workflow.json
+      DATARIS_GOLD_WORKFLOW_CONFIG: /run/config/absent-gold-workflows.json
+      DATARIS_DATABASE_SCHEMA: public
+      DATARIS_MIGRATION_DATABASE: dataris_verify
+      DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+    volumes: &airflow-mounts
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/dags
+        target: /opt/airflow/dags
+        read_only: true
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/config
+        target: /run/config
+        read_only: true
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/secrets/simple_auth_manager_passwords.json
+        target: /run/secrets/simple_auth_manager_passwords.json
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/logs
+        target: /opt/airflow/logs
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/storage
+        target: /var/lib/dataris
+    depends_on:
+      registry-postgres:
+        condition: service_healthy
+      airflow-postgres:
+        condition: service_healthy
+
+  airflow-api-server:
+    image: dataris-airflow:3.4.0
+    labels: *verify-labels
+    command: api-server
+    user: "999:0"
+    environment: *airflow-environment
+    volumes: *airflow-mounts
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-scheduler:
+        condition: service_started
+      airflow-dag-processor:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; x=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health')); raise SystemExit(any(x.get(name,{}).get('status') != 'healthy' for name in ('metadatabase','scheduler','dag_processor')))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  airflow-scheduler:
+    image: dataris-airflow:3.4.0
+    labels: *verify-labels
+    command: scheduler
+    user: "999:0"
+    environment: *airflow-environment
+    volumes: *airflow-mounts
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+
+  airflow-dag-processor:
+    image: dataris-airflow:3.4.0
+    labels: *verify-labels
+    command: dag-processor
+    user: "999:0"
+    environment: *airflow-environment
+    volumes: *airflow-mounts
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+
+  registry-migrate:
+    image: postgres:17.12-bookworm
+    labels: *verify-labels
+    entrypoint: ["sh", "-ec"]
+    command: ["sh", "-ec", "psql -h registry-postgres -U dataris_verify -d dataris_verify -v ON_ERROR_STOP=1 -c \"CREATE ROLE dataris_workflow LOGIN PASSWORD '$$VERIFY_SYSTEM_DB_PASSWORD'\" || psql -h registry-postgres -U dataris_verify -d dataris_verify -v ON_ERROR_STOP=1 -c \"ALTER ROLE dataris_workflow PASSWORD '$$VERIFY_SYSTEM_DB_PASSWORD'\""]
+    environment:
+      PGUSER: dataris_verify
+      PGPASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      VERIFY_SYSTEM_DB_PASSWORD: ${VERIFY_SYSTEM_DB_PASSWORD:?required}
+    depends_on:
+      registry-postgres:
+        condition: service_healthy
+
+  apply-registry-migrations:
+    image: dataris-api:0.1.0
+    labels: *verify-labels
+    entrypoint: ["alembic"]
+    command: ["-c", "/run/config/alembic.ini", "upgrade", "0024"]
+    environment:
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_DATABASE_SCHEMA: public
+      DATARIS_MIGRATION_DATABASE: dataris_verify
+      DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+    volumes:
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/config
+        target: /run/config
+        read_only: true
+      - registry-certificates:/run/certificates:ro
+
+  install-registry-certificates:
+    image: postgres:17.12-bookworm
+    labels: *verify-labels
+    user: "0:0"
+    entrypoint: ["sh", "-ec"]
+    command: ["cp /source/ca.crt /run/certificates/ca.crt; cp /source/server.crt /run/certificates/server.crt; cp /source/server.key /run/certificates/server.key; chmod 755 /run/certificates; chmod 644 /run/certificates/ca.crt /run/certificates/server.crt; chmod 600 /run/certificates/server.key; chown 999:999 /run/certificates/server.key /run/certificates/server.crt"]
+    volumes:
+      - registry-certificates:/run/certificates
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/certificates
+        target: /source
+        read_only: true
+
+  application-api:
+    image: dataris-api:0.1.0
+    labels: *verify-labels
+    environment:
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+    volumes:
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/config
+        target: /run/config
+        read_only: true
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/storage
+        target: /var/lib/dataris
+    depends_on:
+      registry-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.5.5
+    profiles: [browser]
+    labels: *verify-labels
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${VERIFY_KEYCLOAK_ADMIN:?required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${VERIFY_KEYCLOAK_PASSWORD:?required}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: ${VERIFY_KEYCLOAK_ORIGIN:?required}
+    ports:
+      - "127.0.0.1:${VERIFY_KEYCLOAK_PORT:?required}:8080"
+    volumes:
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/realm/realm-dataris.json
+        target: /opt/keycloak/data/import/realm-dataris.json
+        read_only: true
+      - keycloak-data:/opt/keycloak/data
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 30s
+
+  api:
+    image: dataris-api:0.1.0
+    profiles: [browser]
+    labels: *verify-labels
+    environment:
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_OIDC_ISSUER: ${VERIFY_KEYCLOAK_ORIGIN:?required}/realms/dataris
+      DATARIS_OIDC_METADATA_URL: http://keycloak:8080/realms/dataris/.well-known/openid-configuration
+      DATARIS_OIDC_INTERNAL_ORIGIN: http://keycloak:8080
+      DATARIS_OIDC_CLIENT_ID: dataris-web
+      DATARIS_OIDC_CLIENT_SECRET: ${VERIFY_OIDC_CLIENT_SECRET:?required}
+      DATARIS_OIDC_REDIRECT_URI: ${VERIFY_API_ORIGIN:?required}/api/v1/auth/callback
+      DATARIS_WEB_ORIGIN: ${VERIFY_WEB_ORIGIN:?required}
+      DATARIS_SESSION_SECRET: ${VERIFY_SESSION_SECRET:?required}
+      DATARIS_COOKIE_SECURE: "false"
+      DATARIS_ALLOWED_ORIGINS: ${VERIFY_WEB_ORIGIN:?required}
+    ports:
+      - "127.0.0.1:${VERIFY_API_PORT:?required}:8000"
+    volumes:
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/config
+        target: /run/config
+        read_only: true
+      - registry-certificates:/run/certificates:ro
+    depends_on:
+      registry-postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  browser-frontend:
+    build:
+      context: ../apps/web
+      dockerfile: Dockerfile
+      args:
+        VITE_PUBLIC_ORIGIN: ${VERIFY_WEB_ORIGIN:?required}
+    image: dataris-web:0.1.0
+    profiles: [browser]
+    labels: *verify-labels
+    ports:
+      - "127.0.0.1:${VERIFY_WEB_PORT:?required}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  registry-data:
+    labels: *verify-labels
+  airflow-data:
+    labels: *verify-labels
+  registry-certificates:
+    labels: *verify-labels
+  keycloak-data:
+    labels: *verify-labels
+
+networks:
+  default:
+    name: ${VERIFY_NETWORK:?required}
+    labels: *verify-labels

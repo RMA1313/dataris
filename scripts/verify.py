@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import getpass
 import importlib.util
 import json
 import os
@@ -33,17 +35,97 @@ RUSTFS_IMAGE = (
     "rustfs/rustfs@sha256:168cf82c53ace52c5de9670b75074736c4ed6451e6395ae6d51fb3c6cd5fa425"
 )
 DOCKER_TIMEOUT_SECONDS = 30
+DOCKER_BUILD_TIMEOUT_SECONDS = 900
 READINESS_TIMEOUT_SECONDS = 90
+VERIFICATION_COMPOSE_FILE = ROOT / "deploy" / "compose.verify.yaml"
 
 
-def verification_temporary_directory() -> tempfile.TemporaryDirectory[str]:
-    """Keep disposable verification files inside the ignored generated-artifact area."""
+def verification_temporary_directory() -> Path:
+    """Create one disposable directory inside the ignored generated-artifact area."""
     VERIFY_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
-    return tempfile.TemporaryDirectory(prefix="run-", dir=VERIFY_TEMP_ROOT)
+    return Path(tempfile.mkdtemp(prefix="run-", dir=VERIFY_TEMP_ROOT))
+
+
+def remove_verification_directory(directory: Path) -> bool:
+    """Remove only this run's scratch after resetting ACLs altered by containers."""
+    resolved = directory.resolve()
+    try:
+        resolved.relative_to(VERIFY_TEMP_ROOT.resolve())
+    except ValueError:
+        print("Refusing to remove scratch outside .cache/verify.", file=sys.stderr)
+        return False
+    if os.name == "nt" and resolved.exists():
+        icacls = shutil.which("icacls")
+        if icacls is None:
+            print("icacls is required to restore verifier scratch permissions.", file=sys.stderr)
+            return False
+        reset = subprocess.run(
+            [icacls, str(resolved), "/reset", "/T", "/C", "/Q"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if reset.returncode:
+            print(f"Could not reset verifier scratch ACLs: {reset.stderr.strip()}", file=sys.stderr)
+            return False
+        grant = subprocess.run(
+            [icacls, str(resolved), "/grant:r", f"{getpass.getuser()}:(OI)(CI)F", "/T", "/C", "/Q"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if grant.returncode:
+            print(
+                f"Could not grant verifier scratch cleanup access: {grant.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return False
+    try:
+        shutil.rmtree(resolved)
+    except OSError as error:
+        print(f"Could not remove verifier scratch {resolved}: {error}", file=sys.stderr)
+        return False
+    return not resolved.exists()
+
+
+def clear_airflow_bind_mounts(docker: str, directory: Path) -> bool:
+    """Remove container-owned Airflow logs through Docker before host cleanup on Windows."""
+    if os.name != "nt":
+        return True
+    result = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--entrypoint",
+            "sh",
+            "--volume",
+            f"{directory.resolve().as_posix()}:/verify",
+            "postgres:17.12-bookworm",
+            "-ec",
+            "rm -rf /verify/logs",
+        ],
+    )
+    if result.returncode:
+        print(
+            f"Could not clear verifier-owned Airflow logs: {result.stderr.strip()}", file=sys.stderr
+        )
+        return False
+    return True
 
 
 def docker_command(
-    docker: str, arguments: list[str], *, check: bool = False, capture_output: bool = True
+    docker: str,
+    arguments: list[str],
+    *,
+    check: bool = False,
+    capture_output: bool = True,
+    timeout: int = DOCKER_TIMEOUT_SECONDS,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a Docker operation with a bounded deadline and a useful phase label."""
     try:
@@ -52,8 +134,9 @@ def docker_command(
             cwd=ROOT,
             capture_output=capture_output,
             text=True,
+            input=input_text,
             check=check,
-            timeout=DOCKER_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as error:
         phase = arguments[0] if arguments else "command"
@@ -104,6 +187,755 @@ def remove_owned_container_by_name(
         remove_owned_container(docker, container, execution_id, resource=resource)
         for container in containers
     )
+
+
+def airflow_image_available() -> bool:
+    docker = shutil.which("docker")
+    if docker is None:
+        return False
+    result = docker_command(docker, ["image", "inspect", "dataris-airflow:3.4.0"])
+    return result.returncode == 0
+
+
+def airflow_api_image_ready(docker: str) -> bool:
+    validation_script = (
+        "from pathlib import Path; import dataris; "
+        "revision = Path(dataris.__file__).parent / "
+        "'migrations/versions/0024_execution_process_owners.py'; "
+        "assert revision.is_file(), revision; print(revision)"
+    )
+    result = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--entrypoint",
+            "python",
+            "dataris-api:0.1.0",
+            "-c",
+            validation_script,
+        ],
+    )
+    return result.returncode == 0
+
+
+def airflow_compose_command(
+    docker: str,
+    project: str,
+    arguments: list[str],
+    *,
+    env_file: Path,
+    timeout: int = DOCKER_TIMEOUT_SECONDS,
+) -> subprocess.CompletedProcess[str]:
+    return docker_command(
+        docker,
+        [
+            "compose",
+            "--project-name",
+            project,
+            "--env-file",
+            str(env_file),
+            "--file",
+            str(VERIFICATION_COMPOSE_FILE),
+            *arguments,
+        ],
+        timeout=timeout,
+    )
+
+
+def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path, str]:
+    """Prepare private synthetic credentials and config for one disposable stack."""
+    password = secrets.token_urlsafe(32)
+    airflow_password = secrets.token_urlsafe(32)
+    fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+    api_secret = secrets.token_urlsafe(48)
+    config_directory = directory / "config"
+    secrets_directory = directory / "secrets"
+    for path in (
+        config_directory,
+        secrets_directory,
+        directory / "dags",
+        directory / "logs",
+        directory / "storage",
+        directory / "certificates",
+        directory / "realm",
+    ):
+        path.mkdir(parents=True, exist_ok=True)
+    docker = shutil.which("docker")
+    if docker is None:
+        raise RuntimeError("Docker is required to generate isolated database TLS material")
+    certificates = directory / "certificates"
+    certificate_mount = f"{certificates.resolve().as_posix()}:/certs"
+    command = (
+        "set -eu; "
+        "openssl req -x509 -newkey rsa:2048 -nodes -days 1 "
+        "-keyout /certs/ca.key -out /certs/ca.crt "
+        "-subj '/CN=Dataris Disposable Verify CA' "
+        "-addext 'basicConstraints=critical,CA:TRUE'; "
+        "openssl req -newkey rsa:2048 -nodes -keyout /certs/server.key "
+        "-out /certs/server.csr -subj '/CN=registry-postgres'; "
+        "printf 'subjectAltName=DNS:registry-postgres\\n' >/certs/server.ext; "
+        "openssl x509 -req -in /certs/server.csr -CA /certs/ca.crt "
+        "-CAkey /certs/ca.key -CAcreateserial -days 1 "
+        "-extfile /certs/server.ext -out /certs/server.crt; "
+        "chmod 600 /certs/server.key; "
+        "rm -f /certs/ca.key /certs/server.csr /certs/server.ext /certs/ca.srl"
+    )
+    certificate = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--volume",
+            certificate_mount,
+            "--entrypoint",
+            "sh",
+            "postgres:17.12-bookworm",
+            "-ec",
+            command,
+        ],
+    )
+    if certificate.returncode:
+        raise RuntimeError("Could not create disposable PostgreSQL test certificates")
+    permissions = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--entrypoint",
+            "sh",
+            "--volume",
+            certificate_mount,
+            "postgres:17.12-bookworm",
+            "-ec",
+            (
+                "chmod 755 /certs; chmod 644 /certs/ca.crt; "
+                "chmod 600 /certs/server.key; chmod 644 /certs/server.crt"
+            ),
+        ],
+    )
+    if permissions.returncode:
+        raise RuntimeError("Could not set disposable PostgreSQL certificate permissions")
+    server_key = certificates / "server.key"
+    if os.name != "nt":
+        server_key.chmod(0o600)
+    (directory / "dags" / "verification_probe.py").write_text(
+        "from airflow.sdk import DAG, task\n"
+        "from datetime import datetime\n"
+        "import subprocess, sys\n"
+        "with DAG('verification_probe', start_date=datetime(2024, 1, 1), "
+        "schedule=None, catchup=False, is_paused_upon_creation=False) as dag:\n"
+        "    @task\n"
+        "    def record_process():\n"
+        "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        f"        open('/tmp/dataris-verify-{execution_id}.pid', 'w').write(f'{{child.pid}}\\n')\n"
+        "        if child.wait() != 0:\n"
+        "            raise RuntimeError('Synthetic child process was terminated')\n"
+        "    record_process()\n",
+        encoding="utf-8",
+    )
+    shutil.copy2(
+        ROOT / "airflow" / "dags" / "registered_dataset.py",
+        directory / "dags" / "registered_dataset.py",
+    )
+    (config_directory / "workflow.json").write_text(
+        json.dumps(
+            {"dag_id": "dataris_registered_dataset_verify", "schedule": None, "workflows": []}
+        ),
+        encoding="utf-8",
+    )
+    (config_directory / "database.yml").write_text(
+        "database:\n"
+        "  host: registry-postgres\n"
+        "  port: 5432\n"
+        "  database: dataris_verify\n"
+        "  username: dataris_verify\n"
+        "  password_secret: DATARIS_WORKFLOW_DB_PASSWORD\n"
+        "  connect_timeout: 5\n"
+        "  pool_size: 2\n"
+        "  max_overflow: 1\n"
+        "  pool_timeout: 5\n"
+        "  sslmode: verify-full\n"
+        "  sslrootcert: /run/certificates/ca.crt\n",
+        encoding="utf-8",
+    )
+    (config_directory / "alembic.ini").write_text(
+        "[alembic]\n"
+        "script_location = /app/src/dataris/migrations\n"
+        "prepend_sys_path = .\n"
+        "\n[loggers]\nkeys = root,sqlalchemy,alembic\n"
+        "[handlers]\nkeys = console\n"
+        "[formatters]\nkeys = generic\n"
+        "[logger_root]\nlevel = WARN\nhandlers = console\n"
+        "[logger_sqlalchemy]\nlevel = WARN\nhandlers =\nqualname = sqlalchemy.engine\n"
+        "[logger_alembic]\nlevel = INFO\nhandlers = console\nqualname = alembic\n"
+        "[handler_console]\nclass = StreamHandler\n"
+        "args = (sys.stderr,)\nlevel = NOTSET\nformatter = generic\n"
+        "[formatter_generic]\nformat = %(levelname)-5.5s [%(name)s] %(message)s\n",
+        encoding="utf-8",
+    )
+    (secrets_directory / "simple_auth_manager_passwords.json").write_text(
+        json.dumps({"admin": airflow_password}), encoding="utf-8"
+    )
+    browser_password = secrets.token_urlsafe(32)
+    browser_client_secret = secrets.token_urlsafe(32)
+    browser_user_id = str(uuid.uuid4())
+    ports = {}
+    for name in ("WEB", "API", "KEYCLOAK"):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            ports[name] = listener.getsockname()[1]
+    web_origin = f"http://127.0.0.1:{ports['WEB']}"
+    api_origin = f"http://127.0.0.1:{ports['API']}"
+    keycloak_origin = f"http://127.0.0.1:{ports['KEYCLOAK']}"
+    realm = json.loads(
+        (ROOT / "infra" / "keycloak" / "realm-dataris.json").read_text(encoding="utf-8")
+    )
+    client = next(item for item in realm["clients"] if item["clientId"] == "dataris-web")
+    client["publicClient"] = False
+    client["secret"] = browser_client_secret
+    client["standardFlowEnabled"] = True
+    client["directAccessGrantsEnabled"] = False
+    client["redirectUris"] = [f"{api_origin}/api/v1/auth/callback"]
+    client["webOrigins"] = [web_origin]
+    client["attributes"]["post.logout.redirect.uris"] = f"{web_origin}/*"
+    realm["users"] = [
+        {
+            "id": browser_user_id,
+            "username": "verify-user",
+            "enabled": True,
+            "email": "verify-user@localhost",
+            "emailVerified": True,
+            "firstName": "Synthetic",
+            "lastName": "Verifier",
+            "credentials": [{"type": "password", "value": browser_password, "temporary": False}],
+        }
+    ]
+    (directory / "realm" / "realm-dataris.json").write_text(json.dumps(realm), encoding="utf-8")
+    browser_credentials = {
+        "username": "verify-user",
+        "password": browser_password,
+        "subject": browser_user_id,
+        "web_origin": web_origin,
+        "api_origin": api_origin,
+        "keycloak_origin": keycloak_origin,
+    }
+    (directory / "browser.json").write_text(json.dumps(browser_credentials), encoding="utf-8")
+    environment_file = directory / "compose.env"
+    environment_file.write_text(
+        "\n".join(
+            (
+                f"VERIFY_ROOT={directory.as_posix()}",
+                f"VERIFY_HOST_ROOT={directory.resolve().as_posix()}",
+                f"VERIFY_NETWORK=dataris-verify-{execution_id}",
+                f"VERIFY_EXECUTION_ID={execution_id}",
+                f"VERIFY_WEB_PORT={ports['WEB']}",
+                f"VERIFY_API_PORT={ports['API']}",
+                f"VERIFY_KEYCLOAK_PORT={ports['KEYCLOAK']}",
+                f"VERIFY_WEB_ORIGIN={web_origin}",
+                f"VERIFY_API_ORIGIN={api_origin}",
+                f"VERIFY_KEYCLOAK_ORIGIN={keycloak_origin}",
+                "VERIFY_KEYCLOAK_ADMIN=verify-admin",
+                f"VERIFY_KEYCLOAK_PASSWORD={secrets.token_urlsafe(32)}",
+                f"VERIFY_OIDC_CLIENT_SECRET={browser_client_secret}",
+                f"VERIFY_SESSION_SECRET={secrets.token_urlsafe(48)}",
+                f"VERIFY_DB_PASSWORD={password}",
+                f"VERIFY_SYSTEM_DB_PASSWORD={password}",
+                f"VERIFY_AIRFLOW_DB_PASSWORD={secrets.token_urlsafe(32)}",
+                f"VERIFY_FERNET_KEY={fernet_key}",
+                f"VERIFY_API_SECRET={api_secret}",
+                "",
+            )
+        ),
+        encoding="utf-8",
+    )
+    if os.name != "nt":
+        for path in (
+            environment_file,
+            secrets_directory / "simple_auth_manager_passwords.json",
+            directory / "browser.json",
+        ):
+            path.chmod(0o600)
+    return environment_file, config_directory, airflow_password
+
+
+def browser_acceptance(docker: str, project: str, directory: Path, env_file: Path) -> bool:
+    """Build and run the optional synthetic OIDC journey against owned services."""
+    built = airflow_compose_command(
+        docker,
+        project,
+        ["build", "browser-frontend"],
+        env_file=env_file,
+        timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+    )
+    if built.returncode:
+        raise RuntimeError(f"Isolated frontend image build failed: {built.stderr.strip()}")
+    started = airflow_compose_command(
+        docker,
+        project,
+        ["up", "-d", "--wait", "--wait-timeout", "180", "keycloak", "api", "browser-frontend"],
+        env_file=env_file,
+        timeout=240,
+    )
+    if started.returncode:
+        raise RuntimeError(f"Browser service readiness failed: {started.stderr.strip()}")
+    credentials = json.loads((directory / "browser.json").read_text(encoding="utf-8"))
+    node_environment = os.environ.copy()
+    node_environment.update(
+        DATARIS_VERIFY_WEB_ORIGIN=credentials["web_origin"],
+        DATARIS_VERIFY_API_ORIGIN=credentials["api_origin"],
+        DATARIS_VERIFY_KEYCLOAK_ORIGIN=credentials["keycloak_origin"],
+        DATARIS_VERIFY_USERNAME=credentials["username"],
+        DATARIS_VERIFY_PASSWORD=credentials["password"],
+        DATARIS_VERIFY_SUBJECT=credentials["subject"],
+        DATARIS_VERIFY_API_CONTAINER=f"{project}-api-1",
+    )
+    web_root = ROOT / "apps" / "web"
+    npm = shutil.which("npm")
+    if npm is None:
+        raise RuntimeError("npm is required to run the isolated Playwright journey")
+    npm_command = [npm, "run", "verify:isolated"]
+    if npm.lower().endswith((".cmd", ".bat")):
+        node = shutil.which("node")
+        npm_cli = Path(npm).resolve().parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+        if node is None or not npm_cli.is_file():
+            raise RuntimeError(
+                "Node.js and npm-cli.js are required for Windows browser verification"
+            )
+        npm_command = [node, str(npm_cli), "run", "verify:isolated"]
+    try:
+        result = subprocess.run(
+            npm_command,
+            cwd=web_root,
+            env=node_environment,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"Isolated browser runner could not complete: {error}") from error
+    if result.stdout:
+        print(result.stdout.strip())
+    if result.returncode:
+        raise RuntimeError(
+            f"Isolated browser journey failed: {result.stderr.strip() or result.stdout.strip()}"
+        )
+    return True
+
+
+def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
+    """Validate, execute, inspect, and always remove one verifier-owned Compose stack."""
+    docker = shutil.which("docker")
+    if docker is None:
+        print("Docker is required for Airflow integration verification.", file=sys.stderr)
+        return 2
+    if not airflow_image_available():
+        print("Build dataris-airflow:3.4.0 before running this profile.", file=sys.stderr)
+        return 2
+    api_image = docker_command(docker, ["image", "inspect", "dataris-api:0.1.0"])
+    if api_image.returncode or not airflow_api_image_ready(docker):
+        print("Building current dataris-api:0.1.0 from apps/api/Dockerfile.", flush=True)
+        built = docker_command(
+            docker,
+            ["build", "--file", "apps/api/Dockerfile", "--tag", "dataris-api:0.1.0", "."],
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+        )
+        if built.returncode or not airflow_api_image_ready(docker):
+            print(
+                f"Current API image build/validation failed: {built.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return 2
+    directory = verification_temporary_directory()
+    try:
+        env_file, _, _ = airflow_environment(directory, execution_id)
+        project = f"dataris-verify-{execution_id[:12]}"
+        result = 1
+        try:
+            resolved = airflow_compose_command(
+                docker, project, ["config", "--quiet"], env_file=env_file
+            )
+            if resolved.returncode:
+                raise RuntimeError(f"Compose config validation failed: {resolved.stderr.strip()}")
+            print(f"Validated isolated Compose project {project}.")
+            certificates = airflow_compose_command(
+                docker, project, ["run", "--rm", "install-registry-certificates"], env_file=env_file
+            )
+            if certificates.returncode:
+                raise RuntimeError(
+                    "Could not install disposable PostgreSQL certificates: "
+                    f"{certificates.stderr.strip()}"
+                )
+            migrated = airflow_compose_command(
+                docker,
+                project,
+                ["up", "-d", "registry-postgres", "airflow-postgres"],
+                env_file=env_file,
+            )
+            if migrated.returncode:
+                raise RuntimeError(f"Database startup failed: {migrated.stderr.strip()}")
+            migrate_result = airflow_compose_command(
+                docker, project, ["run", "--rm", "registry-migrate"], env_file=env_file
+            )
+            if migrate_result.returncode:
+                raise RuntimeError(
+                    f"Registry role initialization failed: {migrate_result.stderr.strip()}"
+                )
+            migrate_result = airflow_compose_command(
+                docker, project, ["run", "--rm", "apply-registry-migrations"], env_file=env_file
+            )
+            if migrate_result.returncode:
+                raise RuntimeError(
+                    f"Registry migration to 0024 failed: {migrate_result.stderr.strip()}"
+                )
+            print(f"Registry migration command completed: {migrate_result.stdout.strip()}")
+            started = airflow_compose_command(
+                docker, project, ["run", "--rm", "airflow-init"], env_file=env_file
+            )
+            if started.returncode:
+                raise RuntimeError(
+                    f"Airflow metadata initialization failed: {started.stderr.strip()}"
+                )
+            started = airflow_compose_command(
+                docker,
+                project,
+                [
+                    "up",
+                    "-d",
+                    "airflow-scheduler",
+                    "airflow-dag-processor",
+                    "airflow-api-server",
+                    "application-api",
+                ],
+                env_file=env_file,
+            )
+            if started.returncode:
+                raise RuntimeError(f"Compose service startup failed: {started.stderr.strip()}")
+            ready = airflow_compose_command(
+                docker,
+                project,
+                [
+                    "up",
+                    "-d",
+                    "--wait",
+                    "--wait-timeout",
+                    str(READINESS_TIMEOUT_SECONDS),
+                    "airflow-api-server",
+                ],
+                env_file=env_file,
+            )
+            if ready.returncode:
+                raise RuntimeError(f"Airflow readiness failed: {ready.stderr.strip()}")
+            scheduler = f"{project}-airflow-scheduler-1"
+            revision = docker_command(
+                docker,
+                [
+                    "exec",
+                    scheduler,
+                    "bash",
+                    "-ec",
+                    (
+                        '/home/airflow/.local/bin/python -c "from airflow.models import DagBag; '
+                        "bag=DagBag('/opt/airflow/dags'); "
+                        "assert not bag.import_errors, bag.import_errors; "
+                        "required={'verification_probe','dataris_application_bronze',"
+                        "'dataris_registered_dataset_verify'}; "
+                        "assert required.issubset(set(bag.dag_ids)), bag.dag_ids; "
+                        "print('DAG imports:', ', '.join(bag.dag_ids))\"; "
+                        '/home/airflow/.local/bin/python -c "import airflow; '
+                        "assert airflow.__version__ == '3.4.0'\"; dataris --help >/dev/null"
+                    ),
+                ],
+            )
+            if revision.returncode:
+                raise RuntimeError(
+                    f"DAG import/image verification failed: {revision.stderr.strip()}"
+                )
+            migrated = docker_command(
+                docker,
+                [
+                    "exec",
+                    f"{project}-registry-postgres-1",
+                    "psql",
+                    "-U",
+                    "dataris_verify",
+                    "-d",
+                    "dataris_verify",
+                    "-Atc",
+                    (
+                        "select schemaname || '.' || tablename from pg_tables "
+                        "where tablename='dataris_alembic_version'"
+                    ),
+                ],
+            )
+            print(f"Alembic version table location: {migrated.stdout.strip()}")
+            if migrated.returncode or migrated.stdout.strip() != "public.dataris_alembic_version":
+                raise RuntimeError(
+                    "Registry migration table verification failed: "
+                    f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
+                )
+            migrated = docker_command(
+                docker,
+                [
+                    "exec",
+                    f"{project}-registry-postgres-1",
+                    "psql",
+                    "-U",
+                    "dataris_verify",
+                    "-d",
+                    "dataris_verify",
+                    "-Atc",
+                    "select version_num from public.dataris_alembic_version",
+                ],
+            )
+            if migrated.returncode or migrated.stdout.strip() != "0024_execution_process_owners":
+                raise RuntimeError(
+                    "Registry revision verification failed: "
+                    f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
+                )
+            print(f"DAG imports cleanly; registry revision is {migrated.stdout.strip()}.")
+            if browser:
+                browser_acceptance(docker, project, directory, env_file)
+            dag_ready = False
+            dag_deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+            while time.monotonic() < dag_deadline:
+                check_dag = docker_command(
+                    docker, ["exec", scheduler, "airflow", "dags", "list", "--output", "json"]
+                )
+                if (
+                    check_dag.returncode == 0
+                    and '"dag_id": "verification_probe"' in check_dag.stdout
+                ):
+                    dag_ready = True
+                    break
+                time.sleep(2)
+            if not dag_ready:
+                raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
+            # Run a deterministic task under the real LocalExecutor scheduler and persist its PID.
+            airflow_password = json.loads(
+                (directory / "secrets" / "simple_auth_manager_passwords.json").read_text(
+                    encoding="utf-8"
+                )
+            )["admin"]
+            trigger_script = (
+                "import json,urllib.request,uuid; "
+                "token_request=urllib.request.Request('http://airflow-api-server:8080/auth/token',data=json.dumps({'username':'admin','password':"
+                + json.dumps(airflow_password)
+                + "}).encode(),headers={'Content-Type':'application/json'},method='POST'); "
+                "token=json.loads(urllib.request.urlopen(token_request,timeout=10).read()) "
+                "['access_token']; "
+                "unpause=urllib.request.Request("
+                "'http://airflow-api-server:8080/api/v2/dags/verification_probe', "
+                "data=b'{\"is_paused\":false}', "
+                "headers={'Content-Type':'application/json','Authorization':'Bearer '+token}, "
+                "method='PATCH'); "
+                "urllib.request.urlopen(unpause,timeout=10).read(); "
+                "payload=json.dumps({'dag_run_id':'verify_'+uuid.uuid4().hex, "
+                "'logical_date':'2024-01-01T00:00:00Z'}).encode(); "
+                "request=urllib.request.Request("
+                "'http://airflow-api-server:8080/api/v2/dags/verification_probe/dagRuns', "
+                "data=payload, "
+                "headers={'Content-Type':'application/json','Authorization':'Bearer '+token}, "
+                "method='POST'); "
+                "print(urllib.request.urlopen(request,timeout=10).read().decode())"
+            )
+            trigger = docker_command(
+                docker, ["exec", scheduler, "/home/airflow/.local/bin/python", "-c", trigger_script]
+            )
+            if trigger.returncode:
+                raise RuntimeError(f"Could not trigger synthetic task: {trigger.stderr.strip()}")
+            trigger_document = json.loads(trigger.stdout)
+            run_id_value = trigger_document["dag_run_id"]
+            if not re.fullmatch(r"verify_[0-9a-f]{32}", run_id_value):
+                raise RuntimeError("Airflow returned an unexpected synthetic run identifier")
+            task_file = f"/tmp/dataris-verify-{execution_id}.pid"  # noqa: S108
+            deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+            task_pid_result = docker_command(docker, ["exec", scheduler, "test", "-s", task_file])
+            while time.monotonic() < deadline and task_pid_result.returncode:
+                time.sleep(1)
+                task_pid_result = docker_command(
+                    docker, ["exec", scheduler, "test", "-s", task_file]
+                )
+            if task_pid_result.returncode:
+                states = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        scheduler,
+                        "airflow",
+                        "tasks",
+                        "states-for-dag-run",
+                        "verification_probe",
+                        run_id_value,
+                    ],
+                )
+                raise RuntimeError(
+                    "Synthetic LocalExecutor task did not record its process identity; "
+                    f"persisted task state: {states.stdout.strip()} {states.stderr.strip()}"
+                )
+            pid_result = docker_command(docker, ["exec", scheduler, "cat", task_file])
+            task_pid = int(pid_result.stdout.strip())
+            process_containers = [
+                scheduler,
+                f"{project}-airflow-api-server-1",
+                f"{project}-airflow-dag-processor-1",
+            ]
+            process_owner = None
+            identity = None
+            for container in process_containers:
+                candidate = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        container,
+                        "sh",
+                        "-ec",
+                        f"test -r /proc/{task_pid}/cmdline && cat /proc/{task_pid}/cmdline",
+                    ],
+                )
+                if candidate.returncode == 0 and candidate.stdout.strip():
+                    process_owner = container
+                    identity = candidate
+                    break
+            if process_owner is None or identity is None:
+                evidence = []
+                for container in process_containers:
+                    snapshot = docker_command(docker, ["exec", container, "ps", "-ef"])
+                    evidence.append(f"{container}: {snapshot.stdout.strip()[-1200:]}")
+                raise RuntimeError(
+                    f"LocalExecutor task process {task_pid} was not observable in its "
+                    f"execution containers: {'; '.join(evidence)}"
+                )
+            print(
+                f"Airflow run {run_id_value}; task record_process; process {task_pid} "
+                f"in {process_owner}: {identity.stdout.strip()}"
+            )
+            terminated_signal = docker_command(
+                docker,
+                ["exec", process_owner, "sh", "-ec", f"kill -TERM {task_pid}"],
+            )
+            if terminated_signal.returncode:
+                raise RuntimeError(
+                    f"Could not send SIGTERM to owned task process {task_pid}: "
+                    f"{terminated_signal.stderr.strip()}"
+                )
+            terminated = False
+            for _ in range(30):
+                check = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        process_owner,
+                        "sh",
+                        "-ec",
+                        (
+                            f"if kill -0 {task_pid} 2>/dev/null; then "
+                            f"read -r _ _ state _ </proc/{task_pid}/stat; "
+                            'test "$state" = Z; fi'
+                        ),
+                    ],
+                )
+                if check.returncode == 0:
+                    terminated = True
+                    break
+                time.sleep(1)
+            print(f"Task process {task_pid} termination observed: {terminated}.")
+            task_state = None
+            airflow_database = f"{project}-airflow-postgres-1"
+            for _ in range(30):
+                current_state = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        "-i",
+                        airflow_database,
+                        "psql",
+                        "-U",
+                        "airflow_verify",
+                        "-d",
+                        "airflow",
+                        "-v",
+                        f"run_id={run_id_value}",
+                        "-Atf",
+                        "-",
+                    ],
+                    input_text=(
+                        "select state from task_instance where "
+                        "dag_id='verification_probe' and run_id=:'run_id' "
+                        "and task_id='record_process';\n"
+                    ),
+                )
+                if current_state.returncode == 0 and current_state.stdout.strip() == "failed":
+                    task_state = current_state
+                    break
+                task_state = current_state
+                time.sleep(2)
+            print(
+                "Persisted task state query: "
+                f"{task_state.stdout.strip() or task_state.stderr.strip()}"
+            )
+            if (
+                not terminated
+                or task_state is None
+                or task_state.returncode
+                or task_state.stdout.strip() != "failed"
+            ):
+                raise RuntimeError(
+                    "Task process termination or persisted Airflow task state "
+                    "could not be verified."
+                )
+            docker_command(docker, ["exec", scheduler, "rm", "-f", task_file])
+            result = 0
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+            print(f"Airflow verification failed: {error}", file=sys.stderr)
+            log_services = ["airflow-scheduler", "airflow-api-server", "application-api"]
+            if browser:
+                log_services.extend(["keycloak", "api", "browser-frontend"])
+            logs = airflow_compose_command(
+                docker, project, ["logs", "--tail=35", *log_services], env_file=env_file
+            )
+            if logs.stdout:
+                print(logs.stdout, file=sys.stderr)
+            containers = docker_command(
+                docker, ["ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"]
+            )
+            for container_id in containers.stdout.splitlines():
+                details = docker_command(
+                    docker,
+                    [
+                        "inspect",
+                        "--format",
+                        "{{.Name}} {{.State.Status}} {{.State.ExitCode}}",
+                        container_id,
+                    ],
+                )
+                print(details.stdout.strip(), file=sys.stderr)
+                tail = docker_command(docker, ["logs", "--tail=100", container_id])
+                if tail.stdout:
+                    print(tail.stdout[-5000:], file=sys.stderr)
+        finally:
+            stopped = airflow_compose_command(
+                docker,
+                project,
+                ["--profile", "browser", "down", "--volumes", "--remove-orphans"],
+                env_file=env_file,
+            )
+            if stopped.returncode:
+                print(
+                    f"Owned verification cleanup failed: {stopped.stderr.strip()}", file=sys.stderr
+                )
+                result = 3
+            else:
+                print(f"Removed owned Compose stack {project}, its volumes and isolated network.")
+        scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
+        if not scratch_mounts_clean or not remove_verification_directory(directory):
+            result = 3
+        return result
+    except (OSError, RuntimeError) as error:
+        print(f"Could not prepare Airflow verification: {error}", file=sys.stderr)
+        remove_verification_directory(directory)
+        return 2
 
 
 def process_is_running(process_id: int) -> bool:
@@ -518,10 +1350,11 @@ def doctor(profile: str) -> int:
 
     if profile in {"integration", "s3", "airflow", "browser", "full"}:
         try:
-            with verification_temporary_directory() as directory:
-                probe = Path(directory) / "write-check"
-                probe.write_text("verification", encoding="utf-8")
-                writable = probe.read_text(encoding="utf-8") == "verification"
+            scratch = verification_temporary_directory()
+            probe = scratch / "write-check"
+            probe.write_text("verification", encoding="utf-8")
+            writable = probe.read_text(encoding="utf-8") == "verification"
+            writable = remove_verification_directory(scratch) and writable
         except OSError:
             writable = False
         report(
@@ -603,19 +1436,11 @@ def doctor(profile: str) -> int:
         )
 
     if profile == "airflow":
+        report("current Airflow image", airflow_image_available(), "dataris-airflow:3.4.0")
         report(
-            "canonical Airflow config",
-            (ROOT / "airflow" / ".env").is_file(),
-            "airflow/.env available"
-            if (ROOT / "airflow" / ".env").is_file()
-            else "airflow/.env unavailable",
-            required=False,
-        )
-        report(
-            "isolated Airflow profile",
-            False,
-            "not implemented; canonical deployment is not used as a substitute",
-            required=True,
+            "verification Compose definition",
+            VERIFICATION_COMPOSE_FILE.is_file(),
+            str(VERIFICATION_COMPOSE_FILE.relative_to(ROOT)),
         )
 
     if profile == "browser":
@@ -638,12 +1463,9 @@ def doctor(profile: str) -> int:
             None,
         )
         report(
-            "browser identity config",
-            (ROOT / "airflow" / ".identity" / "credentials.json").is_file(),
-            "local identity available"
-            if (ROOT / "airflow" / ".identity" / "credentials.json").is_file()
-            else "run setup for local identity",
-            required=True,
+            "synthetic identity setup",
+            True,
+            "isolated realm and credentials are generated per execution",
         )
         report(
             "Chrome",
@@ -1034,7 +1856,18 @@ def main() -> int:
         return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "mode", choices=("offline", "integration", "s3", "full", "recover", "doctor", "profile")
+        "mode",
+        choices=(
+            "offline",
+            "integration",
+            "s3",
+            "airflow",
+            "browser",
+            "full",
+            "recover",
+            "doctor",
+            "profile",
+        ),
     )
     parser.add_argument(
         "--profile",
@@ -1114,6 +1947,8 @@ def main() -> int:
         ]
         selected.extend(pytest_args)
         return integration(selected, s3_fixture=True)
+    if mode in {"airflow", "browser"}:
+        return airflow_stack(os.environ["DATARIS_VERIFY_RUN_ID"], browser=mode == "browser")
     return engineering(collect_coverage=True, pytest_args=pytest_args)
 
 

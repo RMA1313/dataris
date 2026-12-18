@@ -8,6 +8,12 @@ On 2026-12-15, all eight canonical services reached healthy status on Windows Do
 
 M15 remains done. M16 implementation work already present in the working tree is preserved and was not continued under R02.
 
+## Historical issue inventory
+
+| Issue | Resolution | Evidence |
+| --- | --- | --- |
+| ENV-F02–F05 — dedicated verification runtime | Closed with an execution-labeled disposable Compose project and Airflow/browser verifier profiles. The 2026-12-18 browser acceptance reached registry revision `0024_execution_process_owners`; current registered DAG imports passed; LocalExecutor run `verify_aad96b5826494dd78ce122e2ea3060cd`, task `record_process`, scheduler child PID `74` was observed and terminated, and the persisted task state became `failed`. Isolated OIDC login, API access, project scope, and refresh persistence passed. Both success and controlled task-failure cleanup completed. The canonical pilot remained 8/8 healthy. | [Airflow verification instructions](airflow/README.md#disposable-integration-verification); verifier stdout under `.cache/verify/` for the execution |
+
 ## Task status
 
 Use one status per task: `not started`, `in progress`, `blocked`, or `done`. Update status here when work begins or its state changes. A blocked task records the specific external dependency or decision needed. Keep details in the task's eventual change or review; this file is the status authority.
