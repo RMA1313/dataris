@@ -15,6 +15,7 @@ from dataris.asset_registry import AssetRegistry, StorageRootRecord, storage_roo
 from dataris.configuration import materialization_settings
 from dataris.local_storage import resolve_local_path
 from dataris.registry import (
+    application_operations,
     asset_locations,
     assets,
     project_datasets,
@@ -25,6 +26,7 @@ from dataris.registry import (
 )
 from dataris.storage_backends import S3StorageBackend, capabilities_for
 from dataris.storage_lifecycle import (
+    reconcile_bronze_outputs,
     reconcile_project_operations,
     recover_materialization_directories,
     transfer_asset,
@@ -624,6 +626,47 @@ def recover_project_storage(
     with request.app.state.engine.begin() as connection:
         _edit_project(connection, actor, workspace_id, project_id)
         return reconcile_project_operations(connection, project_id, dry_run=body.dry_run)
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/storage/bronze-orphans/reconcile")
+def reconcile_project_bronze_orphans(
+    workspace_id: UUID,
+    project_id: UUID,
+    body: RecoveryRequest,
+    request: Request,
+    storage_id: UUID,
+    operation_id: UUID | None = None,
+):
+    actor = request.state.session["user_id"]
+    if not body.dry_run and not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit_project(connection, actor, workspace_id, project_id)
+        permitted = connection.execute(
+            select(project_storage_locations.c.storage_id).where(
+                project_storage_locations.c.project_id == project_id,
+                project_storage_locations.c.storage_id == storage_id,
+            )
+        ).scalar_one_or_none()
+        if permitted is None:
+            raise HTTPException(404, "Storage location not found")
+        if operation_id is not None:
+            owned = connection.execute(
+                select(application_operations.c.id).where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.project_id == project_id,
+                    application_operations.c.output_storage_id == storage_id,
+                )
+            ).scalar_one_or_none()
+            if owned is None:
+                raise HTTPException(404, "Operation not found")
+    return reconcile_bronze_outputs(
+        AssetRegistry(),
+        request.app.state.engine.connect,
+        storage_id=storage_id,
+        operation_id=operation_id,
+        dry_run=body.dry_run,
+    )
 
 
 @router.post("/workspaces/{workspace_id}/storage/recovery/materializations")

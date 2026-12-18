@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -19,12 +20,15 @@ from sqlalchemy import func, select, update
 
 from dataris.local_storage import (
     StorageAccessError,
+    discard_staged_file,
     inspect_file,
     prepare_local_destination,
     resolve_local_path,
 )
 from dataris.registry import (
+    application_operations,
     asset_locations,
+    processing_executions,
     project_storage_reservations,
     storage_transfers,
 )
@@ -449,6 +453,243 @@ def reconcile_project_operations(connection, project_id: UUID, *, dry_run: bool)
         "candidates": [{"kind": kind, "id": str(identity)} for kind, identity in candidates],
         "diagnostics": diagnostics,
     }
+
+
+def reconcile_bronze_outputs(
+    registry: AssetRegistry,
+    connection_factory: Any,
+    *,
+    storage_id: UUID,
+    operation_id: UUID | None = None,
+    dry_run: bool = True,
+) -> dict[str, Any]:
+    """Inspect exact attempt-owned Bronze paths; delete only verified terminated orphans."""
+    from dataris.execution_owner import ProcessOwner, classify_execution
+    from dataris.local_storage import StagedAsset
+
+    with connection_factory() as connection:
+        root = registry.get_storage_root(connection, storage_id)
+        if root is None:
+            raise StorageAccessError("Unknown storage root")
+        operations = (
+            connection.execute(
+                select(application_operations)
+                .where(
+                    application_operations.c.output_storage_id == storage_id,
+                    application_operations.c.kind == "bronze",
+                )
+                .order_by(application_operations.c.id)
+            )
+            .mappings()
+            .all()
+        )
+        if operation_id is not None:
+            operations = [row for row in operations if row["id"] == operation_id]
+        locations = (
+            connection.execute(
+                select(asset_locations.c.relative_path, asset_locations.c.verification).where(
+                    asset_locations.c.storage_id == storage_id
+                )
+            )
+            .mappings()
+            .all()
+        )
+        registered = {row["relative_path"]: row["verification"] or {} for row in locations}
+        executions = (
+            connection.execute(
+                select(processing_executions).where(
+                    processing_executions.c.application_operation_id.is_not(None)
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+    outputs: list[dict[str, Any]] = []
+    operations_by_id = {row["id"]: row for row in operations}
+    for execution in executions:
+        operation = operations_by_id.get(execution["application_operation_id"])
+        if operation is None or (operation_id is not None and operation["id"] != operation_id):
+            continue
+        execution_id = execution["id"]
+        attempt = execution["application_attempt"]
+        if attempt is None:
+            continue
+        relative_path = (
+            f"bronze/{operation['id']}/attempt-{attempt}/{execution_id}.json"
+            if root.storage_type == "object_storage"
+            else f"bronze/{execution_id}.json"
+        )
+        try:
+            stage = _bronze_staging_path(root, execution_id)
+            stage_accessible = True
+        except StorageAccessError:
+            stage = None
+            stage_accessible = False
+        owner_values = tuple(
+            operation[name]
+            for name in ("owner_host", "owner_boot_id", "owner_pid", "owner_started_at")
+        )
+        if any(value is None for value in owner_values):
+            owner_state = "unknown"
+        else:
+            owner_state = classify_execution(
+                ProcessOwner(
+                    str(owner_values[0]),
+                    str(owner_values[1]),
+                    int(owner_values[2]),
+                    float(owner_values[3]),
+                ),
+                authoritative_attempt=operation["status"] in {"running", "failed"},
+                running=operation["status"] == "running",
+                completed_evidence=bool(operation["output_asset_ids"]),
+                owner_authority_reachable=True,
+            )
+            if attempt != operation["attempt"]:
+                owner_state = "superseded"
+
+        paths = [("final", relative_path)]
+        if root.storage_type != "object_storage":
+            paths.append(("staging", f".dataris-staging/{execution_id}"))
+        else:
+            paths.append(("local_staging", str(stage)))
+        for kind, identity in paths:
+            if kind in {"staging", "local_staging"}:
+                if not stage_accessible or stage is None:
+                    outputs.append(
+                        _bronze_output(operation, execution_id, kind, identity, "inaccessible")
+                    )
+                    continue
+                try:
+                    present = stat.S_ISREG(stage.lstat().st_mode)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    outputs.append(
+                        _bronze_output(operation, execution_id, kind, identity, "inaccessible")
+                    )
+                    continue
+                if not present:
+                    outputs.append(
+                        _bronze_output(operation, execution_id, kind, identity, "conflicting")
+                    )
+                    continue
+                try:
+                    observed = inspect_file(stage)
+                except StorageAccessError:
+                    outputs.append(
+                        _bronze_output(operation, execution_id, kind, identity, "inaccessible")
+                    )
+                    continue
+            else:
+                if root.storage_type == "object_storage":
+                    try:
+                        backend = S3StorageBackend(root)
+                        if not backend.exists(identity):
+                            continue
+                        observed = backend.inspect(identity)
+                    except StorageAccessError:
+                        outputs.append(
+                            _bronze_output(operation, execution_id, kind, identity, "inaccessible")
+                        )
+                        continue
+                else:
+                    try:
+                        observed = inspect_file(resolve_local_path(root, identity))
+                    except StorageAccessError as error:
+                        if getattr(error, "errno", None) == errno.ENOENT:
+                            continue
+                        outputs.append(
+                            _bronze_output(operation, execution_id, kind, identity, "inaccessible")
+                        )
+                        continue
+            verification = registered.get(identity)
+            if kind == "final" and verification is not None:
+                state = (
+                    "verified_registered"
+                    if verification.get("observed_sha256") == observed.observed_sha256
+                    and verification.get("observed_byte_size") == observed.observed_byte_size
+                    else "conflicting"
+                )
+            elif owner_state in {"active", "unknown", "superseded"}:
+                state = owner_state
+            elif execution["status"] not in {"running", "failed"}:
+                state = "conflicting"
+            else:
+                state = "unregistered_attempt_owned"
+            record = _bronze_output(operation, execution_id, kind, identity, state)
+            record.update(sha256=observed.observed_sha256, byte_size=observed.observed_byte_size)
+            if (
+                not dry_run
+                and state == "unregistered_attempt_owned"
+                and owner_state in {"confirmed_terminated", "completed_unsettled"}
+                and operation["status"] == "failed"
+            ):
+                if kind in {"staging", "local_staging"}:
+                    if stage is None:
+                        raise StorageAccessError("Attempt staging path is inaccessible")
+                    discard_staged_file(root, StagedAsset(execution_id, stage))
+                elif root.storage_type == "object_storage":
+                    backend = S3StorageBackend(root)
+                    _delete_s3_attempt_object(backend, identity)
+                else:
+                    resolve_local_path(root, identity).unlink()
+                record["decision"] = "removed"
+            outputs.append(record)
+    return {"dry_run": dry_run, "storage_id": str(storage_id), "outputs": outputs}
+
+
+def _bronze_staging_path(root, execution_id: UUID) -> Path:
+    if root.storage_type == "object_storage":
+        from dataris.configuration import materialization_settings
+
+        temporary_root, _ = materialization_settings()
+        return temporary_root / "dataris-staging" / str(root.id) / str(execution_id)
+    return resolve_local_path(root, f".dataris-staging/{execution_id}", allow_missing=True)
+
+
+def _bronze_output(operation, execution_id, kind, identity, state):
+    return {
+        "operation_id": str(operation["id"]),
+        "attempt": operation["attempt"],
+        "execution_id": str(execution_id),
+        "kind": kind,
+        "identity": identity,
+        "state": state,
+        "decision": "preserved",
+    }
+
+
+def _delete_s3_attempt_object(backend: S3StorageBackend, relative_path: str) -> None:
+    key = backend.key(relative_path)
+    try:
+        versioning = backend.client.get_bucket_versioning(Bucket=backend.bucket).get("Status")
+        if versioning in {"Enabled", "Suspended"}:
+            paginator = backend.client.get_paginator("list_object_versions")
+            exact = []
+            for page in paginator.paginate(Bucket=backend.bucket, Prefix=key):
+                exact.extend(
+                    {"Key": item["Key"], "VersionId": item["VersionId"]}
+                    for category in ("Versions", "DeleteMarkers")
+                    for item in page.get(category, [])
+                    if item.get("Key") == key
+                )
+            if exact:
+                for start in range(0, len(exact), 1000):
+                    response = backend.client.delete_objects(
+                        Bucket=backend.bucket,
+                        Delete={"Objects": exact[start : start + 1000], "Quiet": False},
+                    )
+                    if response.get("Errors"):
+                        raise StorageAccessError("S3 attempt version cleanup was incomplete")
+        else:
+            backend.client.delete_object(Bucket=backend.bucket, Key=key)
+        if backend.exists(relative_path):
+            raise StorageAccessError("S3 attempt object remains after authorized cleanup")
+    except StorageAccessError:
+        raise
+    except Exception as error:
+        raise StorageAccessError("S3 attempt cleanup could not be verified") from error
 
 
 def _owner_process_stopped(process_id: int) -> bool:

@@ -108,3 +108,94 @@ def test_materialization_recovery_uses_operation_owner_and_preserves_unknown(tmp
     assert recovered == planned
     assert not dead.exists()
     assert active.exists() and unknown.exists()
+
+
+def test_bronze_orphan_reconciliation_preserves_unknown_without_deleting(tmp_path, monkeypatch):
+    from dataris.storage_lifecycle import reconcile_bronze_outputs
+
+    operation_id, execution_id, storage_id = uuid4(), uuid4(), uuid4()
+    root = StorageRootRecord(
+        storage_id,
+        "local_filesystem",
+        "derived_outputs",
+        {"root": {"uri": tmp_path.as_uri()}, "access": {"read": "allowed"}},
+    )
+    output = tmp_path / "bronze" / f"{execution_id}.json"
+    output.parent.mkdir()
+    output.write_bytes(b"orphan bytes")
+    stage_root = tmp_path / ".dataris-staging"
+    stage_root.mkdir()
+    (stage_root / str(execution_id)).write_bytes(b"orphan bytes")
+    operation = {
+        "id": operation_id,
+        "execution_id": execution_id,
+        "output_storage_id": storage_id,
+        "kind": "bronze",
+        "attempt": 1,
+        "status": "running",
+        "owner_host": None,
+        "owner_boot_id": None,
+        "owner_pid": None,
+        "owner_started_at": None,
+        "output_asset_ids": [],
+    }
+    execution = {
+        "id": execution_id,
+        "status": "running",
+        "application_operation_id": operation_id,
+        "application_attempt": 1,
+    }
+
+    class FakeRegistry:
+        def get_storage_root(self, connection, identity):
+            assert identity == storage_id
+            return root
+
+    class FakeConnection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def execute(self, query):
+            class Result:
+                def mappings(self):
+                    return self
+
+                def all(self):
+                    if "application_operations" in str(query):
+                        return [operation]
+                    if "asset_locations" in str(query):
+                        return []
+                    return [execution]
+
+            return Result()
+
+    connection = FakeConnection
+    result = reconcile_bronze_outputs(
+        FakeRegistry(), connection, storage_id=storage_id, dry_run=True
+    )
+    assert {item["state"] for item in result["outputs"]} == {"unknown"}
+    assert output.exists() and (stage_root / str(execution_id)).exists()
+    monkeypatch.setattr(
+        "dataris.execution_owner.classify_process_owner", lambda owner: "terminated"
+    )
+    operation.update(
+        status="failed",
+        owner_host="local-host",
+        owner_boot_id="boot-id",
+        owner_pid=98765,
+        owner_started_at=1.0,
+    )
+    execution["status"] = "failed"
+    cleanup = reconcile_bronze_outputs(
+        FakeRegistry(), connection, storage_id=storage_id, dry_run=False
+    )
+    assert len(cleanup["outputs"]) == 2
+    assert all(item["decision"] == "removed" for item in cleanup["outputs"])
+    assert not output.exists() and not (stage_root / str(execution_id)).exists()
+    repeated = reconcile_bronze_outputs(
+        FakeRegistry(), connection, storage_id=storage_id, dry_run=False
+    )
+    assert repeated["outputs"] == []

@@ -131,6 +131,7 @@ def test_registered_asset_bronze_execution_persists_retrievable_evidence(
     db = engine.execution_options(schema_translate_map={None: schema})
     try:
         dataset_id, asset_id, input_root_id, evidence_root_id = (uuid4() for _ in range(4))
+        project_id, actor_id, operation_id, reservation_id = (uuid4() for _ in range(4))
         input_dir, evidence_dir = tmp_path / "input", tmp_path / "evidence"
         input_dir.mkdir()
         evidence_dir.mkdir()
@@ -387,6 +388,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
     db = engine.execution_options(schema_translate_map={None: schema})
     entered_boundary = threading.Event()
     release_attempt = threading.Event()
+    ownership_transferred = threading.Event()
     attempt_errors: list[BaseException] = []
     remote_bucket: str | None = None
     s3_client = None
@@ -418,6 +420,9 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 aws_access_key_id=os.environ.get("DATARIS_TEST_S3_ACCESS", "dataris-test-access"),
                 aws_secret_access_key=os.environ.get(
                     "DATARIS_TEST_S3_SECRET", "dataris-test-secret"
+                ),
+                config=__import__("botocore.config", fromlist=["Config"]).Config(
+                    s3={"addressing_style": "path"}
                 ),
             )
             s3_client.create_bucket(Bucket=remote_bucket)
@@ -520,7 +525,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
 
             def delayed_remote_write(self, *args, **kwargs):
                 entered_boundary.set()
-                if not release_attempt.wait(timeout=30):
+                if not ownership_transferred.wait(timeout=30):
                     raise TimeoutError("test did not release delayed S3 write")
                 return real_write_staged(self, *args, **kwargs)
 
@@ -545,7 +550,10 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
 
         attempt_thread = threading.Thread(target=run_stale_attempt, daemon=True)
         attempt_thread.start()
-        assert entered_boundary.wait(timeout=30), "Attempt 1 did not reach output boundary"
+        if not entered_boundary.wait(timeout=30):
+            if attempt_errors:
+                raise attempt_errors[0]
+            pytest.fail("Attempt 1 did not reach output boundary")
         # Ownership transfers while the actual S3 upload is deliberately held.
         with db.begin() as connection:
             owner = (
@@ -567,6 +575,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 )
                 .values(attempt=2, airflow_run_id=f"dataris_{operation_id.hex}_attempt_2")
             )
+        ownership_transferred.set()
         release_attempt.set()
         attempt_thread.join(timeout=30)
         assert not attempt_thread.is_alive(), "stale Attempt 1 did not terminate"
@@ -619,6 +628,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
             )
         if remote_bucket:
             from dataris.storage_backends import S3StorageBackend
+            from dataris.storage_lifecycle import reconcile_bronze_outputs
 
             with db.connect() as connection:
                 configured_root = registry.get_storage_root(connection, evidence_root_id)
@@ -642,6 +652,21 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
                 ]
                 == stale_remote.observed_byte_size
             )
+            planned_orphans = reconcile_bronze_outputs(
+                registry,
+                db.connect,
+                storage_id=evidence_root_id,
+                operation_id=operation_id,
+                dry_run=True,
+            )
+            planned_stale = next(
+                item for item in planned_orphans["outputs"] if item["identity"] == stale_key
+            )
+            assert planned_stale["state"] == "unknown"
+            assert planned_stale["decision"] == "preserved"
+            retained_remote = s3_backend.inspect(stale_key)
+            assert retained_remote.observed_sha256 == stale_remote.observed_sha256
+            assert retained_remote.observed_byte_size == stale_remote.observed_byte_size
         else:
             assert list((evidence_dir / "bronze").glob("*.json")) == []
             staged = evidence_dir / ".dataris-staging"
@@ -691,6 +716,70 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
             assert s3_backend is not None
             ambiguous_object = s3_backend.inspect(ambiguous_key)
             assert ambiguous_object.observed_byte_size > 0
+            from dataris.execution_owner import current_process_owner
+            from dataris.storage_lifecycle import reconcile_bronze_outputs
+
+            recorded_owner = current_process_owner()
+            monkeypatch.setattr(
+                "dataris.execution_owner.classify_process_owner",
+                lambda owner: "terminated",
+            )
+            with db.begin() as connection:
+                connection.execute(
+                    update(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .values(
+                        owner_host=recorded_owner.host_id,
+                        owner_boot_id=recorded_owner.boot_id,
+                        owner_pid=recorded_owner.pid,
+                        owner_started_at=recorded_owner.process_started_at,
+                        status="failed",
+                    )
+                )
+            dry_run_orphans = reconcile_bronze_outputs(
+                registry,
+                db.connect,
+                storage_id=evidence_root_id,
+                operation_id=operation_id,
+                dry_run=True,
+            )
+            ambiguous_record = next(
+                item for item in dry_run_orphans["outputs"] if item["identity"] == ambiguous_key
+            )
+            assert ambiguous_record["state"] == "unregistered_attempt_owned"
+            assert ambiguous_record["sha256"] == ambiguous_object.observed_sha256
+            assert ambiguous_record["byte_size"] == ambiguous_object.observed_byte_size
+            preserved = s3_backend.inspect(ambiguous_key)
+            assert preserved.observed_sha256 == ambiguous_object.observed_sha256
+            assert preserved.observed_byte_size == ambiguous_object.observed_byte_size
+            cleaned = reconcile_bronze_outputs(
+                registry,
+                db.connect,
+                storage_id=evidence_root_id,
+                operation_id=operation_id,
+                dry_run=False,
+            )
+            assert (
+                next(item for item in cleaned["outputs"] if item["identity"] == ambiguous_key)[
+                    "decision"
+                ]
+                == "removed"
+            )
+            assert not s3_backend.exists(ambiguous_key)
+            repeated_cleanup = reconcile_bronze_outputs(
+                registry,
+                db.connect,
+                storage_id=evidence_root_id,
+                operation_id=operation_id,
+                dry_run=False,
+            )
+            assert all(item["identity"] != ambiguous_key for item in repeated_cleanup["outputs"])
+            with db.begin() as connection:
+                connection.execute(
+                    update(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .values(status="running")
+                )
             monkeypatch.setattr(
                 bronze_operations.S3StorageBackend, "write_staged", real_write_staged
             )
@@ -713,6 +802,8 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         if remote_bucket:
             assert s3_client is not None
             assert s3_backend is not None
+            if ambiguous_execution is not None:
+                assert not s3_backend.exists(ambiguous_key)
             accepted_remote = s3_backend.inspect(output["relative_path"])
             assert accepted_remote.observed_sha256 == output["sha256"]
             assert accepted_remote.observed_byte_size == len(
@@ -1298,6 +1389,7 @@ def test_local_publication_database_failure_leaves_reconcilable_orphan(
     db = engine.execution_options(schema_translate_map={None: schema})
     try:
         dataset_id, asset_id, input_root_id, evidence_root_id = (uuid4() for _ in range(4))
+        project_id, actor_id, operation_id, reservation_id = (uuid4() for _ in range(4))
         input_dir, evidence_dir = tmp_path / "input", tmp_path / "evidence"
         input_dir.mkdir()
         evidence_dir.mkdir()
@@ -1306,13 +1398,19 @@ def test_local_publication_database_failure_leaves_reconcilable_orphan(
         expected_hash = hashlib.sha256(source.read_bytes()).hexdigest()
         registry = AssetRegistry()
         from dataris.local_storage import register_existing_file
-        from dataris.registry import Registry, assets
+        from dataris.registry import Registry, assets, projects, registry_identities
 
         with db.begin() as connection:
             Registry().register(
                 connection,
                 "dataset",
                 {"contract_version": "1.0", "id": str(dataset_id), "kind": "dataset"},
+            )
+            connection.execute(registry_identities.insert().values(id=project_id, kind="project"))
+            connection.execute(
+                projects.insert().values(
+                    id=project_id, name="Orphan reconciliation project", configuration={}
+                )
             )
             registry.register_storage_root(
                 connection, _root(input_root_id, input_dir, "preserved_data", "denied")
@@ -1330,6 +1428,30 @@ def test_local_publication_database_failure_leaves_reconcilable_orphan(
             relative_path="observations.csv",
             provenance_ref="source-record://orphan-test",
         )
+        with db.begin() as connection:
+            connection.execute(
+                application_operations.insert().values(
+                    id=operation_id,
+                    project_id=project_id,
+                    submitted_by=actor_id,
+                    kind="bronze",
+                    input_asset_id=asset_id,
+                    output_storage_id=evidence_root_id,
+                    airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                    status="running",
+                    attempt=1,
+                )
+            )
+            connection.execute(
+                project_storage_reservations.insert().values(
+                    id=reservation_id,
+                    project_id=project_id,
+                    operation_id=str(operation_id),
+                    purpose="bronze_outputs",
+                    reserved_bytes=100_000,
+                    state="active",
+                )
+            )
         configuration = {
             "contract_version": "1.0",
             "kind": "bronze_processing",
@@ -1354,6 +1476,8 @@ def test_local_publication_database_failure_leaves_reconcilable_orphan(
                 asset_id=asset_id,
                 evidence_storage_id=evidence_root_id,
                 configuration=configuration,
+                operation_id=operation_id,
+                operation_attempt=1,
             )
         outputs = list((evidence_dir / "bronze").glob("*.json"))
         assert len(outputs) == 1
@@ -1377,12 +1501,58 @@ def test_local_publication_database_failure_leaves_reconcilable_orphan(
                 .mappings()
                 .one()
             )
+            operation = (
+                connection.execute(
+                    select(application_operations).where(
+                        application_operations.c.execution_id == UUID(processing_id)
+                    )
+                )
+                .mappings()
+                .one()
+            )
         assert execution["status"] == "running"
         assert execution["evidence_refs"] == []
+        assert operation["execution_id"] == UUID(processing_id)
         assert (
             hashlib.sha256(stage.read_bytes()).hexdigest()
             == hashlib.sha256(outputs[0].read_bytes()).hexdigest()
         )
+        from dataris.storage_lifecycle import reconcile_bronze_outputs
+
+        monkeypatch.setattr(
+            "dataris.execution_owner.classify_process_owner", lambda owner: "terminated"
+        )
+        from dataris.execution_owner import current_process_owner
+
+        owner = current_process_owner()
+        with db.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation["id"])
+                .values(
+                    owner_host=owner.host_id,
+                    owner_boot_id=owner.boot_id,
+                    owner_pid=owner.pid,
+                    owner_started_at=owner.process_started_at,
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(attempt=2, airflow_run_id=f"dataris_{operation_id.hex}_attempt_2")
+            )
+        # A terminated process is not enough to prove an operation attempt ended.
+        # The operation still says running, so dry-run must preserve both hard links.
+        planned = reconcile_bronze_outputs(
+            registry,
+            db.connect,
+            storage_id=evidence_root_id,
+            operation_id=operation["id"],
+            dry_run=True,
+        )
+        assert {item["state"] for item in planned["outputs"]} == {"superseded"}
+        assert all(item["decision"] == "preserved" for item in planned["outputs"])
+        assert outputs[0].exists() and stage.exists()
     finally:
         db.dispose()
         with engine.begin() as connection:

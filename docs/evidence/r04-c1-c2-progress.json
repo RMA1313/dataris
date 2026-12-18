@@ -2,7 +2,7 @@
   "checkpoint": "R04-C1 and R04-C2",
   "status": "incomplete",
   "captured_at_utc": "2026-12-18",
-  "scope": "C1-A and C1-B complete; HTTP/API and registered Bronze process termination recovery journeys are operationally verified; cancellation and C1-C07 storage orphan reconciliation remain incomplete",
+  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; R04-C2 cancellation remains unimplemented; SMB/NFS mounted storage guarantees remain unverified",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -147,6 +147,8 @@
     "c1_c_bronze_recovery_implementation": "Implemented conservative Airflow reconciliation: exact persisted run and terminal task states are required; active and unknown owners are preserved; confirmed terminated owners become retry-eligible only with an active quota reservation. A real isolated Airflow LocalExecutor journey killed both the processing CLI and owning task after processing but before publication, reloaded the durable owner and running processing execution, reconciled, retried the same operation as attempt 2 with a distinct run and processing execution, independently verified the sole output size/SHA-256, and observed one quota commitment. Two simultaneous PostgreSQL-backed reconciliation requests returned one recoverable result and one 409 conflict; an unknown owner remained preserved; an active task remained preserved; cross-project recovery returned 404. Verification resources and bind mounts were cleaned. No deployment performed.",
     "r04_c1_t03_http_recovery": "PostgreSQL actual-child kill/recovery regression passed. The durable checkpoint immediately before termination was 2,097,152 bytes; persisted staged-file size was 2,097,152 with SHA-256 9e5c630590af086d064e518b3c1d1cf98e9f4bc9df4fa7cfa32879079a250f62; the first recovery Range was bytes=2097152-. Final output was 3,145,732 bytes with SHA-256 729729e037c94cc02a9fb5ea1c669c9a6a55aa114678b45e808ae26fb55496d. The prior 1 MiB value was an earlier checkpoint, not the last durable checkpoint.",
     "r04_c1_t04_focused_regressions": "8 Airflow dispatch tests passed; PostgreSQL stale-attempt fencing passed; concurrent recovery requests against the isolated PostgreSQL-backed application API yielded one recovery and one conflict; active/unknown owner preservation and cross-project 404 denial passed. Existing PostgreSQL idempotent settlement evidence remains valid: two concurrent settlements produced one commit and one no-op.",
+    "r04_c1_c07_storage_orphan_reconciliation": "Implemented reconciliation over existing processing execution, application operation attempt, asset location and owner evidence; no separate registry. A processing execution now persists its application operation UUID and attempt in migration 0024, while its operation attempt is atomically fenced when created. Local physical identities are .dataris-staging/{execution UUID} and bronze/{execution UUID}.json; S3 final identity is bronze/{operation UUID}/attempt-{n}/{execution UUID}.json. Local PostgreSQL injected registration failure produced matching staged/final hard links with SHA-256 and size independently checked; exact execution link was reported unknown without owner proof and preserved, and superseded attempts remain preserved. A RustFS plus PostgreSQL ambiguous-write test reported the exact attempt-2 key with independent GET/head size and SHA-256, preserved it on dry run, then explicitly removed it only with terminal failed operation and confirmed-terminated owner; repeat reconciliation found no key. The accepted registered output remained present with its independent SHA-256/size unchanged. Orphan cleanup did not alter the active logical quota reservation or settlement; physical temporary bytes remain separate from logical quota. Storage backend unit suite: 10 passed; local PostgreSQL orphan integration: 1 passed; RustFS/PostgreSQL stale and ambiguous output integration: 1 passed; Ruff, format and focused Pyright passed. Owned database and RustFS containers were removed. Unavailable local roots are reported inaccessible and preserved. No SMB/NFS mount acceptance is claimed.",
+    "r04_c1_c10_acceptance_review": "Reused previously recorded acceptance for transactional attempt fencing, durable process identity and actual Bronze/HTTP/API child-process termination recovery; active/unknown owner preservation; recovery concurrency (one recoverable request and one conflict); cross-project 404 authorization; stale checkpoint/output/settlement rejection; duplicate dispatch protection; and idempotent quota settlement. Added execution-to-operation-attempt persistence and tested local and RustFS orphan decisions. Registered accepted output integrity remained unchanged and quota settlement remained exactly once. C1 acceptance is complete within supported local filesystem and tested RustFS/S3-compatible boundaries. Network-mounted SMB/NFS guarantees remain unverified and are excluded from the accepted envelope.",
     "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance."
   },
   "browser_synthetic_evidence": {
@@ -157,7 +159,7 @@
     "replication_operation_id": "156cb934-3309-4728-b6a4-322d18ebc458",
     "relocation_operation_id": "5dac5108-f399-4a9e-8ca6-dd4053d5f075"
   },
-  "migration": "0024_execution_process_owners: four nullable owner identity columns on acquisitions and application_operations; required to distinguish PID reuse and host/boot restart. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12.",
+  "migration": "0024_execution_process_owners: durable process identity columns on acquisitions and application_operations plus immutable application operation UUID/attempt association on processing executions. Required for PID reuse, host/boot restart and output reconciliation across superseding attempts. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12.",
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
@@ -165,15 +167,17 @@
     "c1_a06": true,
     "c1_a04": true,
     "c1_b": true,
-    "r04_c1": false,
+    "r04_c1": true,
     "c1_c01_bronze_recovery_accepted": true,
     "c1_c02_bronze_recovery_accepted": true,
     "c1_c03_http_recovery_accepted": true,
     "c1_c04_http_recovery_accepted": true,
     "c1_c05_api_recovery_accepted": true,
     "c1_c06_api_recovery_accepted": true,
+    "c1_c07_storage_orphan_reconciliation_accepted": true,
     "c1_c08_recovery_concurrency_accepted": true,
     "c1_c09_recovery_authorization_accepted": true,
+    "c1_c10_final_recovery_acceptance_accepted": true,
     "r04_c2": false,
     "overall_r04": false
   }

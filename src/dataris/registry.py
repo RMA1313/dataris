@@ -778,6 +778,8 @@ processing_executions = Table(
     Column("configuration_identity", String(64), nullable=False),
     Column("fingerprint", String(64), nullable=False),
     Column("status", String(24), nullable=False),
+    Column("application_operation_id", Uuid(as_uuid=True)),
+    Column("application_attempt", BigInteger),
     Column("stage_outcomes", JSONB, nullable=False),
     Column("evidence_refs", JSONB, nullable=False, server_default="[]"),
     Column("result", JSONB, nullable=False),

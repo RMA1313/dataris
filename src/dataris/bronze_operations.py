@@ -380,14 +380,26 @@ def execute_registered_asset(
                     "evidence_artifacts": reusable["evidence_refs"],
                     "result": reusable["result"],
                 }
-    registry.start_processing_execution(
-        connection_factory,
-        execution_id=execution_id,
-        asset_id=asset.id,
-        configuration_identity=config_identity,
-        fingerprint=fingerprint,
-        started_at=started,
-    )
+    execution_arguments = {
+        "execution_id": execution_id,
+        "asset_id": asset.id,
+        "configuration_identity": config_identity,
+        "fingerprint": fingerprint,
+        "started_at": started,
+    }
+    if operation_id is None:
+        registry.start_processing_execution(connection_factory, **execution_arguments)
+    else:
+        if operation_attempt is None:
+            raise RegistryError(
+                "Application ownership requires both operation and attempt identities"
+            )
+        registry.start_owned_processing_execution(
+            connection_factory,
+            **execution_arguments,
+            operation_id=operation_id,
+            attempt=operation_attempt,
+        )
     materialized = None
     materialized_owner = None
     try:

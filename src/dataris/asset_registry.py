@@ -19,6 +19,7 @@ from dataris.registry import (
     RegistryValidationError,
     acquisitions,
     api_checkpoints,
+    application_operations,
     asset_distributions,
     asset_locations,
     assets,
@@ -398,6 +399,58 @@ class AssetRegistry:
                     started_at=started_at,
                     completed_at=started_at,
                 )
+            )
+
+    def start_owned_processing_execution(
+        self,
+        connection_factory: Any,
+        *,
+        execution_id: UUID,
+        asset_id: UUID,
+        configuration_identity: str,
+        fingerprint: str,
+        started_at: Any,
+        operation_id: UUID,
+        attempt: int,
+    ) -> None:
+        """Create a processing execution and bind it to its fenced operation attempt."""
+        with connection_factory() as connection, connection.begin():
+            owner = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
+                raise RegistryError("Application operation attempt no longer owns Bronze execution")
+            _claim_identity(connection, execution_id, "processing_execution")
+            connection.execute(
+                processing_executions.insert().values(
+                    id=execution_id,
+                    asset_id=asset_id,
+                    configuration_identity=configuration_identity,
+                    fingerprint=fingerprint,
+                    status="running",
+                    stage_outcomes={},
+                    evidence_refs=[],
+                    result={},
+                    started_at=started_at,
+                    completed_at=started_at,
+                    application_operation_id=operation_id,
+                    application_attempt=attempt,
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(execution_id=execution_id, updated_at=func.now())
             )
 
     def finish_processing_execution(
