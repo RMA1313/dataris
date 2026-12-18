@@ -279,7 +279,7 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     try:
         with engine.begin() as connection:
             _edit(connection, actor, workspace_id, project_id)
-            connection.execute(
+            handed_off = connection.execute(
                 text("LOCK TABLE application_operations IN SHARE ROW EXCLUSIVE MODE")
             )
             in_flight = connection.execute(
@@ -338,10 +338,38 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     except HTTPException:
         raise
     try:
+        with engine.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if operation["status"] == "cancelled" or operation["cancellation_requested_at"]:
+                return {
+                    "operation_id": str(operation_id),
+                    "status": operation["status"],
+                    "attempt": 0,
+                    "airflow_run_id": attempt_run_id,
+                }
+            handed_off = connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.cancellation_requested_at.is_(None),
+                )
+                .values(dispatch_handed_off_at=datetime.now(UTC))
+            )
+            if handed_off.rowcount != 1:
+                raise HTTPException(409, "Operation dispatch state changed; retry dispatch")
         _airflow_submit(request, attempt_run_id, operation_id, attempt)
     except Exception as error:
         with engine.begin() as connection:
-            connection.execute(
+            handed_off = connection.execute(
                 update(application_operations)
                 .where(
                     application_operations.c.id == operation_id,
@@ -411,6 +439,9 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
     return {
         "operation_id": str(row["id"]),
         "status": row["status"],
+        "cancellation_requested_at": row["cancellation_requested_at"].isoformat()
+        if row["cancellation_requested_at"]
+        else None,
         "attempt": row["attempt"],
         "airflow_run_id": row["airflow_run_id"],
         "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
@@ -429,6 +460,74 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
             else None
         ),
     }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/cancel")
+def request_operation_cancellation(
+    workspace_id: UUID, project_id: UUID, operation_id: UUID, request: Request
+):
+    """Record cancellation intent; confirm cancellation only for an unhanded queued run."""
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    now = datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        operation = (
+            connection.execute(
+                select(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.project_id == project_id,
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if operation is None:
+            raise HTTPException(404, "Resource not found")
+        if operation["status"] == "cancelled":
+            return {
+                "operation_id": str(operation_id),
+                "status": "cancelled",
+                "cancellation_requested": True,
+            }
+        if operation["status"] in {"succeeded", "failed", "cancelled"}:
+            raise HTTPException(409, "Terminal operation cannot be cancelled")
+        if operation["cancellation_requested_at"] is None:
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(cancellation_requested_at=now, cancellation_requested_by=actor)
+            )
+        confirmed = operation["status"] == "queued" and operation["dispatch_handed_off_at"] is None
+        if confirmed:
+            changed = connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.dispatch_handed_off_at.is_(None),
+                )
+                .values(status="cancelled", updated_at=now)
+            )
+            if changed.rowcount != 1:
+                raise HTTPException(409, "Operation dispatch state changed; retry cancellation")
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.project_id == project_id,
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(state="released", updated_at=now)
+            )
+        return {
+            "operation_id": str(operation_id),
+            "status": "cancelled" if confirmed else operation["status"],
+            "cancellation_requested": True,
+        }
 
 
 def _checkpoint_response(checkpoint):
@@ -631,6 +730,8 @@ def redispatch_operation(
         )
         if operation is None:
             raise HTTPException(409, "Operation is not eligible for dispatch")
+        if operation["cancellation_requested_at"] is not None or operation["status"] == "cancelled":
+            raise HTTPException(409, "Operation cancellation was requested")
         _authorized_worker(connection, operation)
         checkpoint = _latest_checkpoint(connection, operation_id)
         was_queued = operation["status"] == "queued"
@@ -645,6 +746,17 @@ def redispatch_operation(
         if was_queued:
             if operation["airflow_run_id"] != attempt_run_id:
                 raise HTTPException(409, "Queued operation dispatch identity is inconsistent")
+            handed_off = connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.cancellation_requested_at.is_(None),
+                )
+                .values(dispatch_handed_off_at=datetime.now(UTC))
+            )
+            if handed_off.rowcount != 1:
+                raise HTTPException(409, "Operation cancellation or dispatch already claimed it")
             _authorized_worker(connection, operation)
         else:
             connection.execute(

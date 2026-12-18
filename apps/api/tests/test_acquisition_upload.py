@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import subprocess
+import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -30,10 +32,7 @@ pytestmark = pytest.mark.postgres
 
 @pytest.fixture
 def upload_engine() -> Iterator[Engine]:
-    from dataris_api.identity import identity_metadata
-    from sqlalchemy import MetaData, create_engine
-
-    from dataris.registry import registry_metadata
+    from sqlalchemy import create_engine
 
     dsn = os.environ.get("DATARIS_TEST_DSN")
     if not dsn:
@@ -42,13 +41,38 @@ def upload_engine() -> Iterator[Engine]:
     schema = f"upload_test_{uuid.uuid4().hex}"
     with engine.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-    composed = MetaData()
-    for table in registry_metadata.sorted_tables:
-        table.to_metadata(composed, schema=schema)
-    for table in identity_metadata.sorted_tables:
-        if f"{schema}.{table.name}" not in composed.tables:
-            table.to_metadata(composed, schema=schema)
-    composed.create_all(engine)
+    from sqlalchemy.engine import make_url
+
+    url = make_url(dsn)
+    config = Path(os.environ.get("DATARIS_VERIFY_CONFIG_DIR", ".cache/verify")) / f"{schema}.yml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "database:\n"
+        f"  host: {url.host}\n  port: {url.port or 5432}\n"
+        f"  database: {url.database}\n  username: {url.username}\n"
+        "  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
+    environment = os.environ.copy()
+    environment["DATARIS_DATABASE_CONFIG"] = str(config.resolve())
+    environment["DATARIS_DATABASE_SCHEMA"] = schema
+    environment["DATARIS_TEST_PASSWORD"] = url.password or ""
+    environment["DATARIS_APPLICATION_ROOT"] = str(Path("apps/api").resolve())
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "alembic",
+            "-c",
+            "src/dataris/migrations/alembic.ini",
+            "upgrade",
+            "head",
+        ],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
     try:
         yield engine.execution_options(schema_translate_map={None: schema})
     finally:
@@ -106,10 +130,17 @@ def upload_journey(upload_engine: Engine, tmp_path: Path, monkeypatch: pytest.Mo
     app.state.authenticate_session = authenticate
     from dataris_api.acquisition import router as acquisition_router
     from dataris_api.catalog import router as catalog_router
+    from dataris_api.operations import router as operations_router
     from dataris_api.storage import router as storage_router
     from dataris_api.workspaces import router as workspace_router
 
-    for router in (workspace_router, catalog_router, storage_router, acquisition_router):
+    for router in (
+        workspace_router,
+        catalog_router,
+        storage_router,
+        acquisition_router,
+        operations_router,
+    ):
         app.include_router(router)
 
     client = TestClient(app, raise_server_exceptions=False)
@@ -264,6 +295,7 @@ def upload_journey(upload_engine: Engine, tmp_path: Path, monkeypatch: pytest.Mo
         "s3_bucket": s3_bucket,
         "remote_storage_id": str(selected_storage),
         "path_for": path_for,
+        "actor": owner["id"],
     }
     client.close()
 
@@ -351,6 +383,192 @@ def _quota_usage(journey):
 
     with journey["engine"].connect() as connection:
         return usage(connection, uuid.UUID(journey["project"]))
+
+
+def test_queued_operation_cancellation_is_durable_idempotent_and_project_scoped(upload_journey):
+    from dataris.registry import (
+        application_operations,
+        assets,
+        project_storage_reservations,
+        registry_identities,
+    )
+
+    journey = upload_journey
+    operation_id = uuid.uuid4()
+    reservation_id = uuid.uuid4()
+    input_asset_id = uuid.uuid4()
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=input_asset_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=input_asset_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=reservation_id,
+                project_id=uuid.UUID(journey["project"]),
+                operation_id=str(operation_id),
+                purpose="bronze_outputs",
+                reserved_bytes=100,
+                state="active",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=input_asset_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+    client = journey["client"]
+    url = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{operation_id}/cancel"
+    )
+    first = client.post(url, headers=journey["headers"])
+    second = client.post(url, headers=journey["headers"])
+    assert first.status_code == second.status_code == 200
+    assert first.json()["status"] == second.json()["status"] == "cancelled"
+    with journey["engine"].connect() as connection:
+        operation = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == operation_id)
+            )
+            .mappings()
+            .one()
+        )
+        reservation = (
+            connection.execute(
+                select(project_storage_reservations).where(
+                    project_storage_reservations.c.id == reservation_id
+                )
+            )
+            .mappings()
+            .one()
+        )
+    assert operation["status"] == "cancelled"
+    assert operation["cancellation_requested_at"] is not None
+    assert operation["cancellation_requested_by"] == journey["actor"]
+    assert reservation["state"] == "released"
+    client.cookies.set("dataris_session", journey["other_cookie"])
+    client.cookies.set("dataris_csrf", journey["other_csrf"])
+    denied = client.post(url, headers={"X-CSRF-Token": journey["other_csrf"]})
+    assert denied.status_code == 404
+
+
+def test_running_and_terminal_operation_cancellation_preserves_truth(upload_journey):
+    from dataris.registry import application_operations, assets, registry_identities
+
+    journey = upload_journey
+    operation_id = uuid.uuid4()
+    input_asset_id = uuid.uuid4()
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=input_asset_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=input_asset_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=input_asset_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="running",
+                dispatch_handed_off_at=datetime.now(UTC),
+            )
+        )
+    response = journey["client"].post(
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{operation_id}/cancel",
+        headers=journey["headers"],
+    )
+    assert response.status_code == 200 and response.json()["status"] == "running"
+    with journey["engine"].connect() as connection:
+        row = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == operation_id)
+            )
+            .mappings()
+            .one()
+        )
+        assert row["cancellation_requested_at"] is not None
+    queued_id = uuid.uuid4()
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=queued_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=queued_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=queued_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=queued_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{queued_id.hex}_attempt_1",
+                status="queued",
+                dispatch_handed_off_at=datetime.now(UTC),
+            )
+        )
+    queued_url = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{queued_id}/cancel"
+    )
+    handed_off = journey["client"].post(queued_url, headers=journey["headers"])
+    assert handed_off.status_code == 200 and handed_off.json()["status"] == "queued"
+    with journey["engine"].connect() as connection:
+        queued = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == queued_id)
+            )
+            .mappings()
+            .one()
+        )
+    assert queued["status"] == "queued" and queued["cancellation_requested_at"] is not None
+    with journey["engine"].begin() as connection:
+        connection.execute(
+            application_operations.update()
+            .where(application_operations.c.id == operation_id)
+            .values(status="succeeded")
+        )
+    terminal = journey["client"].post(
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{operation_id}/cancel",
+        headers=journey["headers"],
+    )
+    assert terminal.status_code == 409
 
 
 def test_upload_session_identity_offsets_staging_and_restart(upload_journey, monkeypatch):

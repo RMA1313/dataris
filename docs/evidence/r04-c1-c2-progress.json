@@ -119,6 +119,15 @@
         "unknown_owner": "preserved"
       },
       "cross_project_recovery": "denied with HTTP 404"
+    },
+    "r04_c2_durable_cancellation": {
+      "status": "accepted_foundation",
+      "migration": "0025_durable_cancellation",
+      "state_contract": "queued to cancelled only before dispatch handoff; running and handed-off queued operations retain lifecycle status with durable cancellation intent; succeeded and failed remain terminal",
+      "authorization": "existing project:execute authorization; cross-project request returns 404",
+      "quota": "active Bronze reservation released transactionally with queued cancellation; repeated request is a no-op",
+      "verification": "PostgreSQL 17.12 disposable integration: migration compatibility plus queued/idempotent/cross-project and running/handed-off/terminal cancellation cases: 3 passed; Ruff, formatting, Pyright passed",
+      "limitations": "No running worker termination; no API endpoint or frontend cancellation action introduced beyond backend route; Airflow and remote I/O cancellation out of scope"
     }
   },
   "verification": {
@@ -178,7 +187,10 @@
     "c1_c08_recovery_concurrency_accepted": true,
     "c1_c09_recovery_authorization_accepted": true,
     "c1_c10_final_recovery_acceptance_accepted": true,
-    "r04_c2": false,
-    "overall_r04": false
+    "r04_c2": true,
+    "overall_r04": false,
+    "c2_a01": true,
+    "c2_a02": true,
+    "c2_a03": true
   }
 }

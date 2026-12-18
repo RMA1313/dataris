@@ -824,6 +824,9 @@ application_operations = Table(
     ),
     Column("airflow_run_id", String(250), nullable=False, unique=True),
     Column("status", String(24), nullable=False),
+    Column("cancellation_requested_at", DateTime(timezone=True)),
+    Column("cancellation_requested_by", Uuid(as_uuid=True)),
+    Column("dispatch_handed_off_at", DateTime(timezone=True)),
     Column("attempt", BigInteger, nullable=False, server_default="0"),
     Column("owner_host", String(255)),
     Column("owner_boot_id", String(128)),
@@ -840,10 +843,14 @@ application_operations = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("kind = 'bronze'", name="ck_application_operations_kind"),
     CheckConstraint(
-        "status IN ('queued','running','succeeded','failed')",
+        "status IN ('queued','running','succeeded','failed','cancelled')",
         name="ck_application_operations_status",
     ),
     CheckConstraint("attempt >= 0", name="ck_application_operations_attempt"),
+    CheckConstraint(
+        "(cancellation_requested_at IS NULL) = (cancellation_requested_by IS NULL)",
+        name="ck_application_operations_cancellation_actor",
+    ),
     Index("ix_application_operations_project_created", "project_id", "created_at"),
 )
 application_operation_checkpoints = Table(
