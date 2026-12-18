@@ -17,6 +17,8 @@ from airflow.providers.standard.operators.python import BranchPythonOperator, Py
 from airflow.sdk import DAG
 from airflow.task.trigger_rule import TriggerRule
 
+from dataris.execution_owner import current_process_owner
+
 
 def _configuration() -> dict[str, Any]:
     path = Path(os.environ.get("DATARIS_WORKFLOW_CONFIG", "/opt/airflow/config/workflow.json"))
@@ -717,6 +719,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 raise AirflowException(
                     "Application input is no longer a registered finalized asset"
                 )
+            process_owner = current_process_owner()
             connection.execute(
                 update(application_operations)
                 .where(
@@ -726,6 +729,10 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 )
                 .values(
                     status="running",
+                    owner_host=process_owner.host_id,
+                    owner_boot_id=process_owner.boot_id,
+                    owner_pid=process_owner.pid,
+                    owner_started_at=process_owner.process_started_at,
                     attempt=attempt,
                     updated_at=__import__("sqlalchemy").func.now(),
                 )

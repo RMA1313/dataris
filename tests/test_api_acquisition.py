@@ -19,6 +19,7 @@ from sqlalchemy.engine import make_url
 
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
+from dataris.execution_owner import ProcessOwner, classify_process_owner
 from dataris.registry import Registry, RegistryError, acquisitions, api_checkpoints
 
 pytestmark = pytest.mark.postgres
@@ -580,6 +581,27 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             assert sum(row["status"] == "succeeded" for row in records) == 7
             assert any(row["status"] == "failed" for row in records)
             assert all(row["requested_url"].startswith(base_url) for row in records)
+            assert all(
+                row["owner_host"]
+                and row["owner_boot_id"]
+                and row["owner_pid"]
+                and row["owner_started_at"] is not None
+                for row in records
+            )
+            resumed_owner_row = next(
+                row for row in records if str(row["id"]) == resumed_result["acquisition_id"]
+            )
+            assert (
+                classify_process_owner(
+                    ProcessOwner(
+                        resumed_owner_row["owner_host"],
+                        resumed_owner_row["owner_boot_id"],
+                        resumed_owner_row["owner_pid"],
+                        resumed_owner_row["owner_started_at"],
+                    )
+                )
+                == "terminated"
+            )
         # A snapshot request remains independent of the incremental checkpoint.
         repeated = run({"path": "/single", "strategy": "snapshot"})
         assert repeated["pages"][0]["sha256"] == single["pages"][0]["sha256"]

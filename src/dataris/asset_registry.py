@@ -12,6 +12,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
+from dataris.execution_owner import current_process_owner
 from dataris.registry import (
     IdentityConflictError,
     RegistryError,
@@ -90,6 +91,10 @@ class AcquisitionRecord:
     byte_size: int | None
     sha256: str | None
     response_metadata: Mapping[str, Any]
+    owner_host: str | None = None
+    owner_boot_id: str | None = None
+    owner_pid: int | None = None
+    owner_started_at: float | None = None
 
 
 class AssetRegistry:
@@ -149,6 +154,7 @@ class AssetRegistry:
         requested_url: str,
         started_at: Any,
     ) -> AcquisitionRecord:
+        owner = current_process_owner()
         connection.execute(pg_insert(registry_identities).values(id=identity, kind="acquisition"))
         row = (
             connection.execute(
@@ -162,6 +168,10 @@ class AssetRegistry:
                     requested_url=requested_url,
                     status="running",
                     started_at=started_at,
+                    owner_host=owner.host_id,
+                    owner_boot_id=owner.boot_id,
+                    owner_pid=owner.pid,
+                    owner_started_at=owner.process_started_at,
                 )
                 .returning(acquisitions)
             )
@@ -1173,23 +1183,22 @@ def _location_record(row: RowMapping) -> AssetLocationRecord:
 
 def _acquisition_record(row: RowMapping) -> AcquisitionRecord:
     return AcquisitionRecord(
-        *(
-            row[key]
-            for key in (
-                "id",
-                "source_id",
-                "dataset_id",
-                "distribution_id",
-                "storage_id",
-                "asset_id",
-                "requested_url",
-                "status",
-                "failure_category",
-                "started_at",
-                "completed_at",
-                "byte_size",
-                "sha256",
-                "response_metadata",
-            )
-        )
+        id=row["id"],
+        source_id=row["source_id"],
+        dataset_id=row["dataset_id"],
+        distribution_id=row["distribution_id"],
+        storage_id=row["storage_id"],
+        asset_id=row["asset_id"],
+        requested_url=row["requested_url"],
+        status=row["status"],
+        failure_category=row["failure_category"],
+        started_at=row["started_at"],
+        completed_at=row["completed_at"],
+        byte_size=row["byte_size"],
+        sha256=row["sha256"],
+        response_metadata=row["response_metadata"],
+        owner_host=row["owner_host"],
+        owner_boot_id=row["owner_boot_id"],
+        owner_pid=row["owner_pid"],
+        owner_started_at=row["owner_started_at"],
     )

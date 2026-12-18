@@ -2,7 +2,7 @@
   "checkpoint": "R04-C1 and R04-C2",
   "status": "incomplete",
   "captured_at_utc": "2026-12-18",
-  "scope": "C1-A Bronze ownership fencing and registry/quota consistency acceptance complete; general recovery and cancellation remain incomplete",
+  "scope": "C1-A complete; C1-B durable process ownership verified within local Linux/Windows hosts; general recovery and cancellation remain incomplete",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -11,6 +11,8 @@
     "canonical_project": "dataris-public-pilot"
   },
   "implementation": {
+    "c1_b01_execution_ownership_decision": "Architecture decision refined after C1-B runtime validation. Existing operation UUID/attempt fencing, exact Airflow run identity/state, acquisition lifecycle timestamps, and verified output/checkpoint evidence remain authoritative/reusable. Airflow LocalExecutor uses child processes and heartbeat timeout is scheduler recovery policy, not proof of process death. Migration 0024 adds host ID, boot ID, PID, and OS process creation time to acquisition and application operation rows; no registry or heartbeat lease added. Exact local process checks identify active, terminated, and PID reuse; host/boot mismatch or inaccessible authority remains unknown. Full classification also retains completed-but-unsettled and superseded outcomes. References include Airflow 3.4.0, PostgreSQL 17, Python process semantics and OS process identity documentation.",
+    "c1_b_durable_process_ownership": "Process identity is recorded when standalone HTTP, paginated API, and Airflow-managed Bronze execution starts. Windows and Linux local checks require matching machine/host and boot identity plus exact process creation time. Actual Windows child-process termination was observed and classified confirmed_terminated; live process preserved as active. Deterministic identity simulations covered PID reuse, previous boot, other host, unreachable authority, completed-but-unsettled, and superseded. PostgreSQL restart/reconstruction journey resumed a paginated API acquisition in a child process, then reloaded the durable owner row and classified that child terminated. Existing real PostgreSQL Bronze stale-attempt tests passed; the attempt fence remains authoritative and rejects superseded commits. Migration 0024_execution_process_owners is required; no dependency or execution registry added. Focused acceptance: 2 process tests and 4 PostgreSQL tests passed; focused Ruff, format, Pyright passed.",
     "bronze_engine_fence": "Airflow passes operation UUID and attempt through the CLI; local Bronze output is written, flushed/fsynced, and hashed in execution-owned .dataris-staging before ownership locking. A short owner-fenced PostgreSQL transaction exclusively hard-links the prepared file to the deterministic final path, registers verified asset/location evidence, and commits the processing result. Remote Bronze output is uploaded and independently read back before a short fenced transaction registers the finalized asset/location and processing result.",
     "c1_a02_lock_contention_measurement": "Revised real PostgreSQL 17 Windows regression pauses output writing for about 1 second before ownership locking; ownership transfer completes during the pause with no PostgreSQL lock wait. The stale attempt is rejected before publication. Previously measured pre-correction baseline: ownership transfer waited on a transactionid lock during 78 ms of atomic publication (26.6 ms waiter transaction age; 37.0 ms blocker age; 62 ms observed wait).",
     "c1_a02_backend_evaluation": "Measured backends: local filesystem publication and S3-compatible RustFS. Local publication is fenced around exclusive hard-link plus registry/result commit. S3 staging upload, conditional create and independent readback occur outside ownership locking; a short PostgreSQL owner-fenced transaction accepts the attempt-owned immutable key. RustFS check transferred ownership while remote finalization was paused, without a database lock wait. Network-mounted filesystem behavior remains unmeasured.",
@@ -31,7 +33,7 @@
   "verification": {
     "ruff": "passed for changed Python files",
     "format": "passed for changed Python files",
-    "pyright": "passed for focused engine and Bronze test files, zero diagnostics",
+    "pyright": "passed for focused execution owner, asset registry, and process test files, zero diagnostics",
     "dispatch_tests": "7 passed",
     "postgresql_quota_and_migration": "3 passed",
     "postgresql_bronze_http_api_acquisition": "Bronze persistence node passed in integration run; full run pending after Windows TLS failure and packaging test error",
@@ -47,7 +49,10 @@
     "bronze_c1_a06_settlement_postgresql": "Passed on PostgreSQL 17.12: rollback after settlement writes preserved registered output, active reservation, and running operation; subsequent retry against the registered output raced two concurrent settlement requests and observed one commit plus one no-op. Persisted operation/result/checkpoint/reservation/asset/location identity, byte size, and SHA-256 were verified.",
     "bronze_c1_a06_local_fencing": "3 passed on PostgreSQL 17.12: stale attempt with settlement regression, lock contention, and local publication registry failure with reconcilable physical orphan.",
     "bronze_c1_a06_s3_fencing": "Passed on PostgreSQL 17.12 plus fresh execution-owned rustfs/rustfs:1.0.1-preview.17-glibc: stale remote object remained unregistered, ownership fencing held, accepted output size/checksum verified through remote readback, and quota settlement completed once. PostgreSQL and RustFS resources cleaned after ownership verification.",
-    "bronze_c1_a06_static": "Ruff passed for all changed Python files; Ruff format check passed for engine, test and DAG; focused Pyright passed for engine and test with zero diagnostics. Pyright on the DAG file could not resolve Airflow packages in .venv-app and also reported existing DAG typing warnings; DAG lint and formatting passed."
+    "bronze_c1_a06_static": "Ruff passed for all changed Python files; Ruff format check passed for engine, test and DAG; focused Pyright passed for engine and test with zero diagnostics. Pyright on the DAG file could not resolve Airflow packages in .venv-app and also reported existing DAG typing warnings; DAG lint and formatting passed.",
+    "c1_b_process_tests": "2 passed on Windows/CPython 3.12.13: live-process preservation, actual child termination detection, and deterministic PID reuse/host restart/unreachable/superseded/completed-unsettled classifications.",
+    "c1_b_postgresql": "4 passed on execution-owned PostgreSQL 17.12: migration chain/determinism, Bronze persistence, stale attempt fencing, and paginated API persistence/reconstruction. A further API persistence test passed after correcting Windows process query handle declarations. Resources cleaned by verifier ownership labels.",
+    "c1_b_static": "Ruff and format passed for changed implementation, DAG and process/acquisition tests. Focused Pyright passed (0 diagnostics) for execution_owner.py, asset_registry.py and test_execution_owner.py. The DAG Pyright check remains unavailable because Airflow packages are intentionally separate from .venv-app."
   },
   "browser_synthetic_evidence": {
     "workspace_id": "4c0e7d33-10c4-4161-b790-3fdca852f9a0",
@@ -57,13 +62,14 @@
     "replication_operation_id": "156cb934-3309-4728-b6a4-322d18ebc458",
     "relocation_operation_id": "5dac5108-f399-4a9e-8ca6-dd4053d5f075"
   },
-  "migration": "none",
+  "migration": "0024_execution_process_owners: four nullable owner identity columns on acquisitions and application_operations; required to distinguish PID reuse and host/boot restart. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12.",
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
     "c1_a": true,
     "c1_a06": true,
     "c1_a04": true,
+    "c1_b": true,
     "r04_c1": false,
     "r04_c2": false,
     "overall_r04": false
