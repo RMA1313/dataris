@@ -11,7 +11,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from dataris_api.acquisition import MAX_REQUEST_BYTES, MAX_UPLOAD_BYTES, _safe_filename
@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
     from sqlalchemy.engine import Engine
 
@@ -569,6 +569,415 @@ def test_running_and_terminal_operation_cancellation_preserves_truth(upload_jour
         headers=journey["headers"],
     )
     assert terminal.status_code == 409
+
+
+def test_cancellation_and_success_settlement_serialize_on_operation_row(upload_journey):
+    """Both lock orderings produce one terminal state and one quota outcome."""
+    from threading import Event, Thread
+
+    from dataris.bronze_operations import settle_bronze_operation
+    from dataris.registry import (
+        application_operations,
+        asset_locations,
+        assets,
+        project_storage_reservations,
+        registry_identities,
+    )
+
+    journey = upload_journey
+    engine = journey["engine"]
+    operation_id, input_id, output_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    reservation_id, execution_id = uuid.uuid4(), uuid.uuid4()
+    actor = journey["actor"]
+    project_id = uuid.UUID(journey["project"])
+    digest = "a" * 64
+    location_id = uuid.uuid4()
+    evidence: list[Mapping[str, Any]] = [
+        {
+            "asset_id": str(output_id),
+            "sha256": digest,
+            "location_id": str(location_id),
+            "storage_id": journey["remote_storage_id"],
+            "relative_path": "out.json",
+        }
+    ]
+    with engine.begin() as connection:
+        connection.execute(
+            registry_identities.insert(),
+            [
+                {"id": input_id, "kind": "asset"},
+                {"id": output_id, "kind": "asset"},
+                {"id": execution_id, "kind": "execution"},
+                {"id": location_id, "kind": "location"},
+            ],
+        )
+        connection.execute(
+            assets.insert(),
+            [
+                {
+                    "id": input_id,
+                    "role": "original",
+                    "byte_size": 0,
+                    "integrity": {},
+                    "provenance_refs": [],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+                {
+                    "id": output_id,
+                    "role": "derived",
+                    "byte_size": 7,
+                    "integrity": {
+                        "status": "verified",
+                        "observed_sha256": digest,
+                        "observed_byte_size": 7,
+                    },
+                    "provenance_refs": [],
+                    "relationships": [],
+                    "state": "finalized",
+                },
+            ],
+        )
+        from dataris.registry import processing_executions
+
+        connection.execute(
+            processing_executions.insert().values(
+                id=execution_id,
+                asset_id=input_id,
+                configuration_identity=digest,
+                fingerprint=digest,
+                status="succeeded",
+                application_operation_id=operation_id,
+                application_attempt=1,
+                stage_outcomes={},
+                evidence_refs=evidence,
+                result={},
+                started_at=datetime.now(UTC),
+                completed_at=datetime.now(UTC),
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="bronze",
+                input_asset_id=input_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="running",
+                attempt=1,
+                dispatch_handed_off_at=datetime.now(UTC),
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=reservation_id,
+                project_id=project_id,
+                operation_id=str(operation_id),
+                purpose="bronze_outputs",
+                reserved_bytes=100,
+                state="active",
+            )
+        )
+
+    with engine.begin() as connection:
+        connection.execute(
+            asset_locations.insert().values(
+                id=location_id,
+                asset_id=output_id,
+                storage_id=uuid.UUID(journey["remote_storage_id"]),
+                relative_path="out.json",
+                availability="available",
+                integrity_status="verified",
+                verification={"observed_sha256": digest, "observed_byte_size": 7},
+            )
+        )
+
+    ready, release, cancellation_started = Event(), Event(), Event()
+    errors: list[BaseException] = []
+
+    def complete_first() -> None:
+        try:
+            with engine.begin() as connection:
+                connection.execute(
+                    select(application_operations.c.id)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                ).scalar_one()
+                ready.set()
+                assert release.wait(10)
+                settle_bronze_operation(
+                    connection,
+                    operation_id=operation_id,
+                    attempt=1,
+                    execution_id=execution_id,
+                    output_ids=[str(output_id)],
+                    evidence=evidence,
+                )
+        except BaseException as error:
+            errors.append(error)
+
+    worker = Thread(target=complete_first)
+
+    def cancel_after_success() -> None:
+        assert ready.wait(10)
+        cancellation_started.set()
+        response = journey["client"].post(
+            f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+            f"/operations/{operation_id}/cancel",
+            headers=journey["headers"],
+        )
+        assert response.status_code == 409
+
+    canceller = Thread(target=cancel_after_success)
+    worker.start()
+    assert ready.wait(10)
+    canceller.start()
+    assert cancellation_started.wait(10)
+    release.set()
+    worker.join(10)
+    canceller.join(10)
+    assert not worker.is_alive() and not canceller.is_alive() and not errors
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(application_operations.c.status).where(
+                    application_operations.c.id == operation_id
+                )
+            ).scalar_one()
+            == "succeeded"
+        )
+        assert (
+            connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.id == reservation_id
+                )
+            ).scalar_one()
+            == "committed"
+        )
+        assert connection.execute(
+            select(application_operations.c.output_asset_ids).where(
+                application_operations.c.id == operation_id
+            )
+        ).scalar_one() == [str(output_id)]
+
+    # Cancellation-intent-first: a real worker settlement sees committed intent and is fenced.
+    second_id, second_reservation = uuid.uuid4(), uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            application_operations.insert().values(
+                id=second_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="bronze",
+                input_asset_id=input_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{second_id.hex}_attempt_1",
+                status="running",
+                attempt=1,
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=second_reservation,
+                project_id=project_id,
+                operation_id=str(second_id),
+                purpose="bronze_outputs",
+                reserved_bytes=100,
+                state="active",
+            )
+        )
+    cancel_url = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{project_id}"
+        f"/operations/{second_id}/cancel"
+    )
+    cancelled = journey["client"].post(cancel_url, headers=journey["headers"])
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "running"
+    with (
+        engine.begin() as connection,
+        pytest.raises(Exception, match="cancellation was requested"),
+    ):
+        settle_bronze_operation(
+            connection,
+            operation_id=second_id,
+            attempt=1,
+            execution_id=execution_id,
+            output_ids=[str(output_id)],
+            evidence=evidence,
+        )
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(application_operations.c.status).where(
+                    application_operations.c.id == second_id
+                )
+            ).scalar_one()
+            == "running"
+        )
+        assert (
+            connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.id == second_reservation
+                )
+            ).scalar_one()
+            == "active"
+        )
+
+
+def test_cancellation_reconciliation_preserves_active_and_unknown_owners(
+    upload_journey, monkeypatch
+):
+    from dataris_api import operations
+
+    from dataris.registry import (
+        application_operations,
+        asset_locations,
+        assets,
+        project_storage_reservations,
+        registry_identities,
+    )
+
+    journey = upload_journey
+    engine = journey["engine"]
+    states = iter(("active", "unknown", "confirmed_terminated", "confirmed_terminated"))
+    monkeypatch.setattr(operations, "_process_owner_state", lambda *_: next(states))
+    operation_ids = [uuid.uuid4() for _ in range(4)]
+    reservation_ids = [uuid.uuid4() for _ in range(4)]
+    input_ids = [uuid.uuid4() for _ in range(4)]
+    output_id, output_location_id = uuid.uuid4(), uuid.uuid4()
+    digest = "b" * 64
+    with engine.begin() as connection:
+        connection.execute(
+            registry_identities.insert(),
+            [
+                {"id": output_id, "kind": "asset"},
+                {"id": output_location_id, "kind": "location"},
+            ],
+        )
+        connection.execute(
+            assets.insert().values(
+                id=output_id,
+                role="derived",
+                byte_size=4,
+                integrity={
+                    "status": "verified",
+                    "observed_sha256": digest,
+                    "observed_byte_size": 4,
+                },
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            asset_locations.insert().values(
+                id=output_location_id,
+                asset_id=output_id,
+                storage_id=uuid.UUID(journey["remote_storage_id"]),
+                relative_path="previous.json",
+                availability="available",
+                integrity_status="verified",
+                verification={"observed_sha256": digest, "observed_byte_size": 4},
+            )
+        )
+        for operation_id, reservation_id, input_id in zip(
+            operation_ids, reservation_ids, input_ids, strict=True
+        ):
+            connection.execute(registry_identities.insert().values(id=input_id, kind="asset"))
+            connection.execute(
+                assets.insert().values(
+                    id=input_id,
+                    role="original",
+                    byte_size=0,
+                    integrity={},
+                    provenance_refs=[],
+                    relationships=[],
+                    state="finalized",
+                )
+            )
+            connection.execute(
+                application_operations.insert().values(
+                    id=operation_id,
+                    project_id=uuid.UUID(journey["project"]),
+                    submitted_by=journey["actor"],
+                    kind="bronze",
+                    input_asset_id=input_id,
+                    output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                    airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                    status="running",
+                    attempt=1,
+                    cancellation_requested_at=datetime.now(UTC),
+                    cancellation_requested_by=journey["actor"],
+                )
+            )
+            connection.execute(
+                project_storage_reservations.insert().values(
+                    id=reservation_id,
+                    project_id=uuid.UUID(journey["project"]),
+                    operation_id=str(operation_id),
+                    purpose="bronze_outputs",
+                    reserved_bytes=100,
+                    state="active",
+                )
+            )
+
+    monkeypatch.setattr(operations, "_airflow_run", lambda *_: {"state": "failed"})
+    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_: ["failed"])
+    request = journey["client"]
+
+    def endpoint(operation_id):
+        return (
+            f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+            f"/operations/{operation_id}/reconcile"
+        )
+
+    for operation_id in operation_ids[:2]:
+        response = request.post(endpoint(operation_id), headers=journey["headers"])
+        assert response.status_code == 200 and response.json()["state"] == "preserved"
+
+    with engine.begin() as connection:
+        connection.execute(
+            application_operations.update()
+            .where(application_operations.c.id == operation_ids[2])
+            .values(output_asset_ids=[str(output_id)])
+        )
+    settled = request.post(endpoint(operation_ids[2]), headers=journey["headers"])
+    assert settled.status_code == 200 and settled.json()["state"] == "cancelled"
+    assert settled.json()["quota_reservation"] == "released"
+    assert request.post(endpoint(operation_ids[2]), headers=journey["headers"]).status_code == 409
+    assert (
+        request.post(
+            endpoint(operation_ids[2]).removesuffix("/reconcile") + "/dispatch",
+            headers=journey["headers"],
+        ).status_code
+        == 409
+    )
+    with engine.connect() as connection:
+        assert connection.execute(
+            select(project_storage_reservations.c.state)
+            .where(project_storage_reservations.c.id.in_(reservation_ids[:2]))
+            .order_by(project_storage_reservations.c.id)
+        ).all() == [("active",), ("active",)]
+        assert connection.execute(
+            select(
+                application_operations.c.status, application_operations.c.output_asset_ids
+            ).where(application_operations.c.id == operation_ids[2])
+        ).one() == ("cancelled", [str(output_id)])
+        assert (
+            connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.id == reservation_ids[2]
+                )
+            ).scalar_one()
+            == "released"
+        )
+        assert connection.execute(
+            select(assets.c.state, assets.c.integrity).where(assets.c.id == output_id)
+        ).one() == (
+            "finalized",
+            {"status": "verified", "observed_sha256": digest, "observed_byte_size": 4},
+        )
 
 
 def test_upload_session_identity_offsets_staging_and_restart(upload_journey, monkeypatch):
