@@ -385,14 +385,12 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
     received_resume_headers: dict[str, list[dict[str, str | None]]] = {}
     transferred_resume: dict[str, int] = {}
     initial_transferred: dict[str, int] = {}
-    resume_initial_interrupt = True
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None:
             return
 
         def do_GET(self) -> None:
-            nonlocal resume_initial_interrupt
             name = self.path.lstrip("/")
             counts[name] = counts.get(name, 0) + 1
             if name.startswith("resume"):
@@ -435,8 +433,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                if name == "resume" and resume_initial_interrupt:
-                    resume_initial_interrupt = False
+                if name.startswith("resume") and counts[name] == 1:
                     initial_transfer = 1024 * 1024 + 128
                     initial_transferred[name] = initial_transfer
                     self.wfile.write(body[:initial_transfer])
@@ -697,6 +694,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         )
         child_code = (
             "import json, os, time\n"
+            "from contextlib import contextmanager\n"
             "from pathlib import Path\n"
             "from uuid import UUID\n"
             "from sqlalchemy import create_engine\n"
@@ -705,6 +703,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
             "gate = Path(os.environ['DATARIS_GATE_PATH'])\n"
+            "pending_checkpoint = {}\n"
             "original = AssetRegistry.checkpoint_acquisition\n"
             "def checkpoint(self, connection, identity, *, checkpoint_key, checkpoint):\n"
             " result = original(self, connection, identity, checkpoint_key=checkpoint_key, "
@@ -715,13 +714,20 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "  identity = {'pid': os.getpid(), 'acquisition_id': str(identity), "
             "'logical_acquisition_id': checkpoint['attempt_id'], "
             "'offset': checkpoint['offset']}\n"
-            "  temporary = gate.with_suffix('.tmp')\n"
-            "  temporary.write_text(json.dumps(identity))\n"
-            "  temporary.replace(gate)\n"
-            "  time.sleep(120)\n"
+            "  pending_checkpoint['identity'] = identity\n"
             " return result\n"
             "AssetRegistry.checkpoint_acquisition = checkpoint\n"
-            "result = acquire_distribution(AssetRegistry(), engine.connect, "
+            "@contextmanager\n"
+            "def connection_factory():\n"
+            " with engine.connect() as connection:\n"
+            "  yield connection\n"
+            "  identity = pending_checkpoint.pop('identity', None)\n"
+            "  if identity is not None:\n"
+            "   temporary = gate.with_suffix('.tmp')\n"
+            "   temporary.write_text(json.dumps(identity))\n"
+            "   temporary.replace(gate)\n"
+            "   time.sleep(120)\n"
+            "result = acquire_distribution(AssetRegistry(), connection_factory, "
             "distribution_id=UUID(os.environ['RESUME_DISTRIBUTION_ID']), "
             "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0)\n"
             "print(json.dumps({'asset_id': str(result['asset_id']), "
@@ -794,7 +800,11 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         assert recovered_offset == child_identity["offset"]
         assert resumed_result["byte_size"] == len(resume_content)
         assert resumed_result["sha256"] == hashlib.sha256(resume_content).hexdigest()
-        assert range_requests["resume"] == [None, f"bytes={offset}-"]
+        assert range_requests["resume"] == [
+            None,
+            f"bytes={offset}-",
+            f"bytes={child_identity['offset']}-",
+        ]
         assert received_resume_headers["resume"] == [
             {"range": None, "if_range": None, "accept_encoding": "identity"},
             {
@@ -802,8 +812,15 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 "if_range": '"stable-v1"',
                 "accept_encoding": "identity",
             },
+            {
+                "range": f"bytes={child_identity['offset']}-",
+                "if_range": '"stable-v1"',
+                "accept_encoding": "identity",
+            },
         ]
-        assert transferred_resume["resume"] == len(resume_content) - offset
+        assert transferred_resume["resume"] == (
+            len(resume_content) - offset + len(resume_content) - child_identity["offset"]
+        )
         with engine.connect() as connection:
             resumed_location = registry.list_locations(
                 connection, UUID(resumed_result["asset_id"])
@@ -825,7 +842,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     "committed_offset": offset,
                     "initial_response_transferred_bytes": 1024 * 1024 + 128,
                     "initial_transfer_measured_bytes": initial_transferred["resume"],
-                    "resume_request_headers": received_resume_headers["resume"][1],
+                    "resume_request_headers": received_resume_headers["resume"][1:],
                     "resume_transferred_bytes": transferred_resume["resume"],
                     "sha256": resumed_result["sha256"],
                     "integrity_status": resumed_location.integrity_status,
@@ -853,7 +870,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 .mappings()
                 .all()
             )
-        assert sum(row["status"] == "succeeded" for row in authoritative) == 1
+        successful_attempts = [row for row in authoritative if row["status"] == "succeeded"]
+        assert len(successful_attempts) == 2  # recovered attempt plus idempotent repeated lookup
+        assert len({row["asset_id"] for row in successful_attempts}) == 1
 
         expected_content = {
             "resume-etag-change": b"source changed after interruption\n" * 100_000,
@@ -943,9 +962,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 27
+            assert len(attempts) == 28
             assert sum(row["status"] == "succeeded" for row in attempts) == 14
-            assert sum(row["status"] == "failed" for row in attempts) == 13
+            assert sum(row["status"] == "failed" for row in attempts) == 14
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
             assert failed_asset_ids == {None}

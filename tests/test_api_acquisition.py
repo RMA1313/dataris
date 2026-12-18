@@ -398,6 +398,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         )
         child_code = (
             "import json, os, time\n"
+            "from contextlib import contextmanager\n"
             "from pathlib import Path\n"
             "from uuid import UUID\n"
             "from sqlalchemy import create_engine\n"
@@ -406,6 +407,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
             "gate = Path(os.environ['DATARIS_GATE_PATH'])\n"
+            "pending_checkpoint = {}\n"
             "original = AssetRegistry.checkpoint_acquisition\n"
             "def checkpoint(self, connection, identity, *, checkpoint_key, checkpoint):\n"
             " result = original(self, connection, identity, checkpoint_key=checkpoint_key, "
@@ -414,11 +416,18 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             " if checkpoint.get('last_committed_page', 0) >= 1 and pause:\n"
             "  identity_data = {'pid': os.getpid(), 'acquisition_id': str(identity), "
             "'page': checkpoint['last_committed_page']}\n"
-            "  gate.write_text(json.dumps(identity_data))\n"
-            "  time.sleep(120)\n"
+            "  pending_checkpoint['identity'] = identity_data\n"
             " return result\n"
             "AssetRegistry.checkpoint_acquisition = checkpoint\n"
-            "result = acquire_api(AssetRegistry(), engine.connect, "
+            "@contextmanager\n"
+            "def connection_factory():\n"
+            " with engine.connect() as connection:\n"
+            "  yield connection\n"
+            "  identity_data = pending_checkpoint.pop('identity', None)\n"
+            "  if identity_data is not None:\n"
+            "   gate.write_text(json.dumps(identity_data))\n"
+            "   time.sleep(120)\n"
+            "result = acquire_api(AssetRegistry(), connection_factory, "
             "source_id=UUID(os.environ['RESUME_SOURCE_ID']), "
             "dataset_id=UUID(os.environ['RESUME_DATASET_ID']), "
             "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), "
@@ -483,7 +492,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         resumed_result = json.loads(recovered_process.stdout)
         resumed_pages = resumed_result["pages"]
         assert resume_page_requests == [1, 2, 3, 3]
-        assert child_identity["page"] == 1
+        assert child_identity["page"] == 3
         assert [str(page["asset_id"]) for page in resumed_pages[:2]] == [
             page["asset_id"] for page in checkpoint["pages"]
         ]

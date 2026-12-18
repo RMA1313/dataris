@@ -163,6 +163,7 @@ def acquire_api(
                     acquisitions.c.storage_id == storage_id,
                     acquisitions.c.requested_url
                     == f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
+                    acquisitions.c.distribution_id.is_(None),
                     acquisitions.c.status == "failed",
                 )
                 .order_by(acquisitions.c.started_at.desc())
@@ -241,7 +242,7 @@ def acquire_api(
         int(prior_progress.get("next_offset", start_offset)) if prior_progress else start_offset
     )
     current_url: str | httpx.URL = (
-        prior_progress.get("next_url", endpoint) if prior_progress else endpoint
+        prior_progress.get("next_url") or endpoint if prior_progress else endpoint
     )
     current_params = (
         dict(params) if not prior_progress or not prior_progress.get("next_url") else {}
@@ -252,6 +253,17 @@ def acquire_api(
     )
     acquired_bytes = sum(int(page.get("byte_size", 0)) for page in pages)
     request_attempts = 0
+    continuation_complete = bool(
+        prior_progress
+        and (
+            prior_progress.get("complete") is True
+            or (
+                pagination["type"] == "next_link"
+                and prior_progress.get("has_next_link") is False
+                and not prior_progress.get("next_url")
+            )
+        )
+    )
     try:
         with client_factory(
             timeout=httpx.Timeout(60, connect=10),
@@ -259,7 +271,11 @@ def acquire_api(
             trust_env=False,
             headers=secret_headers,
         ) as client:
-            page_limit = 0 if pagination["type"] == "none" and pages else max_pages
+            page_limit = (
+                len(pages)
+                if pages and (pagination["type"] == "none" or continuation_complete)
+                else max_pages
+            )
             for page_number in range(len(pages), page_limit):
                 request_params = dict(current_params)
                 if pagination["type"] == "offset":
@@ -487,6 +503,7 @@ def acquire_api(
                     "next_offset": page_offset,
                     "next_url": next_url_checkpoint,
                     "has_next_link": bool(next_url_checkpoint),
+                    "complete": should_stop,
                     "next_cursor": next_cursor,
                     "committed_records": sum(int(page.get("record_count", 0)) for page in pages),
                     "requested_request_hashes": sorted(seen_requests),
@@ -504,7 +521,7 @@ def acquire_api(
                 if should_stop:
                     break
             else:
-                if pagination["type"] != "none":
+                if pagination["type"] != "none" and not (continuation_complete):
                     raise ValueError("API pagination exceeded configured maximum pages")
         if not pages:
             raise ValueError("API returned no response pages")

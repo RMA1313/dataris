@@ -31,7 +31,64 @@
     "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested.",
     "c1_a04_s3_finalization": "Real PostgreSQL 17 plus execution-owned RustFS test passed. Attempt-specific keys use bronze/{operation}/attempt-{n}/{processing-execution}.json. Ownership transferred while the stale attempt's remote finalization call was deliberately delayed; its verified remote object remained unregistered, with no checkpoint or quota settlement. A simulated lost response after remote create left a safely identifiable unregistered object and active reservation. Valid attempt registered exactly one finalized asset/location; remote GET SHA-256 and size matched independent local calculations. Conditional PUT and COPY create behavior was probed on the endpoint; conditional overwrite was rejected and accepted bytes remained unchanged. The reservation was committed exactly once for the single accepted asset. S3 request timeouts are bounded by connect=3s/read=5s and one total SDK attempt. RustFS: rustfs/rustfs:1.0.1-preview.17-glibc; execution-owned container cleaned. Focused integration: 7 passed across Bronze PostgreSQL and S3 storage lifecycle.",
     "c1_a05_network_storage": "Capability review: network_filesystem advertises direct read/write, random/range access, unknown listing consistency, and no exclusive_create or atomic_rename; finalization uses same-filesystem os.link as an exclusive no-overwrite primitive, but actual SMB/NFS mount support is backend/client/server dependent and unmeasured. Fixes: local path resolution validates the configured root exists as a directory before child resolution, so a missing/disconnected mount root fails closed; reconciliation classifies absence only from explicit ENOENT and no longer retries through Path.exists(). Deterministic tests covered absent mount root and EACCES as inaccessible. Focused PostgreSQL 17 Windows integration passed 2 Bronze tests (publication lock contention and reconcilable orphan after DB failure); focused storage suite 22 passed, 1 platform symlink skip. Ruff, format, and focused Pyright passed. No owned SMB/NFS resource available; no actual network filesystem acceptance claimed. Protocol docs: SMB2 FILE_CREATE collision and FLUSH semantics; NFSv4.1 exclusive creation, LINK, COMMIT, and STALE filehandle; client mounts and server behavior determine exposed semantics. Unsupported guarantees: backend-specific hard-link behavior/atomicity under reply loss, remote stable-storage and parent-directory durability, cross-client cache visibility, and bounded syscall timeouts during disconnection.",
-    "c1_a06_registry_quota_consistency": "Focused PostgreSQL 17 regression confirms failure after quota/operation settlement writes rolls the database transaction back while preserving the separately registered output, active reservation, and running operation. Retrying settlement against that existing output succeeds once; two concurrent settlement requests produce one commit and one exact idempotent no-op. Settlement validates operation ownership, output asset identity and SHA-256, persisted asset/location byte size and SHA-256, and quota bounds before atomically committing reservation and operation status. Focused local PostgreSQL fencing suite: 3 passed (stale-attempt/settlement, lock contention, and registry failure with reconcilable orphan). The stale-attempt/settlement regression also passed with a fresh execution-owned pinned RustFS S3 endpoint. PostgreSQL and RustFS containers were removed after ownership-label verification. No migration or dependency; no deployment. C1-A complete."
+    "c1_a06_registry_quota_consistency": "Focused PostgreSQL 17 regression confirms failure after quota/operation settlement writes rolls the database transaction back while preserving the separately registered output, active reservation, and running operation. Retrying settlement against that existing output succeeds once; two concurrent settlement requests produce one commit and one exact idempotent no-op. Settlement validates operation ownership, output asset identity and SHA-256, persisted asset/location byte size and SHA-256, and quota bounds before atomically committing reservation and operation status. Focused local PostgreSQL fencing suite: 3 passed (stale-attempt/settlement, lock contention, and registry failure with reconcilable orphan). The stale-attempt/settlement regression also passed with a fresh execution-owned pinned RustFS S3 endpoint. PostgreSQL and RustFS containers were removed after ownership-label verification. No migration or dependency; no deployment. C1-A complete.",
+    "r04_c1_http_orphan_recovery": {
+      "status": "operationally_verified",
+      "verification": "isolated PostgreSQL 17 actual child termination and recovery test passed",
+      "distribution_id": "57d403db-24ae-4bfd-9783-280d835ce3bc",
+      "terminated_acquisition_id": "7e176b3c-5a1a-44e0-81dc-a7f591d66c7c",
+      "terminated_process_id": 1092,
+      "recovered_acquisition_id": "a214f622-c2d5-4193-b2e7-f45da30ff002",
+      "committed_offset_before_termination": 1048576,
+      "recovered_range_offset": 2097152,
+      "final_byte_size": 3145732,
+      "sha256": "729729e037c94cc02a9fb5ea1c669c9a6a55aa114678b45e808ae26fb55496d9",
+      "integrity_status": "verified",
+      "range_validator_protections": "If-Range ETag, changed ETag, ignored Range, malformed Content-Range, and corrupted staging regressions passed",
+      "authoritative_asset": "one unique verified asset; repeat lookup reused it"
+    },
+    "r04_c1_api_orphan_recovery": {
+      "status": "operationally_verified",
+      "verification": "isolated PostgreSQL 17 actual child termination and recovery test passed",
+      "interrupted_acquisition_id": "5ec4e1bb-59fe-4677-9642-5f4741f1c542",
+      "terminated_acquisition_id": "ddc1dfa7-42c0-4aad-aed2-0dae57c26f14",
+      "terminated_process_id": 38848,
+      "recovered_acquisition_id": "2e0c79a4-0a12-4482-95e2-7e5d64310068",
+      "committed_pages_before_kill": [
+        1,
+        2
+      ],
+      "all_requests_including_initial_failure_and_killed_attempt": [
+        1,
+        2,
+        3,
+        3
+      ],
+      "page_asset_ids": [
+        "2f7e0b95-c79f-4d69-9057-ee38eb9a2f4b",
+        "7517a6e2-8818-4049-bbb6-967de6f805ec",
+        "bce19d27-9adf-4485-902d-f5d9dcd0a050"
+      ],
+      "page_sha256": [
+        "f8b40cf36a98ed52a52162f33d82138563c688e917d4686526203e732c15d79a",
+        "0f02763bd1bed5776d3f9cd9bd2ee1a32d6045a383aaa3edd2be76d17a279632",
+        "baecce7c29e1e56639632bd4571cac52b337a01e1858e1897d07f8d988164bc0"
+      ],
+      "record_count": 3,
+      "total_output_bytes": 63,
+      "manifest_sha256": "9f37b52f1ce92ad005b8c5b5afe171c8e5a1e9f10f0f57b7e90513411ac8997b",
+      "raw_response_concat_sha256": "3d90fff7670f6397055a53da678d48c3b5443a7932807797d25fc99ec792ed7d",
+      "source_consistency": "provider_not_established",
+      "configuration_change_and_expired_cursor": "existing regression cases passed",
+      "retry_after_initial_failure_requested_page": [
+        3
+      ],
+      "requests_after_terminated_retry": []
+    },
+    "r04_c1_bronze_actual_recovery": {
+      "status": "not_operationally_verified",
+      "reason": "the isolated Airflow profile currently exercises only its synthetic child-process probe; actual registered operation submission, product task termination, reconciliation, same-operation retry, output integrity, and one quota settlement remain outstanding"
+    }
   },
   "verification": {
     "ruff": "passed for changed Python files",
@@ -78,10 +135,10 @@
     "r04_c1": false,
     "c1_c01_bronze_recovery_accepted": false,
     "c1_c02_bronze_recovery_accepted": false,
-    "c1_c03_http_recovery_accepted": false,
-    "c1_c04_http_recovery_accepted": false,
-    "c1_c05_api_recovery_accepted": false,
-    "c1_c06_api_recovery_accepted": false,
+    "c1_c03_http_recovery_accepted": true,
+    "c1_c04_http_recovery_accepted": true,
+    "c1_c05_api_recovery_accepted": true,
+    "c1_c06_api_recovery_accepted": true,
     "r04_c2": false,
     "overall_r04": false
   }

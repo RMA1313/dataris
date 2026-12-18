@@ -203,6 +203,8 @@ class AssetRegistry:
             if distribution_id is None
             else acquisitions.c.distribution_id == distribution_id
         )
+        # A terminated attempt can keep committed checkpoints on its running row.
+        # Reclaim exactly that row before a new attempt looks for continuation state.
         prior = (
             connection.execute(
                 statement.order_by(acquisitions.c.started_at.desc()).with_for_update()
@@ -228,7 +230,12 @@ class AssetRegistry:
         connection.execute(
             update(acquisitions)
             .where(acquisitions.c.id == prior["id"], acquisitions.c.status == "running")
-            .values(status="failed", failure_category="process_terminated")
+            .values(
+                status="failed",
+                failure_category="process_terminated",
+                completed_at=func.now(),
+                response_metadata=dict(prior["response_metadata"]),
+            )
         )
         return True
 
