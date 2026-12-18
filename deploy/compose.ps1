@@ -4,9 +4,11 @@ param(
         'setup', 'start', 'start-retained', 'validate-config', 'stop', 'status', 'ready', 'logs',
         'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry',
         'recreate-airflow', 'recreate-application', 'backup', 'verify-backup',
-        'verify-focused', 'verify-browser', 'verify-full', 'recover-verification'
+        'doctor', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification'
     )]
-    [string]$Action
+    [string]$Action,
+    [ValidateSet('static', 'offline', 'integration', 's3', 'airflow', 'browser', 'packaging', 'frontend', 'full')]
+    [string]$Profile = 'integration'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -330,6 +332,10 @@ function Test-RecoverySet {
 }
 
 switch ($Action) {
+    'doctor' {
+        & uv run --locked --no-sync --group test python scripts/verify.py --profile $Profile doctor
+        if ($LASTEXITCODE -ne 0) { throw "Environment preflight reported unavailable $Profile prerequisites." }
+    }
     'backup' { New-RecoverySet }
     'verify-backup' { Test-RecoverySet }
     'setup' {
@@ -392,7 +398,7 @@ switch ($Action) {
         & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile exec -T api python -m dataris_api.admin --issuer 'http://127.0.0.1:9080/realms/dataris' --subject $ProviderUsers[0].id --grant-project-association
         if ($LASTEXITCODE -ne 0) { throw 'The explicit Dataris administrator grant failed.' }
     }
-    'verify-focused' { & uv run --locked --group test python scripts/verify.py offline -k registry; if ($LASTEXITCODE -ne 0) { throw 'Focused verification failed.' } }
+    'verify-focused' { & uv run --locked --no-sync --group test python scripts/verify.py offline -k registry; if ($LASTEXITCODE -ne 0) { throw 'Focused verification failed.' } }
     'verify-browser' {
         if (-not (Get-Command node -ErrorAction SilentlyContinue) -or -not (Get-Command npm -ErrorAction SilentlyContinue)) { throw 'Browser verification requires Node.js and npm.' }
         $ChromePaths = @((Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'), (Join-Path ${env:ProgramFiles(x86)} 'Google/Chrome/Application/chrome.exe'))
@@ -409,8 +415,8 @@ switch ($Action) {
         try { & npm run verify:m14c -- --persistence-check --storage-lifecycle-check; if ($LASTEXITCODE -ne 0) { throw 'Persistent authenticated browser acceptance failed.' } }
         finally { Pop-Location }
     }
-    'verify-full' { & uv run --locked --group test python scripts/verify.py full; if ($LASTEXITCODE -ne 0) { throw 'FULL verification failed.' } }
-    'recover-verification' { & uv run --locked --group test python scripts/verify.py recover; if ($LASTEXITCODE -ne 0) { throw 'Owned verification recovery failed.' } }
+    'verify-full' { & uv run --locked --no-sync --group test python scripts/verify.py full; if ($LASTEXITCODE -ne 0) { throw 'FULL verification failed.' } }
+    'recover-verification' { & uv run --locked --no-sync --group test python scripts/verify.py recover; if ($LASTEXITCODE -ne 0) { throw 'Owned verification recovery failed.' } }
     'initialize-airflow' {
         Initialize-AirflowPasswordFile
         Invoke-DeploymentCompose -ComposeArguments @('--profile', 'operations', 'run', '--rm', '--no-deps', '--build', 'airflow-init')

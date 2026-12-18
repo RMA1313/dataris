@@ -83,6 +83,7 @@ test = [
     "sssom==0.4.14",
     "pyright==1.1.408",
     "pytest-cov==7.0.0",
+    "cryptography==51.0.1",
 ]
 application = [
     "fastapi==0.168.0",
@@ -98,7 +99,10 @@ testpaths = ["tests", "schemas", "apps/api/tests"]
 addopts = "-ra"
 pythonpath = [".", "src", "apps/api"]
 cache_dir = ".cache/pytest"
-markers = ["postgres: requires an explicitly configured PostgreSQL integration database"]
+markers = [
+    "postgres: requires an explicitly configured PostgreSQL integration database",
+    "s3: requires an execution-owned S3-compatible verification service",
+]
 
 [tool.hypothesis]
 database = ".cache/hypothesis"

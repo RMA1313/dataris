@@ -12,7 +12,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from dataris.execution_owner import current_process_owner
+from dataris.execution_owner import ProcessOwner, classify_process_owner, current_process_owner
 from dataris.registry import (
     IdentityConflictError,
     RegistryError,
@@ -180,6 +180,58 @@ class AssetRegistry:
         )
         return _acquisition_record(row)
 
+    def claim_interrupted_acquisition(
+        self,
+        connection: Connection,
+        *,
+        source_id: UUID,
+        dataset_id: UUID,
+        distribution_id: UUID | None,
+        storage_id: UUID,
+        requested_url: str,
+    ) -> bool:
+        """Fail a matching running attempt only when its exact local owner is dead."""
+        statement = select(acquisitions).where(
+            acquisitions.c.source_id == source_id,
+            acquisitions.c.dataset_id == dataset_id,
+            acquisitions.c.storage_id == storage_id,
+            acquisitions.c.requested_url == requested_url,
+            acquisitions.c.status == "running",
+        )
+        statement = statement.where(
+            acquisitions.c.distribution_id.is_(None)
+            if distribution_id is None
+            else acquisitions.c.distribution_id == distribution_id
+        )
+        prior = (
+            connection.execute(
+                statement.order_by(acquisitions.c.started_at.desc()).with_for_update()
+            )
+            .mappings()
+            .first()
+        )
+        if prior is None:
+            return False
+        if prior["status"] != "running":
+            return False
+        owner_fields = ("owner_host", "owner_boot_id", "owner_pid", "owner_started_at")
+        if any(prior[key] is None for key in owner_fields):
+            raise RegistryError("Running acquisition owner is unknown; preserved")
+        prior_owner = ProcessOwner(
+            prior["owner_host"],
+            prior["owner_boot_id"],
+            int(prior["owner_pid"]),
+            float(prior["owner_started_at"]),
+        )
+        if classify_process_owner(prior_owner) != "terminated":
+            raise RegistryError("Running acquisition owner is active or unknown; preserved")
+        connection.execute(
+            update(acquisitions)
+            .where(acquisitions.c.id == prior["id"], acquisitions.c.status == "running")
+            .values(status="failed", failure_category="process_terminated")
+        )
+        return True
+
     def finish_acquisition(
         self,
         connection_factory: Any,
@@ -219,25 +271,72 @@ class AssetRegistry:
         failure_category: str | None = None,
         response_metadata: Mapping[str, Any] | None = None,
     ) -> AcquisitionRecord:
+        existing_metadata = connection.execute(
+            select(acquisitions.c.response_metadata)
+            .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+            .with_for_update()
+        ).scalar_one_or_none()
+        if existing_metadata is None:
+            raise RegistryError("Acquisition is no longer running")
+        final_metadata = dict(existing_metadata)
+        if response_metadata is not None:
+            final_metadata.update(response_metadata)
+        values = {
+            "status": status,
+            "completed_at": completed_at,
+            "asset_id": asset_id,
+            "byte_size": byte_size,
+            "sha256": sha256,
+            "failure_category": failure_category,
+        }
+        values["response_metadata"] = final_metadata
         row = (
             connection.execute(
                 update(acquisitions)
-                .where(acquisitions.c.id == identity)
-                .values(
-                    status=status,
-                    completed_at=completed_at,
-                    asset_id=asset_id,
-                    byte_size=byte_size,
-                    sha256=sha256,
-                    failure_category=failure_category,
-                    response_metadata=dict(response_metadata or {}),
-                )
+                .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+                .values(**values)
                 .returning(acquisitions)
             )
             .mappings()
-            .one()
+            .one_or_none()
         )
+        if row is None:
+            raise RegistryError("Acquisition is no longer running")
         return _acquisition_record(row)
+
+    def checkpoint_acquisition(
+        self,
+        connection: Connection,
+        identity: UUID,
+        *,
+        checkpoint_key: str,
+        checkpoint: Mapping[str, Any],
+    ) -> None:
+        """Persist progress only while the attempt remains authoritative."""
+        row = connection.execute(
+            select(acquisitions.c.response_metadata)
+            .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+            .with_for_update()
+        ).scalar_one_or_none()
+        if row is not None:
+            metadata = dict(row)
+            metadata[checkpoint_key] = dict(checkpoint)
+            connection.execute(
+                update(acquisitions)
+                .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+                .values(response_metadata=metadata)
+            )
+        else:
+            raise RegistryError("Acquisition is no longer running")
+
+    def assert_acquisition_running(self, connection: Connection, identity: UUID) -> None:
+        running = connection.execute(
+            select(acquisitions.c.id).where(
+                acquisitions.c.id == identity, acquisitions.c.status == "running"
+            )
+        ).scalar_one_or_none()
+        if running is None:
+            raise RegistryError("Acquisition is no longer running")
 
     def get_acquisition(self, connection: Connection, identity: UUID) -> AcquisitionRecord | None:
         row = (
@@ -406,9 +505,12 @@ class AssetRegistry:
         scope_key: str,
         cursor: str | None,
         expected_cursor: str | None,
+        acquisition_id: UUID | None = None,
     ) -> None:
         from sqlalchemy.dialects.postgresql import insert
 
+        if acquisition_id is not None:
+            self.assert_acquisition_running(connection, acquisition_id)
         if expected_cursor is None:
             statement = (
                 insert(api_checkpoints)

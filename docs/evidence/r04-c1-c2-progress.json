@@ -2,7 +2,7 @@
   "checkpoint": "R04-C1 and R04-C2",
   "status": "incomplete",
   "captured_at_utc": "2026-12-18",
-  "scope": "C1-A complete; C1-B durable process ownership verified within local Linux/Windows hosts; general recovery and cancellation remain incomplete",
+  "scope": "C1-A and C1-B complete; C1-C recovery implementation is in progress and actual termination acceptance remains incomplete; cancellation remains incomplete",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -20,9 +20,12 @@
     "uncertain_dispatch": "Submission uncertainty preserves queued state; retry checks the exact run before resubmitting the same identity.",
     "reconciliation": "Failed DAG reconciliation requires nonempty terminal task-instance states and preserves unknown or active states.",
     "stale_commit_guards": "A real PostgreSQL 17 regression pauses Attempt 1 before output persistence, transfers ownership to Attempt 2, and proves the stale attempt cannot create/register output, commit a processing result/checkpoint, or settle quota. Attempt 2 completes and commits the sole authoritative result and exact quota.",
+    "c1_c_acquisition_recovery_implementation": "Ownership fencing added for acquisition checkpoints and completion; API page registration checks running status before reservation, and HTTP finalization checks status before publication. Windows process termination classification now declares WaitForSingleObject return type explicitly. Focused Ruff, format, and implementation Pyright pass. Actual PostgreSQL kill/recovery acceptance remains failed/incomplete: HTTP termination harness reached a committed prefix, but the latest run found the checkpoint absent from the queried row; API kill/recovery subprocess timed out while retrying. No HTTP/API acquisition journey is accepted, concurrency/stale-attempt regressions remain outstanding, and C1-C03 through C1-C06 remain incomplete. Do not treat earlier simulated exception or checkpoint-resume coverage as orphan recovery evidence. No deployment or Compose work was performed.",
     "limitations": [
       "Local filesystem and S3-compatible RustFS fencing were verified. SMB/NFS mount guarantees remain unverified, including hard-link behavior under reply loss, stable-storage and directory durability, cross-client cache visibility, and bounded syscall timeouts during disconnection.",
-      "Acquisition recovery selects failed attempts and does not reclaim a killed process whose acquisition row remains running.",
+      "HTTP/API acquisition recovery implementation now claims only confirmed terminated local owners; actual killed-process resume journeys and concurrency/stale-attempt tests remain unaccepted.",
+      "Bronze killed-process reconciliation remains implemented but lacks isolated Airflow LocalExecutor termination-and-retry acceptance.",
+      "No isolated Airflow Compose environment has been established; the canonical Compose definition binds pilot config, secrets, certificate and storage resources, and the workspace includes an unowned dataris-verify container that was preserved.",
       "Cancellation states, worker interruption, API controls, and operation UI controls are incomplete."
     ],
     "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested.",
@@ -52,7 +55,9 @@
     "bronze_c1_a06_static": "Ruff passed for all changed Python files; Ruff format check passed for engine, test and DAG; focused Pyright passed for engine and test with zero diagnostics. Pyright on the DAG file could not resolve Airflow packages in .venv-app and also reported existing DAG typing warnings; DAG lint and formatting passed.",
     "c1_b_process_tests": "2 passed on Windows/CPython 3.12.13: live-process preservation, actual child termination detection, and deterministic PID reuse/host restart/unreachable/superseded/completed-unsettled classifications.",
     "c1_b_postgresql": "4 passed on execution-owned PostgreSQL 17.12: migration chain/determinism, Bronze persistence, stale attempt fencing, and paginated API persistence/reconstruction. A further API persistence test passed after correcting Windows process query handle declarations. Resources cleaned by verifier ownership labels.",
-    "c1_b_static": "Ruff and format passed for changed implementation, DAG and process/acquisition tests. Focused Pyright passed (0 diagnostics) for execution_owner.py, asset_registry.py and test_execution_owner.py. The DAG Pyright check remains unavailable because Airflow packages are intentionally separate from .venv-app."
+    "c1_b_static": "Ruff and format passed for changed implementation, DAG and process/acquisition tests. Focused Pyright passed (0 diagnostics) for execution_owner.py, asset_registry.py and test_execution_owner.py. The DAG Pyright check remains unavailable because Airflow packages are intentionally separate from .venv-app.",
+    "c1_c_bronze_recovery_implementation": "Implemented conservative Airflow reconciliation: requires the exact persisted run and terminal task instances; active and unknown durable process owners remain preserved; confirmed terminated owners transition to failed/retry-eligible only while their quota reservation remains active. Retry creates the next attempt-specific run and retains the prior owner identity until the Airflow task atomically claims it after confirming that identity terminated. Verified completed checkpoint output can be settled idempotently from its registered integrity evidence; valid checkpoints are reused on retry and absent checkpoints restart Bronze processing. Unregistered physical output is never accepted or deleted. Focused dispatch/process checks: 10 passed. PostgreSQL Bronze/quota checks: 8 passed; owned PostgreSQL container cleaned. Ruff, format and focused Pyright passed. Actual Airflow LocalExecutor termination/retry journey was not run because only the canonical pilot stack is available and it would require replacing persistent API/Airflow services with unaccepted code; no deployment performed.",
+    "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance."
   },
   "browser_synthetic_evidence": {
     "workspace_id": "4c0e7d33-10c4-4161-b790-3fdca852f9a0",
@@ -71,6 +76,12 @@
     "c1_a04": true,
     "c1_b": true,
     "r04_c1": false,
+    "c1_c01_bronze_recovery_accepted": false,
+    "c1_c02_bronze_recovery_accepted": false,
+    "c1_c03_http_recovery_accepted": false,
+    "c1_c04_http_recovery_accepted": false,
+    "c1_c05_api_recovery_accepted": false,
+    "c1_c06_api_recovery_accepted": false,
     "r04_c2": false,
     "overall_r04": false
   }

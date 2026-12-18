@@ -276,11 +276,15 @@ def finalize_staged_asset(
     location_id: UUID,
     staged: StagedAsset,
     cleanup_staging: bool = True,
+    acquisition_id: UUID | None = None,
 ) -> FinalizationResult:
     """Verify and publish staged bytes, then persist evidence in short transactions."""
     location, root, asset = registry.load_inspection_context(connection_factory, location_id)
     if asset.id != asset_id:
         raise RegistryValidationError("Staging target does not match asset location")
+    if acquisition_id is not None:
+        with connection_factory() as connection:
+            registry.assert_acquisition_running(connection, acquisition_id)
     if root.storage_type == "object_storage":
         from dataris.storage_backends import S3StorageBackend
 

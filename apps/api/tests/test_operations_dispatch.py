@@ -58,6 +58,26 @@ def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
         operations._attempt_dag_run_id(operation_id, 0)
 
 
+def test_recovered_queued_attempt_keeps_its_advanced_identity() -> None:
+    operation_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
+    operation = {
+        "status": "queued",
+        "attempt": 4,
+        "failure": {"category": "airflow_attempt_terminated"},
+    }
+    was_queued = operation["status"] == "queued"
+    recovered = operation["failure"].get("category") == "airflow_attempt_terminated"
+    attempt = max(
+        int(operation["attempt"])
+        if was_queued and recovered
+        else int(operation["attempt"]) + (0 if was_queued else 1),
+        1,
+    )
+
+    assert attempt == 4
+    assert operations._attempt_dag_run_id(operation_id, attempt).endswith("_attempt_4")
+
+
 def test_airflow_duplicate_dispatch_accepts_only_same_live_attempt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

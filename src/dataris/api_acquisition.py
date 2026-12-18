@@ -140,6 +140,15 @@ def acquire_api(
             .one_or_none()
         )
         root = registry.get_storage_root(connection, storage_id)
+        registry.claim_interrupted_acquisition(
+            connection,
+            source_id=source_id,
+            dataset_id=dataset_id,
+            distribution_id=None,
+            storage_id=storage_id,
+            requested_url=f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
+        )
+        connection.commit()
         checkpoint = (
             registry.get_api_checkpoint(connection, source_id, dataset_id, scope_key)
             if strategy == "incremental"
@@ -374,6 +383,7 @@ def acquire_api(
                 )
                 location_id = uuid4()
                 with connection_factory() as connection, connection.begin():
+                    registry.assert_acquisition_running(connection, acquisition_id)
                     registry.register_asset(
                         connection,
                         {
@@ -444,6 +454,7 @@ def acquire_api(
                             scope_key=scope_key,
                             cursor=next_cursor,
                             expected_cursor=checkpoint,
+                            acquisition_id=acquisition_id,
                         )
                     checkpoint = next_cursor
                 next_url_checkpoint = None
@@ -483,10 +494,11 @@ def acquire_api(
                     "checkpointed_at": datetime.now(UTC).isoformat(),
                 }
                 with connection_factory() as connection, connection.begin():
-                    connection.execute(
-                        acquisitions.update()
-                        .where(acquisitions.c.id == acquisition_id)
-                        .values(response_metadata={"api_checkpoint": progress})
+                    registry.checkpoint_acquisition(
+                        connection,
+                        acquisition_id,
+                        checkpoint_key="api_checkpoint",
+                        checkpoint=progress,
                     )
                 prior_progress = progress
                 if should_stop:

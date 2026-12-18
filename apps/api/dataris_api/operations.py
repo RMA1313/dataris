@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -11,11 +12,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, text, update
 
+from dataris.execution_owner import ExecutionState, ProcessOwner, classify_execution
 from dataris.registry import (
     application_operation_checkpoints,
     application_operations,
     asset_locations,
     assets,
+    processing_executions,
     project_datasets,
     project_storage_locations,
     project_storage_policies,
@@ -519,6 +522,87 @@ def _latest_checkpoint(connection, operation_id):
     return _checkpoint_response(checkpoints[0]) if checkpoints else None
 
 
+def _process_owner_state(operation: dict[str, object]) -> ExecutionState:
+    values = (
+        operation["owner_host"],
+        operation["owner_boot_id"],
+        operation["owner_pid"],
+        operation["owner_started_at"],
+    )
+    owner = None
+    if all(value is not None for value in values):
+        owner = ProcessOwner(
+            cast("str", values[0]),
+            cast("str", values[1]),
+            int(cast("int", values[2])),
+            float(cast("float", values[3])),
+        )
+    state = classify_execution(
+        owner,
+        authoritative_attempt=True,
+        running=operation["status"] == "running",
+        completed_evidence=operation["execution_id"] is not None,
+    )
+    # A succeeded processing execution is durable completion evidence. The DAG
+    # may have died before its checkpoint write, so inspect it below when needed.
+    return state
+
+
+def _has_completed_processing(connection, operation_id: UUID) -> bool:
+    return (
+        connection.execute(
+            select(processing_executions.c.id)
+            .join(
+                application_operation_checkpoints,
+                application_operation_checkpoints.c.execution_id == processing_executions.c.id,
+            )
+            .where(
+                application_operation_checkpoints.c.operation_id == operation_id,
+                processing_executions.c.status == "succeeded",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
+def _settle_completed_checkpoint(connection, operation, attempt: int) -> bool:
+    """Settle a verified registered processing result left between checkpoint and commit."""
+    from dataris.bronze_operations import settle_bronze_operation
+
+    checkpoints = _operation_checkpoints(connection, operation["id"])
+    for checkpoint in checkpoints:
+        evidence = list(checkpoint["verified_outputs"])
+        if not evidence or checkpoint["input_asset_id"] != operation["input_asset_id"]:
+            continue
+        execution = (
+            connection.execute(
+                select(processing_executions).where(
+                    processing_executions.c.id == checkpoint["execution_id"],
+                    processing_executions.c.status == "succeeded",
+                    processing_executions.c.asset_id == operation["input_asset_id"],
+                    processing_executions.c.fingerprint == checkpoint["fingerprint"],
+                    processing_executions.c.configuration_identity
+                    == checkpoint["configuration_identity"],
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if execution is None or execution["evidence_refs"] != evidence:
+            continue
+        output_ids = [str(item["asset_id"]) for item in evidence]
+        return settle_bronze_operation(
+            connection,
+            operation_id=operation["id"],
+            attempt=attempt,
+            execution_id=checkpoint["execution_id"],
+            output_ids=output_ids,
+            evidence=evidence,
+        )
+    return False
+
+
 @router.post(
     "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/dispatch",
     status_code=202,
@@ -550,11 +634,18 @@ def redispatch_operation(
         _authorized_worker(connection, operation)
         checkpoint = _latest_checkpoint(connection, operation_id)
         was_queued = operation["status"] == "queued"
-        attempt = max(int(operation["attempt"]) + (0 if was_queued else 1), 1)
+        recovered_attempt = operation["failure"].get("category") == "airflow_attempt_terminated"
+        attempt = max(
+            int(operation["attempt"])
+            if was_queued and recovered_attempt
+            else int(operation["attempt"]) + (0 if was_queued else 1),
+            1,
+        )
         attempt_run_id = _attempt_dag_run_id(operation_id, attempt)
         if was_queued:
             if operation["airflow_run_id"] != attempt_run_id:
                 raise HTTPException(409, "Queued operation dispatch identity is inconsistent")
+            _authorized_worker(connection, operation)
         else:
             connection.execute(
                 update(application_operations)
@@ -712,6 +803,30 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         expected_attempt = attempt - (1 if current and current["status"] == "queued" else 0)
         if current is None or int(current["attempt"]) != expected_attempt:
             raise HTTPException(409, "Operation ownership changed during reconciliation")
+        process_state = _process_owner_state(current)
+        if current["status"] == "running" and _has_completed_processing(connection, operation_id):
+            process_state = "completed_unsettled"
+        if current["status"] == "running" and process_state != "confirmed_terminated":
+            return {
+                "operation_id": str(operation_id),
+                "state": "preserved",
+                "airflow_state": state,
+                "owner_state": process_state,
+            }
+        if current["status"] == "queued":
+            return {"operation_id": str(operation_id), "state": "preserved", "airflow_state": state}
+        if state == "failed" and current["status"] == "running":
+            try:
+                if _settle_completed_checkpoint(connection, current, expected_attempt):
+                    return {
+                        "operation_id": str(operation_id),
+                        "state": "completed",
+                        "reconciled_completed_execution": True,
+                    }
+            except Exception as error:
+                raise HTTPException(
+                    409, "Completed Bronze evidence could not be safely settled"
+                ) from error
         checkpoint = _latest_checkpoint(connection, operation_id)
         reservation = connection.execute(
             select(project_storage_reservations.c.state).where(
@@ -726,7 +841,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
             update(application_operations)
             .where(
                 application_operations.c.id == operation_id,
-                application_operations.c.status.in_(("queued", "running")),
+                application_operations.c.status == "running",
                 application_operations.c.attempt == expected_attempt,
                 application_operations.c.airflow_run_id == run_id,
             )

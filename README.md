@@ -144,6 +144,8 @@ The application provides a loopback-bound FastAPI API and a React/TypeScript wor
 
 Install the locked test group, then run the checks relevant to the change. The offline suite does not require PostgreSQL; persistence changes require the PostgreSQL integration workflow.
 
+Run `uv run --locked --no-sync --group test python scripts/verify.py --profile offline doctor` before offline checks; select `integration`, `s3`, `airflow`, `browser`, `packaging`, `frontend`, or `full` to inspect additional prerequisites. Set `UV_PROJECT_ENVIRONMENT` to the repository's `.venv-app` before invoking `uv run`. Verification commands use `--no-sync` after checking the lockfile so an unrelated stale `.venv` cannot be repaired or modified as a side effect; install dependencies explicitly with `uv sync --locked --group test` when preparing the environment. The `full` verifier currently covers Python static, offline, and PostgreSQL checks; it does not claim Airflow, S3, or browser acceptance.
+
 ```sh
 uv lock --check
 uv run --locked --group test python scripts/verify.py offline
@@ -152,7 +154,7 @@ uv run --locked --group test ruff format --check .
 uv run --locked --group test pyright
 ```
 
-Use `uv run --locked python scripts/verify.py integration` for PostgreSQL integration or `uv run --locked python scripts/verify.py full` for the complete closeout workflow. GitLab CI defines corresponding jobs; runner execution is not asserted by the presence of the configuration.
+Use `uv run --locked --no-sync --group test python scripts/verify.py integration` for non-S3 PostgreSQL integration, `uv run --locked --no-sync --group test python scripts/verify.py s3` for the owned RustFS plus PostgreSQL S3 suite, or `uv run --locked --no-sync --group test python scripts/verify.py full` for Python static/offline/PostgreSQL closeout. The test marker `s3` keeps endpoint-dependent tests out of focused PostgreSQL runs. GitLab CI defines corresponding jobs; runner execution is not asserted by the presence of the configuration.
 
 The CLI, verification script, and Alembic migration environment require CPython 3.12. Run repository commands through `uv run --locked`; Airflow uses its Python 3.12 image and invokes the installed Dataris executable. The CI wheel smoke test selects Python 3.12 explicitly.
 
@@ -161,10 +163,36 @@ Delivery verification requires native rclone 1.76.1. The verifier resolves `DATA
 For PowerShell, configure the extracted binary once per session and confirm the selected version before verification:
 
 ```powershell
+$env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path
 $env:DATARIS_RCLONE = (Resolve-Path 'C:\tools\rclone-v1.76.1\rclone-v1.76.1-windows-amd64\rclone.exe').Path
 & $env:DATARIS_RCLONE version
-uv run --locked --group test python scripts/verify.py offline
+uv run --locked --no-sync --group test python scripts/verify.py offline
 ```
+
+When `NODE_ENV=production` is inherited, install frontend development dependencies explicitly with `npm ci --include=dev`; npm otherwise omits TypeScript, ESLint, Vite, and Vitest. Vitest selects test mode in its Vite configuration so React's production build is not used by unit tests.
+
+### Environment issue resolution record (2026-12-18)
+
+| Recurring symptom | Root cause and correction | Current evidence or boundary |
+| --- | --- | --- |
+| uv attempted to repair an ignored `.venv` and failed on its `lib64` link | Checks now use the existing locked `.venv-app` with `--no-sync` after `uv lock --check`; environment preparation remains explicit `uv sync`. | Python 3.12.13, uv 0.11.28; lock, imports, static checks pass. Ignored stale environments remain preserved. |
+| Nested commands or host defaults selected a different Python environment | The verifier and deployment wrapper set `UV_PROJECT_ENVIRONMENT` to `.venv-app`; full verification uses `--no-sync` after lock validation. | Host Python 3.14.6 was not used; locked CPython 3.12.13 ran the checks. |
+| Airflow dependencies were unresolved in application Pyright analysis | Airflow is intentionally isolated in its Python 3.12 image; application Pyright stays scoped to first-party application modules. Actual isolated Airflow verification remains unavailable until an owned temporary LocalExecutor profile is implemented. | Pyright passed with zero diagnostics. The canonical image predates the current uncommitted DAG source and was not rebuilt. |
+| Python packaging, API inclusion, and installed CLI entrypoints regressed | The existing packaging fixes remain covered by wheel/source build and installed-command regression checks. | Full verification passed; PostgreSQL packaging and native-rclone delivery cases passed. |
+| Scrapy imported before its configured Twisted reactor | The crawler worker selects its configured reactor in the lightweight entrypoint before importing Scrapy. | Retained M13-C WSL regression evidence reports all five focused crawler cases passing; no new crawler defect reproduced. |
+| PostgreSQL utilities or native tools were missing from `PATH` | Database clients run in the locked PostgreSQL 17 Docker image; native rclone resolves through the documented pinned Windows location. | Docker 29.10.2/Compose 5.8.1 and rclone 1.76.1 were found. Native `psql` remains absent and is not required by the workflow. |
+| Windows host could not read a Docker-created TLS CA | Docker wrote Linux-owned files through a Windows bind mount. The fixture now creates its short-lived certificates with locked `cryptography` on the host and retains full certificate verification. | Windows PostgreSQL TLS regression passed trusted and rejected-invalid cases. |
+| S3 integration skipped or workspace test lacked credentials | S3 tests now carry a dedicated marker; `verify.py s3` provisions digest-pinned RustFS with unique credentials, tmpfs data, random loopback port, and execution ownership, alongside owned PostgreSQL. | Storage lifecycle, resumable S3 upload, and authenticated workspace storage passed (3 tests); both services cleaned. SMB/NFS remains unverified. |
+| Frontend tools disappeared after npm install; React tests failed under production mode | `NODE_ENV=production` causes npm to omit dev dependencies and selects React's production build. Use `npm ci --include=dev`; Vitest config sets test mode. | Node 24.18.0/npm 12.2.0: typecheck, lint, build and 4 tests passed under inherited production `NODE_ENV`. |
+| Native tool and environment prerequisites were discovered late | `scripts/verify.py --profile <name> doctor` and `deploy/compose.ps1 doctor -Profile <name>` report profile-specific runtimes, dependencies, Docker, disk, ports, frontend, S3, Airflow, and browser prerequisites without showing secret values. | `offline`, `integration`, `s3`, `frontend`, `packaging`, and `full` profiles checked. The Airflow profile remains a required blocker until isolated Compose acceptance exists. |
+| Verification-owned containers could remain after failures | New PostgreSQL and RustFS resources use execution labels, bounded readiness, and exact-owner cleanup. Windows process liveness now uses kernel process handles so confirmed dead-run containers can be recovered. | PostgreSQL and RustFS success cleanup passed; controlled setup failure cleanup is regression-tested. One confirmed abandoned historical container was removed; current verifier resources are clean. |
+| Compose configuration could drift from the canonical environment or external volume paths | The existing wrapper loads the ignored environment file explicitly and `validate-config` checks the resolved Compose model without starting services. | `deploy/compose.ps1 validate-config` passed. Canonical persistent volume mappings were left untouched. |
+| Browser/OIDC and recovery checks were difficult to distinguish from product acceptance | Browser preflight checks Node/npm, Chrome and local identity; backup verification checks manifest hashes and archive readability without restoring. | Browser journey was not run because it targets persistent application state. Latest configured external recovery set passed `verify-backup`; no restore is claimed. |
+| Linux symlink tests cannot run on this Windows filesystem | This is a platform capability limitation; the verifier accepts only the named Windows symlink skip. | Windows integration passed with one expected symlink skip. SMB/NFS and Linux-native behavior are not inferred. |
+| Airflow image and current DAG source disagree | The running pilot image predates current uncommitted R04-C code. It reports missing `dataris.execution_owner`; no image rebuild or deployment was performed. | Canonical services and readiness endpoints remain healthy. Isolated Airflow LocalExecutor/task-termination acceptance is not implemented. |
+| R04-C process recovery tests fail | The API checkpoint attempt restarts pages 1–3 after recovery; the HTTP checkpoint owner row lacks `http_checkpoint`. These reproduce independently and are product defects. | 89 ordinary PostgreSQL tests passed; 2 failed product regressions; one supported symlink skip. R04-C remains incomplete. |
+
+The host exposes Python 3.14.6 as its default interpreter, but all repository Python verification ran under `.venv-app` CPython 3.12.13. Native `psql` and `rclone` are not on `PATH`; PostgreSQL clients run in the locked Docker image and rclone resolves through the documented pinned Windows location. Browser/OIDC journey and full backup restoration were not run. Offline and integration summaries reflect this environment remediation run; do not interpret them as product FULL acceptance while R04-C remains incomplete.
 
 ## Status and limitations
 

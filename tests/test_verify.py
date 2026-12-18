@@ -97,3 +97,72 @@ def test_matching_container_name_never_authorizes_removal(
     )
     assert not verify.remove_owned_container("docker", "dataris-verify-current", "current")
     assert len(calls) == 1
+
+
+@pytest.mark.skipif(verify.os.name != "nt", reason="Windows process handles are platform-specific")
+def test_process_liveness_uses_windows_kernel_state() -> None:
+    import os
+
+    assert verify.process_is_running(os.getpid())
+    assert not verify.process_is_running(0xFFFFFFFE)
+
+
+def test_doctor_s3_reports_owned_fixture_without_printing_secret_values(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(verify.ROOT / ".venv-app"))
+    monkeypatch.setenv("DATARIS_TEST_S3_SECRET", "synthetic-secret-must-not-print")
+    monkeypatch.delenv("DATARIS_TEST_S3_ENDPOINT", raising=False)
+    monkeypatch.delenv("DATARIS_TEST_S3_ACCESS", raising=False)
+    monkeypatch.setattr(verify.shutil, "which", lambda name: "uv" if name == "uv" else None)
+    monkeypatch.setattr(
+        verify.subprocess,
+        "run",
+        lambda command, **_: SimpleNamespace(
+            returncode=0,
+            stdout="cpython 3 12" if "-c" in command else "v24.0.0",
+        ),
+    )
+
+    assert verify.doctor("s3") == 2
+    output = capsys.readouterr().out
+    assert "MISSING owned S3 test fixture" in output
+    assert "synthetic-secret-must-not-print" not in output
+
+
+def test_doctor_does_not_require_docker_for_offline_profile(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(verify.ROOT / ".venv-app"))
+    monkeypatch.setattr(verify.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        verify.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout="cpython 3 12"),
+    )
+
+    assert verify.doctor("offline") == 2
+    output = capsys.readouterr().out
+    assert "MISSING uv" in output
+    assert "Docker CLI" not in output
+
+
+def test_full_doctor_omits_unselected_airflow_s3_and_browser_services(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(verify.ROOT / ".venv-app"))
+    monkeypatch.setattr(verify.shutil, "which", lambda _: None)
+    monkeypatch.setattr(
+        verify.subprocess,
+        "run",
+        lambda command, **_: SimpleNamespace(
+            returncode=0,
+            stdout="cpython 3 12" if "-c" in command else "",
+        ),
+    )
+
+    verify.doctor("full")
+    output = capsys.readouterr().out
+    assert "S3 endpoint" not in output
+    assert "isolated Airflow profile" not in output
+    assert "Chrome" not in output

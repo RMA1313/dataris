@@ -568,6 +568,7 @@ def test_upload_session_finalization_settlement_retry_is_idempotent(upload_journ
     assert usage_after["reserved_bytes"] == 0
 
 
+@pytest.mark.s3
 def test_s3_upload_session_resumes_and_finalizes_remote_content(upload_journey, tmp_path):
     journey = upload_journey
     if journey["s3"] is None:

@@ -5,10 +5,12 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -383,12 +385,14 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
     received_resume_headers: dict[str, list[dict[str, str | None]]] = {}
     transferred_resume: dict[str, int] = {}
     initial_transferred: dict[str, int] = {}
+    resume_initial_interrupt = True
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None:
             return
 
         def do_GET(self) -> None:
+            nonlocal resume_initial_interrupt
             name = self.path.lstrip("/")
             counts[name] = counts.get(name, 0) + 1
             if name.startswith("resume"):
@@ -431,7 +435,8 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 self.send_header("ETag", etag)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                if not requested_range and counts[name] == 1:
+                if name == "resume" and resume_initial_interrupt:
+                    resume_initial_interrupt = False
                     initial_transfer = 1024 * 1024 + 128
                     initial_transferred[name] = initial_transfer
                     self.wfile.write(body[:initial_transfer])
@@ -685,23 +690,94 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 "DATARIS_DATABASE_SCHEMA": schema,
                 "RESUME_DISTRIBUTION_ID": str(distribution_ids["resume"]),
                 "RESUME_STORAGE_ID": str(storage_id),
+                "RESUME_KILL_AFTER_OFFSET": "1048576",
+                "RESUME_PAUSE_ONCE": "1",
+                "DATARIS_GATE_PATH": str(tmp_path / "http-child-ready.json"),
             }
         )
         child_code = (
-            "import json, os; from uuid import UUID; from sqlalchemy import create_engine; "
-            "from dataris.acquisition import acquire_distribution; "
-            "from dataris.asset_registry import AssetRegistry; "
-            "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
-            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']}); "
-            "result=acquire_distribution(AssetRegistry(), engine.connect, "
+            "import json, os, time\n"
+            "from pathlib import Path\n"
+            "from uuid import UUID\n"
+            "from sqlalchemy import create_engine\n"
+            "from dataris.acquisition import acquire_distribution\n"
+            "from dataris.asset_registry import AssetRegistry\n"
+            "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
+            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
+            "gate = Path(os.environ['DATARIS_GATE_PATH'])\n"
+            "original = AssetRegistry.checkpoint_acquisition\n"
+            "def checkpoint(self, connection, identity, *, checkpoint_key, checkpoint):\n"
+            " result = original(self, connection, identity, checkpoint_key=checkpoint_key, "
+            "checkpoint=checkpoint)\n"
+            " threshold = int(os.environ.get('RESUME_KILL_AFTER_OFFSET', '0'))\n"
+            " pause = os.environ.pop('RESUME_PAUSE_ONCE', '') == '1'\n"
+            " if checkpoint.get('offset', 0) >= threshold and pause:\n"
+            "  identity = {'pid': os.getpid(), 'acquisition_id': str(identity), "
+            "'logical_acquisition_id': checkpoint['attempt_id'], "
+            "'offset': checkpoint['offset']}\n"
+            "  temporary = gate.with_suffix('.tmp')\n"
+            "  temporary.write_text(json.dumps(identity))\n"
+            "  temporary.replace(gate)\n"
+            "  time.sleep(120)\n"
+            " return result\n"
+            "AssetRegistry.checkpoint_acquisition = checkpoint\n"
+            "result = acquire_distribution(AssetRegistry(), engine.connect, "
             "distribution_id=UUID(os.environ['RESUME_DISTRIBUTION_ID']), "
-            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0); "
+            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0)\n"
             "print(json.dumps({'asset_id': str(result['asset_id']), "
             "'byte_size': result['byte_size'], "
-            "'sha256': result['sha256'], "
-            "'acquisition_id': str(result['acquisition_id'])})); engine.dispose()"
+            "'sha256': result['sha256'], 'acquisition_id': str(result['acquisition_id'])}))\n"
+            "engine.dispose()\n"
         )
-        resumed_process = subprocess.run(
+        gate = Path(child_environment["DATARIS_GATE_PATH"])
+        gate.unlink(missing_ok=True)
+        gate.with_suffix(".tmp").unlink(missing_ok=True)
+        resumed_process = subprocess.Popen(
+            [sys.executable, "-u", "-c", child_code],
+            cwd=Path(__file__).resolve().parents[1],
+            env=child_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 30
+        while not gate.exists() and resumed_process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert gate.exists(), resumed_process.communicate(timeout=5)
+        assert resumed_process.poll() is None
+        child_identity = json.loads(gate.read_text(encoding="utf-8"))
+        interrupted_attempt_id = UUID(child_identity["acquisition_id"])
+        with engine.connect() as connection:
+            interrupted_attempt = registry.get_acquisition(connection, interrupted_attempt_id)
+        assert interrupted_attempt is not None and interrupted_attempt.status == "running"
+        assert interrupted_attempt.owner_pid == child_identity["pid"]
+        assert (
+            interrupted_attempt.response_metadata["http_checkpoint"]["offset"]
+            == child_identity["offset"]
+        )
+        if os.name == "nt":
+            stopped = subprocess.run(
+                [
+                    shutil.which("taskkill.exe") or "taskkill.exe",
+                    "/PID",
+                    str(resumed_process.pid),
+                    "/T",
+                    "/F",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert stopped.returncode == 0, stopped.stderr
+        else:
+            resumed_process.kill()
+        child_stdout, child_stderr = resumed_process.communicate(timeout=10)
+        assert resumed_process.returncode != 0
+        with engine.connect() as connection:
+            still_running = registry.get_acquisition(connection, interrupted_attempt_id)
+        assert still_running is not None and still_running.status == "running"
+        child_environment["RESUME_PAUSE_ONCE"] = "0"
+        recovered_process = subprocess.run(
             [sys.executable, "-c", child_code],
             cwd=Path(__file__).resolve().parents[1],
             env=child_environment,
@@ -710,8 +786,12 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             check=False,
             timeout=60,
         )
-        assert resumed_process.returncode == 0, resumed_process.stderr
-        resumed_result = json.loads(resumed_process.stdout)
+        assert recovered_process.returncode == 0, recovered_process.stderr
+        resumed_result = json.loads(recovered_process.stdout)
+        recovered_offset = int(
+            range_requests["resume"][-1].removeprefix("bytes=").removesuffix("-")
+        )
+        assert recovered_offset == child_identity["offset"]
         assert resumed_result["byte_size"] == len(resume_content)
         assert resumed_result["sha256"] == hashlib.sha256(resume_content).hexdigest()
         assert range_requests["resume"] == [None, f"bytes={offset}-"]
@@ -735,8 +815,11 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 {
                     "source": "owned controlled HTTP endpoint",
                     "distribution_id": str(distribution_ids["resume"]),
-                    "interrupted_attempt_id": str(failed_resume["id"]),
+                    "interrupted_attempt_id": str(interrupted_attempt.id),
+                    "terminated_process_id": child_identity["pid"],
+                    "recovery_offset": recovered_offset,
                     "resumed_attempt_id": resumed_result["acquisition_id"],
+                    "child_termination": {"stdout": child_stdout, "stderr": child_stderr[-200:]},
                     "etag": checkpoint["etag"],
                     "original_size": len(resume_content),
                     "committed_offset": offset,
@@ -760,6 +843,17 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         )
         assert str(repeated_resume["asset_id"]) == resumed_result["asset_id"]
         assert repeated_resume["reused"] is True
+        with engine.connect() as connection:
+            authoritative = (
+                connection.execute(
+                    select(acquisitions).where(
+                        acquisitions.c.distribution_id == distribution_ids["resume"]
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        assert sum(row["status"] == "succeeded" for row in authoritative) == 1
 
         expected_content = {
             "resume-etag-change": b"source changed after interruption\n" * 100_000,
@@ -999,6 +1093,7 @@ def test_inspection_persists_location_scoped_integrity_evidence(tmp_path: Path) 
         base_engine.dispose()
 
 
+@pytest.mark.s3
 def test_storage_lifecycle_replicates_verifies_retries_and_relocates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

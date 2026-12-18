@@ -1,7 +1,10 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  if (mode === 'test') process.env.NODE_ENV = 'test'
+
+  return {
   plugins: [react()],
   server: {
     proxy: {
@@ -16,4 +19,5 @@ export default defineConfig({
     setupFiles: './src/test/setup.ts',
     restoreMocks: true,
   },
+  }
 })

@@ -113,6 +113,15 @@ def acquire_distribution(
     ).hexdigest()
     previous_checkpoint: dict[str, Any] | None = None
     with connection_factory() as connection:
+        registry.claim_interrupted_acquisition(
+            connection,
+            source_id=source["id"],
+            dataset_id=distribution["dataset_id"],
+            distribution_id=distribution_id,
+            storage_id=storage_id,
+            requested_url=source_reference,
+        )
+        connection.commit()
         prior = (
             connection.execute(
                 select(acquisitions)
@@ -401,7 +410,11 @@ def acquire_distribution(
                                             strong_etag or response.headers.get("last-modified")
                                         ),
                                         "acquisition_identity": acquisition_identity,
-                                        "attempt_id": str(acquisition_id),
+                                        "attempt_id": (
+                                            previous_checkpoint.get("attempt_id")
+                                            if previous_checkpoint is not None
+                                            else str(acquisition_id)
+                                        ),
                                         "fingerprint": request_fingerprint,
                                         "url": requested_url,
                                         "partial_id": str(staging.operation_id),
@@ -417,14 +430,11 @@ def acquire_distribution(
                                         "checkpointed_at": datetime.now(UTC).isoformat(),
                                     }
                                     with connection_factory() as connection, connection.begin():
-                                        connection.execute(
-                                            acquisitions.update()
-                                            .where(acquisitions.c.id == acquisition_id)
-                                            .values(
-                                                response_metadata={
-                                                    "http_checkpoint": current_checkpoint
-                                                }
-                                            )
+                                        registry.checkpoint_acquisition(
+                                            connection,
+                                            acquisition_id,
+                                            checkpoint_key="http_checkpoint",
+                                            checkpoint=current_checkpoint,
                                         )
                                 target.flush()
                             headers = {
@@ -594,7 +604,12 @@ def acquire_distribution(
         if asset is None or location is None:
             raise RegistryError("Acquisition asset reservation was not completed")
         result = finalize_staged_asset(
-            registry, connection_factory, asset_id=asset.id, location_id=location.id, staged=staging
+            registry,
+            connection_factory,
+            asset_id=asset.id,
+            location_id=location.id,
+            staged=staging,
+            acquisition_id=acquisition_id,
         )
         registry.finish_acquisition(
             connection_factory,

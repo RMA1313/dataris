@@ -672,8 +672,11 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             if (
                 operation is None
                 or operation["kind"] != "bronze"
-                or operation["status"] != "queued"
-                or int(operation["attempt"]) + 1 != attempt
+                or operation["status"] not in {"queued", "running"}
+                or not (
+                    int(operation["attempt"]) + 1 == attempt
+                    or (operation["status"] == "running" and int(operation["attempt"]) == attempt)
+                )
             ):
                 raise AirflowException("Application operation is unavailable")
             output = connection.execute(
@@ -720,23 +723,54 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                     "Application input is no longer a registered finalized asset"
                 )
             process_owner = current_process_owner()
-            connection.execute(
-                update(application_operations)
-                .where(
-                    application_operations.c.id == operation["id"],
-                    application_operations.c.status == "queued",
-                    application_operations.c.attempt == int(operation["attempt"]),
+            if operation["status"] == "queued":
+                connection.execute(
+                    update(application_operations)
+                    .where(
+                        application_operations.c.id == operation["id"],
+                        application_operations.c.status == "queued",
+                        application_operations.c.attempt == int(operation["attempt"]),
+                    )
+                    .values(
+                        status="running",
+                        owner_host=process_owner.host_id,
+                        owner_boot_id=process_owner.boot_id,
+                        owner_pid=process_owner.pid,
+                        owner_started_at=process_owner.process_started_at,
+                        attempt=attempt,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
                 )
-                .values(
-                    status="running",
-                    owner_host=process_owner.host_id,
-                    owner_boot_id=process_owner.boot_id,
-                    owner_pid=process_owner.pid,
-                    owner_started_at=process_owner.process_started_at,
-                    attempt=attempt,
-                    updated_at=__import__("sqlalchemy").func.now(),
+            else:
+                from dataris.execution_owner import ProcessOwner, classify_process_owner
+
+                previous_owner = ProcessOwner(
+                    operation["owner_host"],
+                    operation["owner_boot_id"],
+                    operation["owner_pid"],
+                    operation["owner_started_at"],
                 )
-            )
+                if classify_process_owner(previous_owner) != "terminated":
+                    raise AirflowException("Previous Bronze owner is still active or unknown")
+                claimed = connection.execute(
+                    update(application_operations)
+                    .where(
+                        application_operations.c.id == operation["id"],
+                        application_operations.c.status == "running",
+                        application_operations.c.attempt == attempt,
+                        application_operations.c.owner_pid == operation["owner_pid"],
+                        application_operations.c.owner_started_at == operation["owner_started_at"],
+                    )
+                    .values(
+                        owner_host=process_owner.host_id,
+                        owner_boot_id=process_owner.boot_id,
+                        owner_pid=process_owner.pid,
+                        owner_started_at=process_owner.process_started_at,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
+                )
+                if claimed.rowcount != 1:
+                    raise AirflowException("Previous Bronze owner changed during recovery claim")
             asset_id = operation["input_asset_id"]
             output_id = operation["output_storage_id"]
             previous_checkpoint = (

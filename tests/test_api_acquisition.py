@@ -3,9 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -390,23 +392,85 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 "RESUME_DATASET_ID": str(dataset_id),
                 "RESUME_STORAGE_ID": str(storage_id),
                 "RESUME_QUERY": json.dumps(resume_query),
+                "DATARIS_GATE_PATH": str(tmp_path / "api-child-ready.json"),
+                "RESUME_PAUSE_ONCE": "1",
             }
         )
         child_code = (
-            "import json, os; from uuid import UUID; from sqlalchemy import create_engine; "
-            "from dataris.api_acquisition import acquire_api; "
-            "from dataris.asset_registry import AssetRegistry; "
-            "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
-            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']}); "
-            "result=acquire_api(AssetRegistry(), engine.connect, "
+            "import json, os, time\n"
+            "from pathlib import Path\n"
+            "from uuid import UUID\n"
+            "from sqlalchemy import create_engine\n"
+            "from dataris.api_acquisition import acquire_api\n"
+            "from dataris.asset_registry import AssetRegistry\n"
+            "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
+            "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
+            "gate = Path(os.environ['DATARIS_GATE_PATH'])\n"
+            "original = AssetRegistry.checkpoint_acquisition\n"
+            "def checkpoint(self, connection, identity, *, checkpoint_key, checkpoint):\n"
+            " result = original(self, connection, identity, checkpoint_key=checkpoint_key, "
+            "checkpoint=checkpoint)\n"
+            " pause = os.environ.pop('RESUME_PAUSE_ONCE', '') == '1'\n"
+            " if checkpoint.get('last_committed_page', 0) >= 1 and pause:\n"
+            "  identity_data = {'pid': os.getpid(), 'acquisition_id': str(identity), "
+            "'page': checkpoint['last_committed_page']}\n"
+            "  gate.write_text(json.dumps(identity_data))\n"
+            "  time.sleep(120)\n"
+            " return result\n"
+            "AssetRegistry.checkpoint_acquisition = checkpoint\n"
+            "result = acquire_api(AssetRegistry(), engine.connect, "
             "source_id=UUID(os.environ['RESUME_SOURCE_ID']), "
             "dataset_id=UUID(os.environ['RESUME_DATASET_ID']), "
             "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), "
-            "query=json.loads(os.environ['RESUME_QUERY']), retries=0); "
+            "query=json.loads(os.environ['RESUME_QUERY']), retries=0)\n"
             "print(json.dumps({'acquisition_id': str(result['acquisition_id']), "
-            "'pages': result['pages']}, default=str)); engine.dispose()"
+            "'pages': result['pages']}, default=str))\n"
+            "engine.dispose()\n"
         )
-        resumed_process = subprocess.run(
+        gate = Path(child_environment["DATARIS_GATE_PATH"])
+        gate.unlink(missing_ok=True)
+        resumed_process = subprocess.Popen(
+            [sys.executable, "-u", "-c", child_code],
+            cwd=Path(__file__).resolve().parents[1],
+            env=child_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 30
+        while not gate.exists() and resumed_process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert gate.exists(), resumed_process.communicate(timeout=5)
+        child_identity = json.loads(gate.read_text(encoding="utf-8"))
+        with engine.connect() as connection:
+            running_attempt = registry.get_acquisition(
+                connection, UUID(child_identity["acquisition_id"])
+            )
+        assert running_attempt is not None and running_attempt.status == "running"
+        assert running_attempt.owner_pid == child_identity["pid"]
+        if os.name == "nt":
+            stopped = subprocess.run(
+                [
+                    shutil.which("taskkill.exe") or "taskkill.exe",
+                    "/PID",
+                    str(resumed_process.pid),
+                    "/T",
+                    "/F",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert stopped.returncode == 0, stopped.stderr
+        else:
+            resumed_process.kill()
+        child_stdout, child_stderr = resumed_process.communicate(timeout=10)
+        assert resumed_process.returncode != 0 and child_stdout == ""
+        with engine.connect() as connection:
+            still_running = registry.get_acquisition(connection, running_attempt.id)
+        assert still_running is not None and still_running.status == "running"
+        child_environment["RESUME_PAUSE_ONCE"] = "0"
+        recovered_process = subprocess.run(
             [sys.executable, "-c", child_code],
             cwd=Path(__file__).resolve().parents[1],
             env=child_environment,
@@ -415,10 +479,11 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             check=False,
             timeout=60,
         )
-        assert resumed_process.returncode == 0, resumed_process.stderr
-        resumed_result = json.loads(resumed_process.stdout)
+        assert recovered_process.returncode == 0, recovered_process.stderr
+        resumed_result = json.loads(recovered_process.stdout)
         resumed_pages = resumed_result["pages"]
         assert resume_page_requests == [1, 2, 3, 3]
+        assert child_identity["page"] == 1
         assert [str(page["asset_id"]) for page in resumed_pages[:2]] == [
             page["asset_id"] for page in checkpoint["pages"]
         ]
@@ -439,6 +504,9 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             + json.dumps(
                 {
                     "interrupted_attempt_id": str(interrupted_attempt["id"]),
+                    "killed_attempt_id": str(running_attempt.id),
+                    "terminated_process_id": child_identity["pid"],
+                    "committed_page_before_termination": child_identity["page"],
                     "resumed_attempt_id": resumed_result["acquisition_id"],
                     "requested_pages": resume_page_requests,
                     "committed_page_numbers": [page["page"] for page in checkpoint["pages"]],

@@ -244,6 +244,7 @@ def test_registry_projects_remain_canonical_metadata_contract():
     assert "application_workspace_projects" in identity_metadata.tables
 
 
+@pytest.mark.s3
 def test_authenticated_api_enforces_scope_and_archives_without_deleting(
     workspace_engine: Engine,
     tmp_path: Path,

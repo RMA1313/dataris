@@ -8,10 +8,15 @@ import subprocess
 import sys
 import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
@@ -35,6 +40,51 @@ class _IsolatedPostgres(tuple):
 
 
 _VERIFY_OWNER_LABEL = "org.dataris.verify.execution"
+
+
+def _write_test_tls_certificates(certificate_directory: Path) -> None:
+    """Create temporary TLS files as the host user, avoiding Docker-owned bind files."""
+    now = datetime.now(UTC)
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Dataris Test CA")])
+    ca_certificate = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    server_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    server_certificate = (
+        x509.CertificateBuilder()
+        .subject_name(server_name)
+        .issuer_name(ca_name)
+        .public_key(server_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    (certificate_directory / "ca.crt").write_bytes(
+        ca_certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    (certificate_directory / "server.crt").write_bytes(
+        server_certificate.public_bytes(serialization.Encoding.PEM)
+    )
+    (certificate_directory / "server.key").write_bytes(
+        server_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
 
 
 def _owns_docker_resource(docker: str, resource_type: str, identifier: str) -> bool:
@@ -249,6 +299,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         command = [sys.executable, "-m", "alembic", "-c", "src/dataris/migrations/alembic.ini"]
         empty_schema = f"migration_empty_{uuid.uuid4().hex}"
         preserved_schema = f"migration_0005_{uuid.uuid4().hex}"
+        # S608 suppressions below interpolate only this UUID-generated isolated schema identifier.
         operations_schema = f"migration_operations_{uuid.uuid4().hex}"
         with engine.begin() as connection:
             connection.execute(text(f'CREATE SCHEMA "{empty_schema}"'))
@@ -281,25 +332,25 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         with engine.begin() as connection:
             connection.execute(
                 text(
-                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '
+                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '  # noqa: S608
                     "VALUES ('550e8400-e29b-41d4-a716-446655440088', 'project')"
                 )
             )
             connection.execute(
                 text(
-                    f'INSERT INTO "{operations_schema}".projects (id, name, configuration) '
+                    f'INSERT INTO "{operations_schema}".projects (id, name, configuration) '  # noqa: S608
                     "VALUES ('550e8400-e29b-41d4-a716-446655440088', 'Synthetic', '{}')"
                 )
             )
             connection.execute(
                 text(
-                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '
+                    f'INSERT INTO "{operations_schema}".registry_identities (id, kind) '  # noqa: S608
                     "VALUES ('550e8400-e29b-41d4-a716-446655440089', 'storage')"
                 )
             )
             connection.execute(
                 text(
-                    f'INSERT INTO "{operations_schema}".storage_roots '
+                    f'INSERT INTO "{operations_schema}".storage_roots '  # noqa: S608
                     "(id, storage_type, role, configuration) "
                     "VALUES ('550e8400-e29b-41d4-a716-446655440089', "
                     "'local_filesystem', 'derived_outputs', '{}')"
@@ -307,7 +358,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             )
             connection.execute(
                 text(
-                    f'INSERT INTO "{operations_schema}".project_storage_policies '
+                    f'INSERT INTO "{operations_schema}".project_storage_policies '  # noqa: S608
                     "(project_id, purpose, storage_id) VALUES "
                     "('550e8400-e29b-41d4-a716-446655440088', 'preserved_data', "
                     "'550e8400-e29b-41d4-a716-446655440089')"
@@ -324,7 +375,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
         with engine.begin() as connection:
             existing = connection.execute(
                 text(
-                    f'SELECT purpose, storage_id FROM "{operations_schema}".project_storage_policies '
+                    f'SELECT purpose, storage_id FROM "{operations_schema}".project_storage_policies '  # noqa: S608, E501
                     "WHERE project_id = '550e8400-e29b-41d4-a716-446655440088'"
                 )
             ).one()
@@ -332,7 +383,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             assert str(existing.storage_id) == "550e8400-e29b-41d4-a716-446655440089"
             assert (
                 connection.execute(
-                    text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')
+                    text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
                 == "0024_execution_process_owners"
             )
@@ -349,7 +400,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             ):
                 connection.execute(
                     text(
-                        f'INSERT INTO "{operations_schema}".project_storage_policies '
+                        f'INSERT INTO "{operations_schema}".project_storage_policies '  # noqa: S608
                         "(project_id, purpose, storage_id) VALUES "
                         "('550e8400-e29b-41d4-a716-446655440088', :purpose, "
                         "'550e8400-e29b-41d4-a716-446655440089')"
@@ -360,7 +411,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 nested = connection.begin_nested()
                 connection.execute(
                     text(
-                        f'INSERT INTO "{operations_schema}".project_storage_policies '
+                        f'INSERT INTO "{operations_schema}".project_storage_policies '  # noqa: S608
                         "(project_id, purpose, storage_id) VALUES "
                         "('550e8400-e29b-41d4-a716-446655440088', 'invalid', "
                         "'550e8400-e29b-41d4-a716-446655440089')"
@@ -436,7 +487,6 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "project_storage_quotas",
                 "project_storage_reservations",
                 "storage_transfers",
-                "application_operations",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -754,37 +804,7 @@ def test_postgres_tls_verify_full_accepts_trusted_and_rejects_invalid(
     certificate_directory.mkdir()
     ca_certificate = certificate_directory / "ca.crt"
     server_certificate = certificate_directory / "server.crt"
-    result = subprocess.run(
-        [
-            docker,
-            "run",
-            "--rm",
-            "--volume",
-            f"{certificate_directory.resolve()}:/tls",
-            "python:3.12.13-slim-bookworm",
-            "/bin/bash",
-            "-c",
-            (
-                "apt-get update -qq && apt-get install -y -qq openssl >/dev/null && "
-                "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout /tls/ca.key "
-                "-out /tls/ca.crt -subj '/CN=Dataris Test CA' "
-                "-addext 'basicConstraints=critical,CA:TRUE' && "
-                "openssl req -newkey rsa:2048 -nodes -keyout /tls/server.key "
-                "-out /tls/server.csr -subj '/CN=localhost' && "
-                "printf 'subjectAltName=DNS:localhost\\n' >/tls/server.ext && "
-                "openssl x509 -req -in /tls/server.csr -CA /tls/ca.crt "
-                "-CAkey /tls/ca.key -CAcreateserial -days 1 "
-                "-extfile /tls/server.ext -out /tls/server.crt && "
-                "chmod 600 /tls/server.key"
-                " && rm -f /tls/ca.key /tls/ca.srl /tls/server.csr /tls/server.ext"
-            ),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        pytest.fail("Test certificate generation failed")
+    _write_test_tls_certificates(certificate_directory)
     password = secrets.token_urlsafe(32)
     execution_id = os.environ.get("DATARIS_VERIFY_RUN_ID") or uuid.uuid4().hex
     os.environ.setdefault("DATARIS_VERIFY_RUN_ID", execution_id)
