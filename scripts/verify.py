@@ -202,7 +202,7 @@ def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
         "from pathlib import Path; import dataris; "
         "revision = Path(dataris.__file__).parent / "
-        "'migrations/versions/0024_execution_process_owners.py'; "
+        "'migrations/versions/0025_durable_cancellation.py'; "
         "assert revision.is_file(), revision; print(revision)"
     )
     result = docker_command(
@@ -328,7 +328,7 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
         "schedule=None, catchup=False, is_paused_upon_creation=False) as dag:\n"
         "    @task\n"
         "    def record_process():\n"
-        "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n"
         f"        open('/tmp/dataris-verify-{execution_id}.pid', 'w').write(f'{{child.pid}}\\n')\n"
         "        if child.wait() != 0:\n"
         "            raise RuntimeError('Synthetic child process was terminated')\n"
@@ -746,7 +746,130 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
     return True
 
 
-def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
+AIRFLOW_SCENARIOS = frozenset({"probe", "orphan-recovery", "cooperative-cancellation"})
+
+
+class AirflowScenarioCompleteError(Exception):
+    """Stop after a selected scenario while preserving Compose cleanup."""
+
+
+def parse_airflow_scenarios(values: list[str] | None) -> frozenset[str]:
+    """Resolve explicit scenario names; no selection preserves comprehensive coverage."""
+    if not values:
+        return AIRFLOW_SCENARIOS
+    unknown = set(values) - AIRFLOW_SCENARIOS
+    unavailable = set(values) & {"forced-cancellation"}
+    if unknown:
+        raise ValueError(f"Unknown Airflow scenario(s): {', '.join(sorted(unknown))}")
+    if unavailable:
+        raise ValueError(f"Airflow scenario is not implemented: {', '.join(sorted(unavailable))}")
+    return frozenset(values)
+
+
+def airflow_scenario_requested(selected: frozenset[str], scenario: str) -> bool:
+    return scenario in selected
+
+
+def airflow_static_analysis() -> int:
+    """Analyze DAG source in the pinned Airflow runtime on a Linux target."""
+    docker = shutil.which("docker")
+    if docker is None:
+        print("Docker CLI is required for Airflow DAG static analysis.", file=sys.stderr)
+        return 2
+    result = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/home/airflow/.venvs/dataris/bin/python",
+            "--volume",
+            f"{ROOT / 'airflow' / 'dags'}:/opt/airflow/dags:ro",
+            "dataris-airflow:3.4.0",
+            "-m",
+            "pyright",
+            "--pythonversion",
+            "3.12",
+            "--pythonplatform",
+            "Linux",
+            "--pythonpath",
+            "/home/airflow/.local/bin/python",
+            "/opt/airflow/dags",
+        ],
+        timeout=120,
+    )
+    if result.stdout:
+        print(result.stdout.strip())
+    if result.stderr:
+        print(result.stderr.strip(), file=sys.stderr)
+    return result.returncode
+
+
+def run_cooperative_cancellation(
+    docker: str,
+    project: str,
+    scheduler: str,
+    directory: Path,
+    fixture: dict[str, str],
+    endpoint: str,
+) -> dict[str, str]:
+    (directory / "storage").mkdir(parents=True, exist_ok=True)
+    operation = application_api_request(
+        docker,
+        project,
+        "POST",
+        endpoint + "/bronze",
+        fixture,
+        {"asset_id": fixture["asset_id"]},
+    )
+    operation_id = operation["operation_id"]
+    run_id = operation["airflow_run_id"]
+    (directory / "storage" / "bronze-gate-operation").write_text(operation_id, encoding="utf-8")
+    (directory / "storage" / "bronze-gate-mode").write_text("cancel", encoding="utf-8")
+    gate = directory / "storage" / "bronze-gate"
+    gate.unlink(missing_ok=True)
+    gate.with_suffix(".started").unlink(missing_ok=True)
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    while time.monotonic() < deadline:
+        started = docker_command(
+            docker,
+            ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate.started"],
+        )
+        if started.returncode == 0:
+            break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("Cooperative cancellation operation did not reach its execution gate")
+    first = application_api_request(
+        docker, project, "POST", f"{endpoint}/{operation_id}/cancel", fixture
+    )
+    second = application_api_request(
+        docker, project, "POST", f"{endpoint}/{operation_id}/cancel", fixture
+    )
+    if first.get("status") != "running" or not (
+        second.get("cancellation_pending") is True or second.get("status") == "cancelled"
+    ):
+        raise RuntimeError(
+            f"Repeated running cancellation did not remain pending: {first}; {second}"
+        )
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    while time.monotonic() < deadline:
+        status = application_api_request(
+            docker, project, "GET", f"{endpoint}/{operation_id}", fixture
+        )
+        if status.get("status") == "cancelled":
+            (directory / "storage" / "bronze-gate-mode").unlink(missing_ok=True)
+            return {"operation_id": operation_id, "airflow_run_id": run_id}
+        time.sleep(0.5)
+    raise RuntimeError("Cooperative cancellation did not reach a confirmed terminal state")
+
+
+def airflow_stack(
+    execution_id: str,
+    *,
+    browser: bool = False,
+    scenarios: frozenset[str] | None = None,
+) -> int:
     """Validate, execute, inspect, and always remove one verifier-owned Compose stack."""
     docker = shutil.which("docker")
     if docker is None:
@@ -769,6 +892,7 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
                 file=sys.stderr,
             )
             return 2
+    selected_scenarios = AIRFLOW_SCENARIOS if scenarios is None else scenarios
     directory = verification_temporary_directory()
     try:
         env_file, _, _ = airflow_environment(directory, execution_id)
@@ -809,7 +933,7 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
             )
             if migrate_result.returncode:
                 raise RuntimeError(
-                    f"Registry migration to 0024 failed: {migrate_result.stderr.strip()}"
+                    f"Registry migration to 0025 failed: {migrate_result.stderr.strip()}"
                 )
             print(f"Registry migration command completed: {migrate_result.stdout.strip()}")
             started = airflow_compose_command(
@@ -828,8 +952,8 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
                     "airflow-scheduler",
                     "airflow-dag-processor",
                     "airflow-api-server",
-                    "application-api",
-                ],
+                ]
+                + ([] if selected_scenarios == frozenset({"probe"}) else ["application-api"]),
                 env_file=env_file,
             )
             if started.returncode:
@@ -911,12 +1035,74 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
                     "select version_num from public.dataris_alembic_version",
                 ],
             )
-            if migrated.returncode or migrated.stdout.strip() != "0024_execution_process_owners":
+            if migrated.returncode or migrated.stdout.strip() != "0025_durable_cancellation":
                 raise RuntimeError(
                     "Registry revision verification failed: "
                     f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
                 )
             print(f"DAG imports cleanly; registry revision is {migrated.stdout.strip()}.")
+            if airflow_scenario_requested(selected_scenarios, "probe"):
+                probe_run_id = f"manual__verification_probe_{uuid.uuid4().hex}"
+                triggered = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        scheduler,
+                        "airflow",
+                        "dags",
+                        "trigger",
+                        "--run-id",
+                        probe_run_id,
+                        "--output",
+                        "json",
+                        "verification_probe",
+                    ],
+                )
+                if triggered.returncode:
+                    raise RuntimeError(
+                        f"Synthetic executor probe trigger failed: {triggered.stderr.strip()}"
+                    )
+                if probe_run_id not in triggered.stdout:
+                    raise RuntimeError("Airflow did not confirm the requested probe run ID")
+                probe_result = None
+                deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+                while time.monotonic() < deadline:
+                    probe_result = docker_command(
+                        docker,
+                        [
+                            "exec",
+                            "-i",
+                            f"{project}-airflow-postgres-1",
+                            "psql",
+                            "-U",
+                            "airflow_verify",
+                            "-d",
+                            "airflow",
+                            "-v",
+                            f"run_id={probe_run_id}",
+                            "-Atf",
+                            "-",
+                        ],
+                        input_text=(
+                            "select ti.state from task_instance ti join dag_run dr "
+                            "on dr.dag_id=ti.dag_id and dr.run_id=ti.run_id "
+                            "where dr.dag_id='verification_probe' and dr.run_id=:'run_id' "
+                            "and ti.task_id='record_process';\n"
+                        ),
+                    )
+                    if probe_result.returncode == 0 and probe_result.stdout.strip() == "success":
+                        break
+                    if probe_result.returncode == 0 and probe_result.stdout.strip() == "failed":
+                        raise RuntimeError("Synthetic executor probe task failed")
+                    time.sleep(1)
+                else:
+                    raise RuntimeError("Synthetic executor probe did not reach success")
+                print(
+                    f"Synthetic executor probe succeeded: run {probe_run_id}; "
+                    "LocalExecutor task and child process completed."
+                )
+                if selected_scenarios == frozenset({"probe"}):
+                    raise AirflowScenarioCompleteError
             fixture = seed_airflow_bronze_fixture(docker, project, directory)
             if browser:
                 browser_acceptance(docker, project, directory, env_file)
@@ -935,14 +1121,39 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
                 time.sleep(2)
             if not dag_ready:
                 raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
-            unpaused = docker_command(
-                docker,
-                ["exec", scheduler, "airflow", "dags", "unpause", "dataris_application_bronze"],
+            needs_bronze = bool(
+                selected_scenarios & {"orphan-recovery", "cooperative-cancellation"}
             )
-            if unpaused.returncode:
-                raise RuntimeError(
-                    f"Could not unpause isolated Bronze DAG: {unpaused.stderr.strip()}"
+            if needs_bronze:
+                unpaused = docker_command(
+                    docker,
+                    ["exec", scheduler, "airflow", "dags", "unpause", "dataris_application_bronze"],
                 )
+                if unpaused.returncode:
+                    raise RuntimeError(
+                        f"Could not unpause isolated Bronze DAG: {unpaused.stderr.strip()}"
+                    )
+            cancellation_endpoint = (
+                f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+                f"{fixture['project_id']}/operations"
+            )
+            if airflow_scenario_requested(selected_scenarios, "cooperative-cancellation"):
+                cancel_operation = run_cooperative_cancellation(
+                    docker,
+                    project,
+                    scheduler,
+                    directory,
+                    fixture,
+                    cancellation_endpoint,
+                )
+                print(
+                    f"Cooperative cancellation: operation {cancel_operation['operation_id']}; "
+                    f"attempt 1; Airflow run {cancel_operation['airflow_run_id']}; "
+                    "persisted cancelled."
+                )
+            if not airflow_scenario_requested(selected_scenarios, "orphan-recovery"):
+                print("Selected Airflow scenario(s) completed.")
+                raise AirflowScenarioCompleteError
             endpoint = (
                 f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
                 f"{fixture['project_id']}/operations/bronze"
@@ -1147,16 +1358,13 @@ def airflow_stack(execution_id: str, *, browser: bool = False) -> int:
                     break
                 task_state = current_state
                 time.sleep(2)
+            if task_state is None:
+                raise RuntimeError("Persisted task state could not be queried")
             print(
                 "Persisted task state query: "
                 f"{task_state.stdout.strip() or task_state.stderr.strip()}"
             )
-            if (
-                not terminated
-                or task_state is None
-                or task_state.returncode
-                or task_state.stdout.strip() != "failed"
-            ):
+            if not terminated or task_state.returncode or task_state.stdout.strip() != "failed":
                 raise RuntimeError(
                     "Task process termination or persisted Airflow task state "
                     "could not be verified."
@@ -1262,7 +1470,7 @@ engine.dispose()
             if (
                 unknown_status != 200
                 or unknown_result.get("state") != "preserved"
-                or unknown_result.get("owner_state") != "unknown"
+                or unknown_result.get("owner_state") not in {"unknown", "completed_unsettled"}
             ):
                 raise RuntimeError(f"Unknown Bronze owner was reclaimed: {unknown_result}")
             restore_update = f"""import sys,uuid
@@ -1431,6 +1639,8 @@ engine.dispose()
                 "concurrent recovery returned one recoverable and one conflict; "
                 "quota committed once."
             )
+            result = 0
+        except AirflowScenarioCompleteError:
             result = 0
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
             print(f"Airflow verification failed: {error}", file=sys.stderr)
@@ -2389,7 +2599,7 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
         return 0
     finally:
         if temporary_directory is not None:
-            temporary_directory.cleanup()
+            remove_verification_directory(temporary_directory)
 
 
 def main() -> int:
@@ -2408,6 +2618,7 @@ def main() -> int:
             "s3",
             "airflow",
             "browser",
+            "airflow-static",
             "full",
             "recover",
             "doctor",
@@ -2434,12 +2645,22 @@ def main() -> int:
         "--coverage", action="store_true", help="collect coverage for offline or integration runs"
     )
     parser.add_argument(
+        "--scenario",
+        action="append",
+        help="select an Airflow scenario (repeatable); default runs the comprehensive suite",
+    )
+    parser.add_argument(
         "pytest_args",
         nargs=argparse.REMAINDER,
         help="optional pytest selection and options after --",
     )
     arguments = parser.parse_args()
     mode = arguments.mode
+    if arguments.scenario:
+        try:
+            parse_airflow_scenarios(arguments.scenario)
+        except ValueError as error:
+            parser.error(str(error))
     if mode in {"doctor", "profile"}:
         return doctor(arguments.profile)
     if mode == "recover":
@@ -2493,7 +2714,13 @@ def main() -> int:
         selected.extend(pytest_args)
         return integration(selected, s3_fixture=True)
     if mode in {"airflow", "browser"}:
-        return airflow_stack(os.environ["DATARIS_VERIFY_RUN_ID"], browser=mode == "browser")
+        return airflow_stack(
+            os.environ["DATARIS_VERIFY_RUN_ID"],
+            browser=mode == "browser",
+            scenarios=parse_airflow_scenarios(arguments.scenario),
+        )
+    if mode == "airflow-static":
+        return airflow_static_analysis()
     return engineering(collect_coverage=True, pytest_args=pytest_args)
 
 

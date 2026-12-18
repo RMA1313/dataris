@@ -41,6 +41,10 @@ if TYPE_CHECKING:
 _BRONZE_CONFIG = "https://dataris.invalid/schemas/bronze-processing.schema.json"
 
 
+class BronzeCancellationRequestedError(RegistryError):
+    """The active Bronze attempt observed durable cancellation intent."""
+
+
 def settle_bronze_operation(
     connection: Connection,
     *,
@@ -70,6 +74,8 @@ def settle_bronze_operation(
         raise RegistryError("Application operation was settled with different outputs")
     if owner["status"] != "running" or owner["attempt"] != attempt:
         raise RegistryError("Application attempt ownership was transferred")
+    if owner["cancellation_requested_at"] is not None:
+        raise BronzeCancellationRequestedError("Application operation cancellation was requested")
 
     expected_refs = {item["asset_id"]: item for item in evidence}
     if len(expected_refs) != len(evidence) or set(expected_refs) != set(output_ids):
@@ -140,6 +146,26 @@ def settle_bronze_operation(
     if output_bytes > reservation["reserved_bytes"]:
         raise RegistryError("Bronze output exceeded its reserved quota")
 
+    updated_operation = connection.execute(
+        update(application_operations)
+        .where(
+            application_operations.c.id == operation_id,
+            application_operations.c.status == "running",
+            application_operations.c.attempt == attempt,
+            application_operations.c.cancellation_requested_at.is_(None),
+        )
+        .values(
+            status="succeeded",
+            execution_id=execution_id,
+            output_asset_ids=output_ids,
+            failure={},
+            updated_at=func.now(),
+        )
+    )
+    if updated_operation.rowcount != 1:
+        raise BronzeCancellationRequestedError(
+            "Application operation cancellation won settlement race"
+        )
     updated_reservation = connection.execute(
         update(project_storage_reservations)
         .where(
@@ -150,21 +176,6 @@ def settle_bronze_operation(
             actual_bytes=output_bytes,
             asset_id=output_rows[0]["id"],
             state="committed",
-            updated_at=func.now(),
-        )
-    )
-    updated_operation = connection.execute(
-        update(application_operations)
-        .where(
-            application_operations.c.id == operation_id,
-            application_operations.c.status == "running",
-            application_operations.c.attempt == attempt,
-        )
-        .values(
-            status="succeeded",
-            execution_id=execution_id,
-            output_asset_ids=output_ids,
-            failure={},
             updated_at=func.now(),
         )
     )
@@ -194,12 +205,26 @@ def execute_registered_asset(
         if operation_id is None:
             return
         owner = connection.execute(
-            select(application_operations.c.status, application_operations.c.attempt)
+            select(
+                application_operations.c.status,
+                application_operations.c.attempt,
+                application_operations.c.cancellation_requested_at,
+            )
             .where(application_operations.c.id == operation_id)
             .with_for_update()
         ).one_or_none()
         if owner is None or owner.status != "running" or owner.attempt != operation_attempt:
             raise RegistryError("Application operation attempt no longer owns Bronze execution")
+        if owner.cancellation_requested_at is not None:
+            raise BronzeCancellationRequestedError(
+                "Application operation cancellation was requested"
+            )
+
+    def check_cancellation() -> None:
+        if operation_id is None:
+            return
+        with connection_factory() as connection:
+            require_owner(connection)
 
     with connection_factory() as connection:
         require_owner(connection)
@@ -343,6 +368,7 @@ def execute_registered_asset(
                 fingerprint=fingerprint,
                 configuration_identity=config_identity,
             )
+        require_owner(connection)
     if reusable is not None and (
         checkpoint_execution_id is not None
         or reusable["result"].get("processing", {}).get("fingerprint", {}).get("reuse_eligibility")
@@ -422,6 +448,7 @@ def execute_registered_asset(
                     context,
                     discovery_options=discovery_options,
                     execution_id=str(execution_id),
+                    cancellation_check=check_cancellation,
                     **limits,
                 )
         else:
@@ -431,6 +458,7 @@ def execute_registered_asset(
                 context,
                 discovery_options=discovery_options,
                 execution_id=str(execution_id),
+                cancellation_check=check_cancellation,
                 **limits,
             )
         after = (
@@ -445,7 +473,7 @@ def execute_registered_asset(
             operation_id is not None
             and isinstance(error, RegistryError)
             and "no longer owns Bronze execution" in str(error)
-        ):
+        ) and not isinstance(error, BronzeCancellationRequestedError):
             registry.finish_processing_execution(
                 connection_factory,
                 execution_id,
@@ -454,6 +482,7 @@ def execute_registered_asset(
                 evidence_refs=[],
                 result={"error_category": type(error).__name__},
                 completed_at=datetime.now(UTC),
+                allow_cancelled_attempt=isinstance(error, BronzeCancellationRequestedError),
             )
         raise
     finally:
@@ -483,6 +512,7 @@ def execute_registered_asset(
     try:
         if before_output_persistence is not None:
             before_output_persistence()
+        check_cancellation()
         gate = os.environ.get("DATARIS_TEST_BRONZE_GATE")
         operation_file = os.environ.get("DATARIS_TEST_BRONZE_GATE_OPERATION_FILE")
         gated_operation = (
@@ -505,7 +535,20 @@ def execute_registered_asset(
                 encoding="utf-8",
             )
             deadline = __import__("time").monotonic() + 180
+            mode_file = os.environ.get("DATARIS_TEST_BRONZE_GATE_MODE_FILE")
+            gate_mode = (
+                Path(mode_file).read_text(encoding="utf-8").strip()
+                if mode_file and Path(mode_file).is_file()
+                else os.environ.get("DATARIS_TEST_BRONZE_GATE_MODE", "hold")
+            )
+            if gate_mode == "cancel":
+                check_cancellation()
+                gate_path.with_suffix(".started").write_text("processing", encoding="utf-8")
+            if gate_mode == "force":
+                gate_path.with_suffix(".started").write_text("processing", encoding="utf-8")
             while not gate_path.with_suffix(".release").exists():
+                if gate_mode == "cancel":
+                    check_cancellation()
                 if __import__("time").monotonic() >= deadline:
                     raise TimeoutError("Verifier Bronze execution gate timed out")
                 __import__("time").sleep(0.1)
@@ -527,7 +570,7 @@ def execute_registered_asset(
             and isinstance(error, RegistryError)
             and "no longer owns Bronze execution" in str(error)
         )
-        if not ownership_rejected:
+        if not ownership_rejected and not isinstance(error, BronzeCancellationRequestedError):
             registry.finish_processing_execution(
                 connection_factory,
                 execution_id,
@@ -761,7 +804,11 @@ def execute_registered_asset(
             and isinstance(error, RegistryError)
             and "no longer owns Bronze execution" in str(error)
         )
-        if not ownership_rejected and not published:
+        if (
+            not ownership_rejected
+            and not published
+            and not isinstance(error, BronzeCancellationRequestedError)
+        ):
             registry.finish_processing_execution(
                 connection_factory,
                 execution_id,

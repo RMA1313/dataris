@@ -78,6 +78,45 @@ def test_recovered_queued_attempt_keeps_its_advanced_identity() -> None:
     assert operations._attempt_dag_run_id(operation_id, attempt).endswith("_attempt_4")
 
 
+def test_running_processing_identity_is_not_completion_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[bool] = []
+
+    def classify(owner, *, authoritative_attempt, running, completed_evidence):
+        observed.append(completed_evidence)
+        return "active"
+
+    class ExecutionResult:
+        def __init__(self, value: UUID | None) -> None:
+            self.value = value
+
+        def scalar_one_or_none(self) -> UUID | None:
+            return self.value
+
+    class Connection:
+        def __init__(self, value: UUID | None) -> None:
+            self.value = value
+
+        def execute(self, statement):
+            return ExecutionResult(self.value)
+
+    monkeypatch.setattr(operations, "classify_execution", classify)
+    operation = {
+        "owner_host": "test-host",
+        "owner_boot_id": "test-boot",
+        "owner_pid": 42,
+        "owner_started_at": 10.0,
+        "status": "running",
+        "execution_id": UUID("0c27ab6b-53b7-4299-b885-26f537ec644b"),
+    }
+
+    operations._process_owner_state(Connection(None), operation)
+    assert observed == [False]
+    operations._process_owner_state(Connection(operation["execution_id"]), operation)
+    assert observed == [False, True]
+
+
 def test_airflow_duplicate_dispatch_accepts_only_same_live_attempt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

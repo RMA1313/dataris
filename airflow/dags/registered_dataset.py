@@ -4,20 +4,116 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import tempfile
+import threading
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from airflow.exceptions import AirflowException
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import BranchPythonOperator, PythonOperator
 from airflow.sdk import DAG
-from airflow.task.trigger_rule import TriggerRule
+from airflow.sdk.api.datamodels._generated import TriggerRule
+from airflow.sdk.exceptions import AirflowException
 
 from dataris.execution_owner import current_process_owner
+
+
+class OperationCancellationSignal(AirflowException):
+    """Durable cancellation intent observed for the current attempt."""
+
+
+class OperationCancellationTerminated(OperationCancellationSignal):
+    """Cancellation was observed and the owned process group is confirmed stopped."""
+
+
+_CLI_OUTPUT_LIMIT = 1024 * 1024
+
+
+def _drain_bounded(stream, output: bytearray) -> None:
+    """Drain a child pipe while retaining only a bounded diagnostic/result prefix."""
+    while chunk := stream.read(8192):
+        remaining = _CLI_OUTPUT_LIMIT - len(output)
+        if remaining > 0:
+            output.extend(chunk[:remaining])
+
+
+def _run_cancellable_bronze_cli(arguments: list[str], cancellation_check) -> dict[str, Any]:
+    """Poll durable intent and stop the isolated CLI process group before returning."""
+    executable = shutil.which("dataris")
+    if executable is None:
+        raise AirflowException("Dataris runtime CLI is unavailable")
+    process = subprocess.Popen(  # noqa: S603
+        [executable, *arguments, "--json"],  # noqa: S603
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    if process.stdout is None or process.stderr is None:
+        process.kill()
+        raise AirflowException("Could not capture Dataris CLI output")
+    stdout_bytes = bytearray()
+    stderr_bytes = bytearray()
+    stdout_thread = threading.Thread(target=_drain_bounded, args=(process.stdout, stdout_bytes))
+    stderr_thread = threading.Thread(target=_drain_bounded, args=(process.stderr, stderr_bytes))
+    stdout_thread.start()
+    stderr_thread.start()
+    cancellation_sent = False
+    process_group = process.pid
+    while True:
+        try:
+            process.wait(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            cancellation_check()
+        except OperationCancellationSignal:
+            cancellation_sent = True
+            if process.poll() is None:
+                os.killpg(process_group, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if process.poll() is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process_group, signal.SIGKILL)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired as error:
+                    raise AirflowException("Owned Bronze CLI did not exit after SIGKILL") from error
+            # The CLI may have exited while a descendant kept the isolated group alive.
+            # Do not let the DAG report cancellation until every group member is gone.
+            try:
+                os.killpg(process_group, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AirflowException(
+                    "Bronze process group remains after its leader exited; identity is uncertain"
+                )
+            break
+    stdout_thread.join(timeout=5)
+    stderr_thread.join(timeout=5)
+    if stdout_thread.is_alive() or stderr_thread.is_alive():
+        raise AirflowException("Could not finish draining the owned Bronze CLI output")
+    stdout = stdout_bytes.decode("utf-8", errors="replace")
+    del stderr_bytes
+    if len(stdout_bytes) == _CLI_OUTPUT_LIMIT:
+        raise AirflowException("Dataris command output exceeded the 1 MiB verification bound")
+    if cancellation_sent:
+        raise OperationCancellationTerminated("Application operation cancellation was confirmed")
+    if process.returncode:
+        raise AirflowException(f"Dataris command failed ({process.returncode}).")
+    try:
+        return json.loads(stdout)
+    except json.JSONDecodeError as error:
+        raise AirflowException("Dataris returned invalid JSON") from error
 
 
 def _configuration() -> dict[str, Any]:
@@ -281,7 +377,7 @@ def _read_json(path: str) -> dict[str, Any]:
 
 
 def _delivery_only(context: dict[str, Any]) -> bool:
-    run_configuration = context.get("dag_run").conf or {}
+    run_configuration = context["dag_run"].conf or {}
     workflow = _workflow_configuration(context)
     return bool(run_configuration.get("delivery_only", workflow.get("delivery_only", False)))
 
@@ -506,7 +602,7 @@ def accept_silver(workflow_settings: dict[str, Any], **context: Any) -> dict[str
 
 def resolve_package(workflow_settings: dict[str, Any], **context: Any) -> dict[str, Any]:
     context["workflow_settings"] = workflow_settings
-    run_configuration = context.get("dag_run").conf or {}
+    run_configuration = context["dag_run"].conf or {}
     config = _workflow_configuration(context)
     package_id = (
         run_configuration.get("package_id")
@@ -656,6 +752,21 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
     database = create_postgres_engine(
         DatabaseSettings.from_mapping(database_configuration["database"])
     )
+
+    def check_cancellation() -> None:
+        with database.connect() as connection:
+            state = connection.execute(
+                select(
+                    application_operations.c.status,
+                    application_operations.c.attempt,
+                    application_operations.c.cancellation_requested_at,
+                ).where(application_operations.c.id == operation_id)
+            ).one_or_none()
+        if state is None or state.status != "running" or state.attempt != attempt:
+            raise AirflowException("Application operation cancellation or ownership change")
+        if state.cancellation_requested_at is not None:
+            raise OperationCancellationSignal("Application operation cancellation was requested")
+
     execution_claimed = False
     output_ids: list[str] = []
     try:
@@ -794,6 +905,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                 else None
             )
         execution_claimed = True
+        check_cancellation()
         cli_arguments = [
             "bronze",
             "--database-config",
@@ -811,7 +923,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         ]
         if checkpoint_execution_id is not None:
             cli_arguments.extend(["--checkpoint-execution-id", str(checkpoint_execution_id)])
-        result = _run_cli(*cli_arguments)
+        result = _run_cancellable_bronze_cli(cli_arguments, check_cancellation)
         if result.get("status") != "succeeded":
             raise AirflowException("Bronze processing did not succeed")
         evidence = result.get("evidence_artifacts", [])
@@ -821,7 +933,11 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
         with database.begin() as connection:
             owner = (
                 connection.execute(
-                    select(application_operations.c.status, application_operations.c.attempt)
+                    select(
+                        application_operations.c.status,
+                        application_operations.c.attempt,
+                        application_operations.c.cancellation_requested_at,
+                    )
                     .where(application_operations.c.id == operation_id)
                     .with_for_update()
                 )
@@ -830,6 +946,8 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             )
             if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
                 raise AirflowException("Application attempt ownership was transferred")
+            if owner["cancellation_requested_at"] is not None:
+                raise AirflowException("Application operation cancellation was requested")
             attempt_number = int(owner["attempt"])
             execution = (
                 connection.execute(
@@ -948,10 +1066,15 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             "already_settled": not settled,
         }
     except Exception as error:
+        termination_confirmed = isinstance(error, OperationCancellationTerminated)
         with database.begin() as connection:
             current = (
                 connection.execute(
-                    select(application_operations.c.status, application_operations.c.attempt)
+                    select(
+                        application_operations.c.status,
+                        application_operations.c.attempt,
+                        application_operations.c.cancellation_requested_at,
+                    )
                     .where(application_operations.c.id == operation_id)
                     .with_for_update()
                 )
@@ -970,13 +1093,14 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                     and current["attempt"] + 1 == attempt
                 )
             )
+            cancellation = (
+                eligible_failure
+                and termination_confirmed
+                and current is not None
+                and current["cancellation_requested_at"] is not None
+            )
             if eligible_failure:
-                checkpoint_exists = connection.execute(
-                    select(application_operation_checkpoints.c.id)
-                    .where(application_operation_checkpoints.c.operation_id == operation_id)
-                    .limit(1)
-                ).scalar_one_or_none()
-                if checkpoint_exists is None:
+                if cancellation:
                     connection.execute(
                         update(project_storage_reservations)
                         .where(
@@ -991,19 +1115,51 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                             updated_at=__import__("sqlalchemy").func.now(),
                         )
                     )
-                connection.execute(
-                    update(application_operations)
-                    .where(
-                        application_operations.c.id == operation_id,
-                        application_operations.c.status == "running",
-                        application_operations.c.attempt == attempt,
+                    connection.execute(
+                        update(application_operations)
+                        .where(
+                            application_operations.c.id == operation_id,
+                            application_operations.c.status == "running",
+                            application_operations.c.attempt == attempt,
+                            application_operations.c.cancellation_requested_at.is_not(None),
+                        )
+                        .values(status="cancelled", updated_at=__import__("sqlalchemy").func.now())
                     )
-                    .values(
-                        status="failed",
-                        failure={"category": "bronze_execution_failed"},
-                        updated_at=__import__("sqlalchemy").func.now(),
+                else:
+                    checkpoint_exists = connection.execute(
+                        select(application_operation_checkpoints.c.id)
+                        .where(application_operation_checkpoints.c.operation_id == operation_id)
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if checkpoint_exists is None:
+                        connection.execute(
+                            update(project_storage_reservations)
+                            .where(
+                                project_storage_reservations.c.operation_id == str(operation_id),
+                                project_storage_reservations.c.purpose == "bronze_outputs",
+                                project_storage_reservations.c.state == "active",
+                            )
+                            .values(
+                                state="released",
+                                actual_bytes=None,
+                                asset_id=None,
+                                updated_at=__import__("sqlalchemy").func.now(),
+                            )
+                        )
+                    connection.execute(
+                        update(application_operations)
+                        .where(
+                            application_operations.c.id == operation_id,
+                            application_operations.c.status == "running",
+                            application_operations.c.attempt == attempt,
+                            application_operations.c.cancellation_requested_at.is_(None),
+                        )
+                        .values(
+                            status="failed",
+                            failure={"category": "bronze_execution_failed"},
+                            updated_at=__import__("sqlalchemy").func.now(),
+                        )
                     )
-                )
         raise AirflowException("Application Bronze operation failed") from error
     finally:
         database.dispose()
@@ -1198,7 +1354,7 @@ def _build_dag(settings: dict[str, Any]) -> DAG:
         if settings.get("destination_id") and (
             not settings.get("silver_quality_config") or settings.get("silver_config")
         ):
-            package.trigger_rule = TriggerRule.NONE_FAILED
+            package.trigger_rule = TriggerRule("none_failed")
             package >> publication >> retrieve
         else:
             process_terminal >> publication >> retrieve

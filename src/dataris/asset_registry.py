@@ -463,6 +463,7 @@ class AssetRegistry:
         evidence_refs: list[Mapping[str, Any]],
         result: Mapping[str, Any],
         completed_at: Any,
+        allow_cancelled_attempt: bool = False,
     ) -> None:
         if status not in {"succeeded", "failed"}:
             raise RegistryValidationError("Invalid processing execution status")
@@ -475,6 +476,7 @@ class AssetRegistry:
                 evidence_refs=evidence_refs,
                 result=result,
                 completed_at=completed_at,
+                allow_cancelled_attempt=allow_cancelled_attempt,
             )
 
     def finish_processing_execution_in_transaction(
@@ -487,6 +489,7 @@ class AssetRegistry:
         evidence_refs: list[Mapping[str, Any]],
         result: Mapping[str, Any],
         completed_at: Any,
+        allow_cancelled_attempt: bool = False,
     ) -> None:
         if status not in {"succeeded", "failed"}:
             raise RegistryValidationError("Invalid processing execution status")
@@ -495,6 +498,22 @@ class AssetRegistry:
             .where(
                 processing_executions.c.id == execution_id,
                 processing_executions.c.status == "running",
+                *(
+                    [
+                        processing_executions.c.application_operation_id.is_(None)
+                        | (
+                            select(application_operations.c.cancellation_requested_at)
+                            .where(
+                                application_operations.c.id
+                                == processing_executions.c.application_operation_id
+                            )
+                            .scalar_subquery()
+                            .is_(None)
+                        )
+                    ]
+                    if not allow_cancelled_attempt
+                    else []
+                ),
             )
             .values(
                 status=status,

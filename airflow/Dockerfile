@@ -13,9 +13,14 @@ RUN cd /home/airflow/dataris-src \
     && uv build --wheel --no-sources \
     && uv venv /home/airflow/.venvs/dataris \
     && uv pip install --python /home/airflow/.venvs/dataris/bin/python 'dataris[excel,columnar] @ file:///home/airflow/dataris-src/dist/dataris-0.1.0-py3-none-any.whl' \
+    && uv pip install --python /home/airflow/.venvs/dataris/bin/python 'pyright==1.1.408' \
     && rm -rf /home/airflow/dataris-src /home/airflow/.cache/uv
 USER root
-RUN useradd --uid 999 --gid 0 --home-dir /home/dataris --create-home --shell /bin/bash dataris \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 999 --gid 0 --home-dir /home/dataris --create-home --shell /bin/bash dataris \
     && true
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 RUN chmod 755 /home/airflow \
@@ -26,4 +31,5 @@ USER airflow
 RUN dataris --help >/dev/null \
     && python -c "import dataris.configuration; import dataris.execution_owner" \
     && /home/airflow/.local/bin/python -c "import airflow; import dataris.configuration; import dataris.execution_owner; assert airflow.__version__ == '3.4.0'" \
-    && test -f /home/airflow/.venvs/dataris/lib/python3.12/site-packages/dataris/migrations/versions/0024_execution_process_owners.py
+    && test -f /home/airflow/.venvs/dataris/lib/python3.12/site-packages/dataris/migrations/versions/0025_durable_cancellation.py \
+    && /home/airflow/.venvs/dataris/bin/python -m pyright --version

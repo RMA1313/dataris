@@ -26,15 +26,20 @@ def process_bronze(
     max_violations: int = 20,
     max_unique_values: int = 1_000_000,
     execution_id: str | None = None,
+    cancellation_check: Any = None,
 ) -> dict[str, Any]:
     """Inspect one existing file and assemble portable processing evidence."""
     source = Path(path)
     started = datetime.now(UTC)
+    if cancellation_check is not None:
+        cancellation_check()
     before = _sha256(source)
     diagnostics: list[str] = []
     stages: dict[str, dict[str, Any]] = {}
     try:
         discovery = discover(source, **(discovery_options or {}))
+        if cancellation_check is not None:
+            cancellation_check()
         stages["discovery"] = {"outcome": discovery["outcome"]}
     except Exception as error:
         discovery = None
@@ -58,6 +63,7 @@ def process_bronze(
                 max_scan_bytes=max_scan_bytes,
                 max_unique_values=max_unique_values,
                 violation_sink=violation_evidence,
+                cancellation_check=cancellation_check,
             )
             stages["quality"] = {
                 "outcome": "succeeded"
@@ -70,6 +76,8 @@ def process_bronze(
     else:
         stages["quality"] = {"outcome": "skipped"}
 
+    if cancellation_check is not None:
+        cancellation_check()
     after = _sha256(source)
     integrity = {"outcome": "pass" if before == after else "fail", "sha256": after}
     stages["integrity"] = {"outcome": "succeeded" if before == after else "failed"}

@@ -2,7 +2,7 @@
 
 ## Disposable integration verification
 
-Airflow integration uses the maintained [verification Compose definition](../deploy/compose.verify.yaml), selected directly rather than overlaid on the permanent deployment. The verifier creates an execution-labeled project, independent PostgreSQL volumes/network and synthetic credentials, validates the resolved Compose configuration, applies registry migrations through `0024`, initializes Airflow metadata, and removes only that execution's resources on success or failure. It checks DAG import, a real LocalExecutor child process and persisted task state. Browser mode additionally provisions an isolated Keycloak realm and application state, publishing only ephemeral loopback ports for the browser journey. The current `dataris-airflow:3.4.0` image must already be built; the current API image is validated or built from its existing Dockerfile.
+Airflow integration uses the maintained [verification Compose definition](../deploy/compose.verify.yaml), selected directly rather than overlaid on the permanent deployment. The verifier creates an execution-labeled project, independent PostgreSQL volumes/network and synthetic credentials, validates the resolved Compose configuration, applies registry migrations through `0025`, initializes Airflow metadata, and removes only that execution's resources on success or failure. The default profile runs the synthetic LocalExecutor probe, cooperative cancellation, and Bronze orphan recovery. A selected scenario initializes only its own application state. Browser mode additionally provisions an isolated Keycloak realm and application state, publishing only ephemeral loopback ports for the browser journey. The current `dataris-airflow:3.4.0` image must already be built; the current API image is validated or built from its existing Dockerfile.
 
 From the repository root in PowerShell, run the preflight and Airflow acceptance:
 
@@ -10,6 +10,22 @@ From the repository root in PowerShell, run the preflight and Airflow acceptance
 $env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow doctor
 uv run --locked --no-sync --group test python scripts/verify.py airflow
+```
+
+Select one Airflow scenario by placing `--scenario` before the mode:
+
+```powershell
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario probe airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario orphan-recovery airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario cooperative-cancellation airflow
+```
+
+The supported scenario names are `probe`, `orphan-recovery`, and `cooperative-cancellation`. Forced cancellation is rejected until its product-specific test is available. The comprehensive default runs all executable scenarios.
+
+Analyze DAGs with Airflow 3.4.0 dependencies and a Linux target using the built image:
+
+```powershell
+uv run --locked --no-sync --group test python scripts/verify.py airflow-static
 ```
 
 For authenticated browser/OIDC acceptance, prepare the existing frontend dependencies with `npm ci --include=dev` in `apps/web` when needed, then run:

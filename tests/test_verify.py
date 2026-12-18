@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
 
 import pytest
 
 from scripts import verify
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_cleanup_preserves_matching_name_without_ownership(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -206,6 +203,124 @@ def test_airflow_environment_uses_synthetic_identity_and_current_dag(
     assert len(docker_calls) == 2
 
 
+def test_airflow_scenario_selector_defaults_to_comprehensive_suite() -> None:
+    assert verify.parse_airflow_scenarios(None) == verify.AIRFLOW_SCENARIOS
+    assert verify.parse_airflow_scenarios([]) == verify.AIRFLOW_SCENARIOS
+
+
+def test_airflow_scenario_selector_accepts_independent_selection() -> None:
+    assert verify.parse_airflow_scenarios(["orphan-recovery"]) == {"orphan-recovery"}
+    assert verify.parse_airflow_scenarios(["probe"]) == {"probe"}
+    assert verify.parse_airflow_scenarios(["cooperative-cancellation"]) == {
+        "cooperative-cancellation"
+    }
+
+
+def test_airflow_scenario_selector_rejects_unknown_scenario() -> None:
+    with pytest.raises(ValueError, match="Unknown Airflow scenario"):
+        verify.parse_airflow_scenarios(["orphan-recovery", "unknown"])
+
+
+def test_airflow_scenario_selector_rejects_unimplemented_scenarios() -> None:
+    with pytest.raises(ValueError, match="forced-cancellation"):
+        verify.parse_airflow_scenarios(["forced-cancellation"])
+
+
+def test_airflow_probe_selection_does_not_initialize_bronze_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selected = verify.parse_airflow_scenarios(["probe"])
+    calls: list[str] = []
+
+    def initialize(name: str) -> None:
+        calls.append(name)
+
+    for scenario in ("probe", "orphan-recovery", "cooperative-cancellation"):
+        if verify.airflow_scenario_requested(selected, scenario):
+            initialize(scenario)
+    assert calls == ["probe"]
+
+
+def test_airflow_default_selection_remains_comprehensive() -> None:
+    assert verify.parse_airflow_scenarios(None) == {
+        "probe",
+        "orphan-recovery",
+        "cooperative-cancellation",
+    }
+
+
+def test_selected_scenario_failure_is_not_converted_to_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        verify,
+        "application_api_request",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("selected failure")),
+    )
+    with pytest.raises(RuntimeError, match="selected failure"):
+        verify.run_cooperative_cancellation(
+            "docker",
+            "owned-project",
+            "owned-scheduler",
+            Path("C:/verify"),
+            {"asset_id": "asset"},
+            "/operations",
+        )
+
+
+def test_cooperative_scenario_initializes_gate_before_waiting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    docker_calls: list[list[str]] = []
+    app_calls: list[str] = []
+    cancellation_calls = 0
+
+    def application_request(
+        _docker: str,
+        _project: str,
+        method: str,
+        path: str,
+        _fixture: dict[str, str],
+        payload: dict[str, str] | None = None,
+    ) -> dict[str, str | bool]:
+        nonlocal cancellation_calls
+        app_calls.append(method + " " + path)
+        if method == "POST" and path.endswith("/bronze"):
+            return {"operation_id": "operation", "airflow_run_id": "run"}
+        if method == "POST" and path.endswith("/cancel"):
+            cancellation_calls += 1
+            if cancellation_calls == 1:
+                return {"status": "running"}
+            return {"cancellation_pending": True}
+        return {"status": "cancelled"}
+
+    monkeypatch.setattr(
+        verify,
+        "application_api_request",
+        application_request,
+    )
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda _docker, arguments, **_kwargs: (
+            docker_calls.append(arguments) or SimpleNamespace(returncode=0, stdout="", stderr="")
+        ),
+    )
+    result = verify.run_cooperative_cancellation(
+        "docker",
+        "owned-project",
+        "owned-scheduler",
+        tmp_path,
+        {"asset_id": "asset"},
+        "/operations",
+    )
+    assert result == {"operation_id": "operation", "airflow_run_id": "run"}
+    assert (tmp_path / "storage" / "bronze-gate-operation").read_text() == "operation"
+    assert (tmp_path / "storage" / "bronze-gate-mode").exists() is False
+    assert len(docker_calls) == 1
+    assert len(app_calls) == 4
+
+
 def test_verification_directory_cleanup_is_contained(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -238,6 +353,6 @@ def test_airflow_scratch_cleanup_uses_only_owned_logs_mount(
     scratch = tmp_path / "owned-run"
     scratch.mkdir()
     assert verify.clear_airflow_bind_mounts("docker", scratch)
-    assert calls[0][-2:] == ["-ec", "rm -rf /verify/logs"]
+    assert calls[0][-2:] == ["-ec", "rm -rf /verify/logs /verify/storage"]
     scratch_mount = str(scratch.resolve()).replace("\\", "/") + ":/verify"
     assert scratch_mount in calls[0]

@@ -121,13 +121,35 @@
       "cross_project_recovery": "denied with HTTP 404"
     },
     "r04_c2_durable_cancellation": {
-      "status": "accepted_foundation",
+      "status": "implementation_and_partial_operational_acceptance",
       "migration": "0025_durable_cancellation",
       "state_contract": "queued to cancelled only before dispatch handoff; running and handed-off queued operations retain lifecycle status with durable cancellation intent; succeeded and failed remain terminal",
       "authorization": "existing project:execute authorization; cross-project request returns 404",
       "quota": "active Bronze reservation released transactionally with queued cancellation; repeated request is a no-op",
-      "verification": "PostgreSQL 17.12 disposable integration: migration compatibility plus queued/idempotent/cross-project and running/handed-off/terminal cancellation cases: 3 passed; Ruff, formatting, Pyright passed",
-      "limitations": "No running worker termination; no API endpoint or frontend cancellation action introduced beyond backend route; Airflow and remote I/O cancellation out of scope"
+      "verification": "Isolated Airflow 3.4.0 LocalExecutor and PostgreSQL 17.12 profile passed actual registered Bronze cooperative cancellation, repeated request, active/unknown-owner preservation, actual task/CLI termination and attempt-2 recovery, concurrent recovery fencing, and cross-project denial. Focused disposable PostgreSQL selection: 8 passed; Airflow dispatch suite: 9 passed; Ruff, format and focused Pyright passed.",
+      "cooperative_cancellation": {
+        "operation_id": "f215699c-b120-42e1-ba53-6815861e4547",
+        "attempt": 1,
+        "airflow_run_id": "dataris_f215699cb12042e1ba536815861e4547_attempt_1",
+        "terminal_status": "cancelled",
+        "repeated_request": "second request returned pending or already-confirmed cancellation; terminal state remained cancelled"
+      },
+      "actual_process_termination_and_recovery": {
+        "operation_id": "30165ef5-a5b5-4810-a19c-436d0e1bd8e1",
+        "attempt_1_airflow_run_id": "dataris_30165ef5a5b54810a19c436d0e1bd8e1_attempt_1",
+        "attempt_1_processing_execution_id": "143cfbf6-ed3f-4917-84df-ca916698e98a",
+        "airflow_task_pid": 204,
+        "bronze_cli_pid": 205,
+        "task_process_termination_confirmed": true,
+        "attempt_2_airflow_run_id": "dataris_30165ef5a5b54810a19c436d0e1bd8e1_attempt_2",
+        "attempt_2_processing_execution_id": "692a28dd-77d3-463b-8f38-1c63c4df7e29",
+        "verified_asset_id": "be020d79-7e0f-4e84-a26d-a10ea1dca164",
+        "verified_bytes": 6864,
+        "verified_sha256": "c854f782937b20c9776d5234f5ffed050a877fe0ec252832e8420b3ac38cde53",
+        "quota_reservation_id": "3c2efd20-8ac8-4070-bcc4-480dacf9bcc7",
+        "quota_settlements": 1
+      },
+      "limitations": "C2-A04–A06 are not accepted: still require a cancellation journey requiring forced termination (separate from cancellation-aware cooperative process stop), cancellation racing successful completion, and active/unknown-owner preservation specifically during pending cancellation intent. No deployment, frontend controls, comprehensive remote-I/O cancellation, or FULL verification. SMB/NFS mounted storage guarantees remain unverified."
     }
   },
   "verification": {
@@ -187,10 +209,13 @@
     "c1_c08_recovery_concurrency_accepted": true,
     "c1_c09_recovery_authorization_accepted": true,
     "c1_c10_final_recovery_acceptance_accepted": true,
-    "r04_c2": true,
+    "r04_c2": false,
     "overall_r04": false,
     "c2_a01": true,
     "c2_a02": true,
-    "c2_a03": true
+    "c2_a03": true,
+    "c2_a04": false,
+    "c2_a05": false,
+    "c2_a06": false
   }
 }

@@ -70,6 +70,7 @@ def assess(
     max_scan_bytes: int = 256 * 1024 * 1024,
     max_unique_values: int = 1_000_000,
     violation_sink: list[dict[str, Any]] | None = None,
+    cancellation_check: Any = None,
 ) -> list[dict[str, Any]]:
     """Evaluate applicable field rules in one bounded-memory sequential scan."""
     if min(max_violations, max_unique_values) < 0 or min(max_scan_rows, max_scan_bytes) < 1:
@@ -107,8 +108,12 @@ def assess(
     scan_complete = False
     scan_limited = False
     if aggregates:
-        rows, scan_state = _iter_records(source, discovery_result, max_scan_rows, max_scan_bytes)
+        rows, scan_state = _iter_records(
+            source, discovery_result, max_scan_rows, max_scan_bytes, cancellation_check
+        )
         for row_number, record in enumerate(rows, 1):
+            if cancellation_check is not None and row_number % 256 == 1:
+                cancellation_check()
             evaluated_rows += 1
             for aggregate in aggregates.values():
                 target = aggregate.rule.target
@@ -486,7 +491,11 @@ def _within(value: Any, params: dict[str, Any]) -> bool:
 
 
 def _iter_records(
-    path: Path, discovery_result: dict[str, Any], max_rows: int, max_bytes: int
+    path: Path,
+    discovery_result: dict[str, Any],
+    max_rows: int,
+    max_bytes: int,
+    cancellation_check: Any = None,
 ) -> tuple[Iterator[dict[str, Any]], Any]:
     table = next(
         (item for item in discovery_result.get("structures", []) if "fields" in item), None
@@ -505,6 +514,8 @@ def _iter_records(
                 for line in stream:
                     if not line.strip():
                         continue
+                    if cancellation_check is not None and count % 256 == 0:
+                        cancellation_check()
                     size = len(line.encode("utf-8"))
                     if count >= max_rows or used + size > max_bytes:
                         nonlocal_complete[0] = False
@@ -528,6 +539,8 @@ def _iter_records(
                 if table.get("header"):
                     next(reader, None)
                 for row in reader:
+                    if cancellation_check is not None and count % 256 == 0:
+                        cancellation_check()
                     size = sum(len(item.encode("utf-8")) for item in row) + max(0, len(row) - 1)
                     if count >= max_rows or used + size > max_bytes:
                         nonlocal_complete[0] = False

@@ -493,8 +493,15 @@ def request_operation_cancellation(
                 "status": "cancelled",
                 "cancellation_requested": True,
             }
-        if operation["status"] in {"succeeded", "failed", "cancelled"}:
+        if operation["status"] in {"succeeded", "failed"}:
             raise HTTPException(409, "Terminal operation cannot be cancelled")
+        if operation["cancellation_requested_at"] is not None:
+            return {
+                "operation_id": str(operation_id),
+                "status": operation["status"],
+                "cancellation_requested": True,
+                "cancellation_pending": True,
+            }
         if operation["cancellation_requested_at"] is None:
             connection.execute(
                 update(application_operations)
@@ -621,7 +628,7 @@ def _latest_checkpoint(connection, operation_id):
     return _checkpoint_response(checkpoints[0]) if checkpoints else None
 
 
-def _process_owner_state(operation: dict[str, object]) -> ExecutionState:
+def _process_owner_state(connection, operation: dict[str, object]) -> ExecutionState:
     values = (
         operation["owner_host"],
         operation["owner_boot_id"],
@@ -636,11 +643,23 @@ def _process_owner_state(operation: dict[str, object]) -> ExecutionState:
             int(cast("int", values[2])),
             float(cast("float", values[3])),
         )
+    completed_evidence = False
+    execution_id = operation["execution_id"]
+    if execution_id is not None:
+        completed_evidence = (
+            connection.execute(
+                select(processing_executions.c.id).where(
+                    processing_executions.c.id == execution_id,
+                    processing_executions.c.status == "succeeded",
+                )
+            ).scalar_one_or_none()
+            is not None
+        )
     state = classify_execution(
         owner,
         authoritative_attempt=True,
         running=operation["status"] == "running",
-        completed_evidence=operation["execution_id"] is not None,
+        completed_evidence=completed_evidence,
     )
     # A succeeded processing execution is durable completion evidence. The DAG
     # may have died before its checkpoint write, so inspect it below when needed.
@@ -915,9 +934,58 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         expected_attempt = attempt - (1 if current and current["status"] == "queued" else 0)
         if current is None or int(current["attempt"]) != expected_attempt:
             raise HTTPException(409, "Operation ownership changed during reconciliation")
-        process_state = _process_owner_state(current)
+        process_state = _process_owner_state(connection, current)
         if current["status"] == "running" and _has_completed_processing(connection, operation_id):
             process_state = "completed_unsettled"
+        if current["cancellation_requested_at"] is not None and current["status"] == "running":
+            if process_state != "confirmed_terminated":
+                return {
+                    "operation_id": str(operation_id),
+                    "state": "preserved",
+                    "airflow_state": state,
+                    "owner_state": process_state,
+                    "cancellation_pending": True,
+                }
+            reservation = connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.project_id == project_id,
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                )
+            ).scalar_one_or_none()
+            if reservation != "active":
+                raise HTTPException(409, "Quota reservation is not active; cancellation preserved")
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.project_id == project_id,
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="released",
+                    actual_bytes=None,
+                    asset_id=None,
+                    updated_at=datetime.now(UTC),
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == expected_attempt,
+                    application_operations.c.cancellation_requested_at.is_not(None),
+                )
+                .values(status="cancelled", updated_at=datetime.now(UTC))
+            )
+            return {
+                "operation_id": str(operation_id),
+                "state": "cancelled",
+                "owner_state": process_state,
+                "quota_reservation": "released",
+            }
         if current["status"] == "running" and process_state != "confirmed_terminated":
             return {
                 "operation_id": str(operation_id),

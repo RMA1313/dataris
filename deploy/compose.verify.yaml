@@ -70,6 +70,7 @@ services:
       DATARIS_WORKFLOW_CONFIG: /run/config/workflow.json
       DATARIS_BRONZE_CONFIG: /run/config/bronze.json
       DATARIS_TEST_BRONZE_GATE: /var/lib/dataris/bronze-gate
+      DATARIS_TEST_BRONZE_GATE_MODE_FILE: /var/lib/dataris/bronze-gate-mode
       DATARIS_GOLD_WORKFLOW_CONFIG: /run/config/absent-gold-workflows.json
       DATARIS_DATABASE_SCHEMA: public
       DATARIS_MIGRATION_DATABASE: dataris_verify
@@ -130,6 +131,8 @@ services:
       <<: *airflow-environment
       DATARIS_TEST_BRONZE_GATE: /var/lib/dataris/bronze-gate
       DATARIS_TEST_BRONZE_GATE_OPERATION_FILE: /var/lib/dataris/bronze-gate-operation
+      DATARIS_TEST_BRONZE_GATE_MODE: ${VERIFY_BRONZE_GATE_MODE:-hold}
+      DATARIS_TEST_BRONZE_GATE_MODE_FILE: /var/lib/dataris/bronze-gate-mode
       DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
       DATARIS_BRONZE_CONFIG: /run/config/bronze.json
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
@@ -168,7 +171,7 @@ services:
     image: dataris-api:0.1.0
     labels: *verify-labels
     entrypoint: ["alembic"]
-    command: ["-c", "/run/config/alembic.ini", "upgrade", "0024"]
+    command: ["-c", "/run/config/alembic.ini", "upgrade", "0025"]
     environment:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_DATABASE_SCHEMA: public

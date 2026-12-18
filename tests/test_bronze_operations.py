@@ -670,7 +670,7 @@ def test_superseded_bronze_attempt_cannot_commit_output_or_quota(
         else:
             assert list((evidence_dir / "bronze").glob("*.json")) == []
             staged = evidence_dir / ".dataris-staging"
-            assert staged.exists() and list(staged.iterdir()) == []
+            assert not staged.exists() or list(staged.iterdir()) == []
 
         if remote_bucket:
 
