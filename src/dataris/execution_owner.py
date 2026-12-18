@@ -50,6 +50,9 @@ def current_process_owner() -> ProcessOwner:
 
 
 def _host_identity() -> str:
+    configured_identity = os.environ.get("DATARIS_PROCESS_HOST_ID")
+    if configured_identity:
+        return configured_identity
     hostname = socket.gethostname()
     if sys.platform == "linux":
         machine_id = Path("/etc/machine-id").read_text(encoding="ascii").strip()

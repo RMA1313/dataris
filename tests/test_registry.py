@@ -700,6 +700,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "from sqlalchemy import create_engine\n"
             "from dataris.acquisition import acquire_distribution\n"
             "from dataris.asset_registry import AssetRegistry\n"
+            "from dataris.registry import acquisitions\n"
             "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
             "gate = Path(os.environ['DATARIS_GATE_PATH'])\n"
@@ -714,6 +715,8 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "  identity = {'pid': os.getpid(), 'acquisition_id': str(identity), "
             "'logical_acquisition_id': checkpoint['attempt_id'], "
             "'offset': checkpoint['offset']}\n"
+            "  identity['partial_id'] = checkpoint['partial_id']\n"
+            "  identity['partial_sha256'] = checkpoint['partial_sha256']\n"
             "  pending_checkpoint['identity'] = identity\n"
             " return result\n"
             "AssetRegistry.checkpoint_acquisition = checkpoint\n"
@@ -752,14 +755,20 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         assert gate.exists(), resumed_process.communicate(timeout=5)
         assert resumed_process.poll() is None
         child_identity = json.loads(gate.read_text(encoding="utf-8"))
+        interrupted_staging_path = root / ".dataris-staging" / child_identity["partial_id"]
         interrupted_attempt_id = UUID(child_identity["acquisition_id"])
         with engine.connect() as connection:
             interrupted_attempt = registry.get_acquisition(connection, interrupted_attempt_id)
         assert interrupted_attempt is not None and interrupted_attempt.status == "running"
         assert interrupted_attempt.owner_pid == child_identity["pid"]
+        durable_checkpoint = interrupted_attempt.response_metadata["http_checkpoint"]
+        assert durable_checkpoint["offset"] == child_identity["offset"]
+        assert durable_checkpoint["partial_id"] == child_identity["partial_id"]
+        assert durable_checkpoint["partial_sha256"] == child_identity["partial_sha256"]
+        assert interrupted_staging_path.stat().st_size == durable_checkpoint["offset"]
         assert (
-            interrupted_attempt.response_metadata["http_checkpoint"]["offset"]
-            == child_identity["offset"]
+            hashlib.sha256(interrupted_staging_path.read_bytes()).hexdigest()
+            == (durable_checkpoint["partial_sha256"])
         )
         if os.name == "nt":
             stopped = subprocess.run(
@@ -835,6 +844,10 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     "interrupted_attempt_id": str(interrupted_attempt.id),
                     "terminated_process_id": child_identity["pid"],
                     "recovery_offset": recovered_offset,
+                    "staged_size_before_termination": durable_checkpoint["offset"],
+                    "staged_prefix_sha256": child_identity["partial_sha256"],
+                    "durable_checkpoint_offset": durable_checkpoint["offset"],
+                    "exact_first_range_after_recovery": range_requests["resume"][-1],
                     "resumed_attempt_id": resumed_result["acquisition_id"],
                     "child_termination": {"stdout": child_stdout, "stderr": child_stderr[-200:]},
                     "etag": checkpoint["etag"],

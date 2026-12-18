@@ -2,7 +2,7 @@
   "checkpoint": "R04-C1 and R04-C2",
   "status": "incomplete",
   "captured_at_utc": "2026-12-18",
-  "scope": "C1-A and C1-B complete; C1-C recovery implementation is in progress and actual termination acceptance remains incomplete; cancellation remains incomplete",
+  "scope": "C1-A and C1-B complete; HTTP/API and registered Bronze process termination recovery journeys are operationally verified; cancellation and C1-C07 storage orphan reconciliation remain incomplete",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -20,12 +20,12 @@
     "uncertain_dispatch": "Submission uncertainty preserves queued state; retry checks the exact run before resubmitting the same identity.",
     "reconciliation": "Failed DAG reconciliation requires nonempty terminal task-instance states and preserves unknown or active states.",
     "stale_commit_guards": "A real PostgreSQL 17 regression pauses Attempt 1 before output persistence, transfers ownership to Attempt 2, and proves the stale attempt cannot create/register output, commit a processing result/checkpoint, or settle quota. Attempt 2 completes and commits the sole authoritative result and exact quota.",
-    "c1_c_acquisition_recovery_implementation": "Ownership fencing added for acquisition checkpoints and completion; API page registration checks running status before reservation, and HTTP finalization checks status before publication. Windows process termination classification now declares WaitForSingleObject return type explicitly. Focused Ruff, format, and implementation Pyright pass. Actual PostgreSQL kill/recovery acceptance remains failed/incomplete: HTTP termination harness reached a committed prefix, but the latest run found the checkpoint absent from the queried row; API kill/recovery subprocess timed out while retrying. No HTTP/API acquisition journey is accepted, concurrency/stale-attempt regressions remain outstanding, and C1-C03 through C1-C06 remain incomplete. Do not treat earlier simulated exception or checkpoint-resume coverage as orphan recovery evidence. No deployment or Compose work was performed.",
+    "c1_c_acquisition_recovery_implementation": "Ownership fencing added for acquisition checkpoints and completion; API page registration checks running status before reservation, and HTTP finalization checks status before publication. Windows process termination classification now declares WaitForSingleObject return type explicitly. HTTP recovery now has actual PostgreSQL kill/recovery evidence with exact last-durable-checkpoint, staged size/SHA-256, resumed Range, and final output integrity. The earlier 1 MiB value was not the final pre-termination checkpoint; the actual last checkpoint was 2 MiB. HTTP/API acquisition acceptance is recorded separately in r04_c1_http_orphan_recovery and r04_c1_api_orphan_recovery. No deployment performed.",
     "limitations": [
       "Local filesystem and S3-compatible RustFS fencing were verified. SMB/NFS mount guarantees remain unverified, including hard-link behavior under reply loss, stable-storage and directory durability, cross-client cache visibility, and bounded syscall timeouts during disconnection.",
-      "HTTP/API acquisition recovery implementation now claims only confirmed terminated local owners; actual killed-process resume journeys and concurrency/stale-attempt tests remain unaccepted.",
-      "Bronze killed-process reconciliation remains implemented but lacks isolated Airflow LocalExecutor termination-and-retry acceptance.",
-      "No isolated Airflow Compose environment has been established; the canonical Compose definition binds pilot config, secrets, certificate and storage resources, and the workspace includes an unowned dataris-verify container that was preserved.",
+      "HTTP/API acquisition recovery claims only confirmed terminated local owners; source consistency remains provider-defined and separate from byte-integrity verification.",
+      "Registered Bronze termination and retry passed in an execution-owned isolated Airflow LocalExecutor profile on Windows; canonical services were not changed or redeployed.",
+      "The isolated Airflow profile uses a shared PID namespace between its API and scheduler only so the verifier can independently confirm exact process death; this does not establish a production multi-container recovery envelope.",
       "Cancellation states, worker interruption, API controls, and operation UI controls are incomplete."
     ],
     "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested.",
@@ -35,12 +35,15 @@
     "r04_c1_http_orphan_recovery": {
       "status": "operationally_verified",
       "verification": "isolated PostgreSQL 17 actual child termination and recovery test passed",
-      "distribution_id": "57d403db-24ae-4bfd-9783-280d835ce3bc",
-      "terminated_acquisition_id": "7e176b3c-5a1a-44e0-81dc-a7f591d66c7c",
-      "terminated_process_id": 1092,
-      "recovered_acquisition_id": "a214f622-c2d5-4193-b2e7-f45da30ff002",
-      "committed_offset_before_termination": 1048576,
+      "distribution_id": "c80657c7-e183-48ed-8d0a-640ef00fd805",
+      "terminated_acquisition_id": "6b6dd668-5e82-4486-ba41-61a65e9b849b",
+      "terminated_process_id": 28592,
+      "recovered_acquisition_id": "c61b2523-287b-4eb8-9a7d-260cb89ac5cb",
+      "committed_offset_before_termination": 2097152,
       "recovered_range_offset": 2097152,
+      "staged_size_before_termination": 2097152,
+      "staged_prefix_sha256": "9e5c630590af086d064e518b3c1d1cf98e9f4bc9df4fa7cfa32879079a250f62",
+      "checkpoint_interpretation": "The earlier 1,048,576-byte reading was an intermediate checkpoint. Immediately before termination, PostgreSQL contained a durable 2,097,152-byte checkpoint and the staged file had exactly that size and prefix SHA-256. Recovery requested bytes=2097152-.",
       "final_byte_size": 3145732,
       "sha256": "729729e037c94cc02a9fb5ea1c669c9a6a55aa114678b45e808ae26fb55496d9",
       "integrity_status": "verified",
@@ -86,15 +89,43 @@
       "requests_after_terminated_retry": []
     },
     "r04_c1_bronze_actual_recovery": {
-      "status": "not_operationally_verified",
-      "reason": "the isolated Airflow profile currently exercises only its synthetic child-process probe; actual registered operation submission, product task termination, reconciliation, same-operation retry, output integrity, and one quota settlement remain outstanding"
+      "status": "operationally_verified",
+      "verification": "Isolated Airflow 3.4.0 LocalExecutor and PostgreSQL 17.12; actual registered operation; Bronze CLI and owning task processes killed after processing and before publication; durable execution ownership reloaded; same operation reconciled and retried; independent output readback matched; quota committed once.",
+      "operation_id": "f8d4d6f5-6749-4059-a5dc-a3f9056b649f",
+      "initial_attempt": {
+        "attempt": 1,
+        "airflow_run_id": "dataris_f8d4d6f567494059a5dca3f9056b649f_attempt_1",
+        "airflow_task_process_id": 100,
+        "bronze_cli_process_id": 119,
+        "processing_execution_id": "93ca63bc-a090-4a30-b822-17b93fcc3410",
+        "processing_execution_after_termination": "running_unsettled"
+      },
+      "recovered_attempt": {
+        "attempt": 2,
+        "airflow_run_id": "dataris_f8d4d6f567494059a5dca3f9056b649f_attempt_2",
+        "processing_execution_id": "8a368764-a86f-40cd-bd88-79339ab1cd0c",
+        "asset_id": "158e7206-82cc-4662-b28b-e8e0a74acb23",
+        "reservation_id": "283a59c9-7648-4160-bbb0-75ba1295eaa5",
+        "byte_size": 6864,
+        "sha256": "66d71bd9340da45c61ec85897e95b03cf9338e5c72dcd7d3be6e63d254099154",
+        "integrity": "verified",
+        "quota_settlements": 1
+      },
+      "recovery_concurrency": {
+        "simultaneous_requests": 2,
+        "recoverable_responses": 1,
+        "conflict_responses": 1,
+        "active_owner": "preserved",
+        "unknown_owner": "preserved"
+      },
+      "cross_project_recovery": "denied with HTTP 404"
     }
   },
   "verification": {
     "ruff": "passed for changed Python files",
     "format": "passed for changed Python files",
-    "pyright": "passed for focused execution owner, asset registry, and process test files, zero diagnostics",
-    "dispatch_tests": "7 passed",
+    "pyright": "passed with 0 diagnostics for Bronze operations, execution owner, and execution owner tests",
+    "dispatch_tests": "8 passed",
     "postgresql_quota_and_migration": "3 passed",
     "postgresql_bronze_http_api_acquisition": "Bronze persistence node passed in integration run; full run pending after Windows TLS failure and packaging test error",
     "frontend_typecheck": "passed",
@@ -113,7 +144,9 @@
     "c1_b_process_tests": "2 passed on Windows/CPython 3.12.13: live-process preservation, actual child termination detection, and deterministic PID reuse/host restart/unreachable/superseded/completed-unsettled classifications.",
     "c1_b_postgresql": "4 passed on execution-owned PostgreSQL 17.12: migration chain/determinism, Bronze persistence, stale attempt fencing, and paginated API persistence/reconstruction. A further API persistence test passed after correcting Windows process query handle declarations. Resources cleaned by verifier ownership labels.",
     "c1_b_static": "Ruff and format passed for changed implementation, DAG and process/acquisition tests. Focused Pyright passed (0 diagnostics) for execution_owner.py, asset_registry.py and test_execution_owner.py. The DAG Pyright check remains unavailable because Airflow packages are intentionally separate from .venv-app.",
-    "c1_c_bronze_recovery_implementation": "Implemented conservative Airflow reconciliation: requires the exact persisted run and terminal task instances; active and unknown durable process owners remain preserved; confirmed terminated owners transition to failed/retry-eligible only while their quota reservation remains active. Retry creates the next attempt-specific run and retains the prior owner identity until the Airflow task atomically claims it after confirming that identity terminated. Verified completed checkpoint output can be settled idempotently from its registered integrity evidence; valid checkpoints are reused on retry and absent checkpoints restart Bronze processing. Unregistered physical output is never accepted or deleted. Focused dispatch/process checks: 10 passed. PostgreSQL Bronze/quota checks: 8 passed; owned PostgreSQL container cleaned. Ruff, format and focused Pyright passed. Actual Airflow LocalExecutor termination/retry journey was not run because only the canonical pilot stack is available and it would require replacing persistent API/Airflow services with unaccepted code; no deployment performed.",
+    "c1_c_bronze_recovery_implementation": "Implemented conservative Airflow reconciliation: exact persisted run and terminal task states are required; active and unknown owners are preserved; confirmed terminated owners become retry-eligible only with an active quota reservation. A real isolated Airflow LocalExecutor journey killed both the processing CLI and owning task after processing but before publication, reloaded the durable owner and running processing execution, reconciled, retried the same operation as attempt 2 with a distinct run and processing execution, independently verified the sole output size/SHA-256, and observed one quota commitment. Two simultaneous PostgreSQL-backed reconciliation requests returned one recoverable result and one 409 conflict; an unknown owner remained preserved; an active task remained preserved; cross-project recovery returned 404. Verification resources and bind mounts were cleaned. No deployment performed.",
+    "r04_c1_t03_http_recovery": "PostgreSQL actual-child kill/recovery regression passed. The durable checkpoint immediately before termination was 2,097,152 bytes; persisted staged-file size was 2,097,152 with SHA-256 9e5c630590af086d064e518b3c1d1cf98e9f4bc9df4fa7cfa32879079a250f62; the first recovery Range was bytes=2097152-. Final output was 3,145,732 bytes with SHA-256 729729e037c94cc02a9fb5ea1c669c9a6a55aa114678b45e808ae26fb55496d. The prior 1 MiB value was an earlier checkpoint, not the last durable checkpoint.",
+    "r04_c1_t04_focused_regressions": "8 Airflow dispatch tests passed; PostgreSQL stale-attempt fencing passed; concurrent recovery requests against the isolated PostgreSQL-backed application API yielded one recovery and one conflict; active/unknown owner preservation and cross-project 404 denial passed. Existing PostgreSQL idempotent settlement evidence remains valid: two concurrent settlements produced one commit and one no-op.",
     "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance."
   },
   "browser_synthetic_evidence": {
@@ -133,12 +166,14 @@
     "c1_a04": true,
     "c1_b": true,
     "r04_c1": false,
-    "c1_c01_bronze_recovery_accepted": false,
-    "c1_c02_bronze_recovery_accepted": false,
+    "c1_c01_bronze_recovery_accepted": true,
+    "c1_c02_bronze_recovery_accepted": true,
     "c1_c03_http_recovery_accepted": true,
     "c1_c04_http_recovery_accepted": true,
     "c1_c05_api_recovery_accepted": true,
     "c1_c06_api_recovery_accepted": true,
+    "c1_c08_recovery_concurrency_accepted": true,
+    "c1_c09_recovery_authorization_accepted": true,
     "r04_c2": false,
     "overall_r04": false
   }

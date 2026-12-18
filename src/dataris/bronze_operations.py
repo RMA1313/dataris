@@ -471,6 +471,32 @@ def execute_registered_asset(
     try:
         if before_output_persistence is not None:
             before_output_persistence()
+        gate = os.environ.get("DATARIS_TEST_BRONZE_GATE")
+        operation_file = os.environ.get("DATARIS_TEST_BRONZE_GATE_OPERATION_FILE")
+        gated_operation = (
+            Path(operation_file).read_text(encoding="utf-8").strip()
+            if operation_file and Path(operation_file).is_file()
+            else None
+        )
+        if gate and operation_id is not None and gated_operation == str(operation_id):
+            gate_path = Path(gate)
+            gate_path.write_text(
+                json.dumps(
+                    {
+                        "operation_id": str(operation_id),
+                        "attempt": operation_attempt,
+                        "execution_id": str(execution_id),
+                        "pid": os.getpid(),
+                        "parent_pid": os.getppid(),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            deadline = __import__("time").monotonic() + 180
+            while not gate_path.with_suffix(".release").exists():
+                if __import__("time").monotonic() >= deadline:
+                    raise TimeoutError("Verifier Bronze execution gate timed out")
+                __import__("time").sleep(0.1)
         if not isinstance(configured, str) or not configured:
             raise StorageAccessError("Evidence storage root is not configured")
         if root.storage_type == "object_storage":

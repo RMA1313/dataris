@@ -66,7 +66,10 @@ services:
       AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
       AIRFLOW_ADMIN_USER: admin
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_PROCESS_HOST_ID: ${VERIFY_EXECUTION_ID:?required}
       DATARIS_WORKFLOW_CONFIG: /run/config/workflow.json
+      DATARIS_BRONZE_CONFIG: /run/config/bronze.json
+      DATARIS_TEST_BRONZE_GATE: /var/lib/dataris/bronze-gate
       DATARIS_GOLD_WORKFLOW_CONFIG: /run/config/absent-gold-workflows.json
       DATARIS_DATABASE_SCHEMA: public
       DATARIS_MIGRATION_DATABASE: dataris_verify
@@ -90,6 +93,7 @@ services:
       - type: bind
         source: ${VERIFY_ROOT:?required}/storage
         target: /var/lib/dataris
+      - registry-certificates:/run/certificates:ro
     depends_on:
       registry-postgres:
         condition: service_healthy
@@ -122,7 +126,15 @@ services:
     labels: *verify-labels
     command: scheduler
     user: "999:0"
-    environment: *airflow-environment
+    environment:
+      <<: *airflow-environment
+      DATARIS_TEST_BRONZE_GATE: /var/lib/dataris/bronze-gate
+      DATARIS_TEST_BRONZE_GATE_OPERATION_FILE: /var/lib/dataris/bronze-gate-operation
+      DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_BRONZE_CONFIG: /run/config/bronze.json
+      DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_DATABASE_SCHEMA: public
+      DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
     volumes: *airflow-mounts
     depends_on:
       airflow-postgres:
@@ -186,10 +198,18 @@ services:
   application-api:
     image: dataris-api:0.1.0
     labels: *verify-labels
+    pid: "service:airflow-scheduler"
     environment:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
       DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_AIRFLOW_API_ORIGIN: http://airflow-api-server:8080
+      DATARIS_AIRFLOW_USERNAME: admin
+      DATARIS_AIRFLOW_PASSWORD_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      DATARIS_BRONZE_CONFIG: /run/config/bronze.json
+      DATARIS_PROCESS_HOST_ID: ${VERIFY_EXECUTION_ID:?required}
     volumes:
       - type: bind
         source: ${VERIFY_ROOT:?required}/config
@@ -198,7 +218,13 @@ services:
       - type: bind
         source: ${VERIFY_ROOT:?required}/storage
         target: /var/lib/dataris
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/secrets/simple_auth_manager_passwords.json
+        target: /run/secrets/simple_auth_manager_passwords.json
+      - registry-certificates:/run/certificates:ro
     depends_on:
+      airflow-scheduler:
+        condition: service_started
       registry-postgres:
         condition: service_healthy
     healthcheck:

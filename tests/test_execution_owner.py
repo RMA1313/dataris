@@ -5,6 +5,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from dataris.execution_owner import (
     ProcessOwner,
     classify_execution,
@@ -41,6 +43,11 @@ def test_current_process_is_active_and_changed_start_time_is_pid_reuse() -> None
     assert classify_process_owner(remote) == "unknown"
     prior_boot = ProcessOwner(owner.host_id, "prior-boot", owner.pid, owner.process_started_at)
     assert classify_process_owner(prior_boot) == "terminated"
+
+
+def test_configured_process_host_identity_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATARIS_PROCESS_HOST_ID", "shared-verification-process-namespace")
+    assert current_process_owner().host_id == "shared-verification-process-namespace"
 
 
 def test_actual_terminated_process_is_detected() -> None:
