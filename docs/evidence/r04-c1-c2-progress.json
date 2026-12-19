@@ -1,8 +1,8 @@
 {
-  "checkpoint": "R04-C1 and R04-C2",
-  "status": "R04-C1 and R04-C2 cancellation engine complete within tested boundaries; overall R04 remains in progress",
+  "checkpoint": "R04-C1, R04-C2-A, and R04-C2-B01–B02",
+  "status": "R04-C1 and R04-C2-A/B01–B02 complete within tested boundaries; overall R04 remains in progress",
   "captured_at_utc": "2026-12-19",
-  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; C2-A01–A10 cancellation engine accepted within tested operation, acquisition and supervised-process boundaries. Frontend operation management, restoration, FULL verification and deployment remain out of scope. SMB/NFS mounted storage guarantees and descendants escaping the supervised session remain unverified",
+  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; C2-A01–A10 cancellation engine and C2-B01–B02 operation API accepted within tested operation, acquisition and supervised-process boundaries. Frontend operation management, restoration, FULL verification and deployment remain out of scope. SMB/NFS mounted storage guarantees and descendants escaping the supervised session remain unverified",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -362,6 +362,8 @@
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
+    "c2_b01_operation_management_api": true,
+    "c2_b02_execution_visibility": true,
     "c1_a": true,
     "c1_a06": true,
     "c1_a04": true,

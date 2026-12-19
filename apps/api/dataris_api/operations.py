@@ -8,7 +8,7 @@ from typing import cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, text, update
 
@@ -37,6 +37,48 @@ router = APIRouter(prefix="/api/v1")
 class BronzeSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     asset_id: UUID
+
+
+class OperationItem(BaseModel):
+    """Stable operation view; progress is null until verified checkpoint data exists."""
+
+    operation_id: UUID
+    project_id: UUID
+    type: str
+    status: str
+    cancellation_requested: bool
+    cancellation_requested_at: str | None
+    status_label: str
+    status_label_key: str
+    attempt: int
+    created_at: str
+    updated_at: str
+    dispatch_handed_off_at: str | None
+    execution_started_at: str | None
+    execution_completed_at: str | None
+    airflow_run_id: str
+    execution_id: UUID | None
+    result: dict | None
+    output_asset_ids: list[UUID]
+    failure: dict
+    current_checkpoint: dict | None
+    attempt_history: list[dict]
+    progress: dict | None
+    progress_known: bool
+    checkpoint_available: bool
+    checkpoint_eligible: bool
+    recovery_eligible: bool
+    available_actions: list[str]
+    quota_reservation_state: str | None
+    resume_eligible: bool
+    restart_reason: str | None
+
+
+class OperationList(BaseModel):
+    items: list[OperationItem]
+    limit: int
+    offset: int
+    has_more: bool
 
 
 def authenticate_request(request: Request) -> None:
@@ -393,7 +435,10 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}",
+    response_model=OperationItem,
+)
 def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -423,35 +468,77 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
                 .mappings()
                 .one_or_none()
             )
-        checkpoints = (
-            connection.execute(
-                select(application_operation_checkpoints)
-                .where(application_operation_checkpoints.c.operation_id == operation_id)
-                .order_by(
-                    application_operation_checkpoints.c.attempt.desc(),
-                    application_operation_checkpoints.c.checkpointed_at.desc(),
-                )
+        checkpoints = _operation_checkpoints(connection, operation_id)
+        reservation = connection.execute(
+            select(project_storage_reservations.c.state).where(
+                project_storage_reservations.c.project_id == project_id,
+                project_storage_reservations.c.operation_id == str(operation_id),
             )
-            .mappings()
-            .all()
-        )
+        ).scalar_one_or_none()
+    response = _operation_response(row, checkpoints, execution, reservation)
+    return response
+
+
+def _available_actions(row, checkpoint, reservation_state):
+    status = row["status"]
+    actions = []
+    if status in {"queued", "running"} and row["cancellation_requested_at"] is None:
+        actions.append("cancel")
+    if status == "failed" and row["cancellation_requested_at"] is None:
+        actions.append("retry")
+    return actions
+
+
+def _operation_response(row, checkpoints, execution, reservation_state):
     checkpoint = checkpoints[0] if checkpoints else None
+    progress = dict(checkpoint["committed_progress"]) if checkpoint else None
+    status_label = {
+        "queued": "Queued",
+        "running": "Running",
+        "succeeded": "Succeeded",
+        "failed": "Failed",
+        "cancelled": "Cancelled",
+    }.get(row["status"], "Unknown")
+    recovery_eligible = (
+        row["status"] == "failed"
+        and row["failure"].get("category") == "airflow_attempt_terminated"
+        and reservation_state == "active"
+        and _stored_owner_is_confirmed_terminated(row)
+    )
     return {
         "operation_id": str(row["id"]),
+        "project_id": str(row["project_id"]),
+        "type": row["kind"],
         "status": row["status"],
+        "cancellation_requested": row["cancellation_requested_at"] is not None,
         "cancellation_requested_at": row["cancellation_requested_at"].isoformat()
         if row["cancellation_requested_at"]
         else None,
+        "status_label": status_label,
+        "status_label_key": f"operation.status.{row['status']}",
         "attempt": row["attempt"],
+        "created_at": row["created_at"].isoformat(),
+        "updated_at": row["updated_at"].isoformat(),
+        "dispatch_handed_off_at": row["dispatch_handed_off_at"].isoformat()
+        if row["dispatch_handed_off_at"]
+        else None,
+        "execution_started_at": execution["started_at"].isoformat() if execution else None,
+        "execution_completed_at": execution["completed_at"].isoformat() if execution else None,
         "airflow_run_id": row["airflow_run_id"],
         "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
         "result": dict(execution["result"]) if execution else None,
         "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
         "failure": dict(row["failure"]),
         "current_checkpoint": _checkpoint_response(checkpoint) if checkpoint else None,
-        "previous_attempts": _attempt_history(checkpoints, row["attempt"]),
+        "attempt_history": _attempt_history(checkpoints, row["attempt"]),
+        "progress": progress,
+        "progress_known": progress is not None,
+        "checkpoint_available": checkpoint is not None,
+        "checkpoint_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+        "recovery_eligible": recovery_eligible,
+        "available_actions": _available_actions(row, checkpoint, reservation_state),
+        "quota_reservation_state": reservation_state,
         "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
-        "retry_available": row["status"] == "failed",
         "restart_reason": None
         if checkpoint
         else (
@@ -460,6 +547,22 @@ def get_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, requ
             else None
         ),
     }
+
+
+def _stored_owner_is_confirmed_terminated(row) -> bool:
+    values = (row["owner_host"], row["owner_boot_id"], row["owner_pid"], row["owner_started_at"])
+    if any(value is None for value in values):
+        return False
+    owner = ProcessOwner(str(values[0]), str(values[1]), int(values[2]), float(values[3]))
+    return (
+        classify_execution(
+            owner,
+            authoritative_attempt=True,
+            running=False,
+            completed_evidence=False,
+        )
+        == "confirmed_terminated"
+    )
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/cancel")
@@ -571,8 +674,18 @@ def _attempt_history(checkpoints, current_attempt):
     ]
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/operations")
-def list_operations(workspace_id: UUID, project_id: UUID, request: Request, asset_id: UUID):
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations",
+    response_model=OperationList,
+)
+def list_operations(
+    workspace_id: UUID,
+    project_id: UUID,
+    request: Request,
+    asset_id: UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
         _authorized_project(connection, actor, workspace_id, project_id)
@@ -581,31 +694,31 @@ def list_operations(workspace_id: UUID, project_id: UUID, request: Request, asse
                 select(application_operations)
                 .where(
                     application_operations.c.project_id == project_id,
-                    application_operations.c.input_asset_id == asset_id,
+                    *([application_operations.c.input_asset_id == asset_id] if asset_id else []),
                 )
-                .order_by(application_operations.c.created_at.desc())
-                .limit(50)
+                .order_by(
+                    application_operations.c.created_at.desc(), application_operations.c.id.desc()
+                )
+                .limit(limit + 1)
+                .offset(offset)
             )
             .mappings()
             .all()
         )
-        items = [_operation_list_item(connection, row) for row in rows]
-    return {"items": items}
+        has_more = len(rows) > limit
+        items = [_operation_list_item(connection, row) for row in rows[:limit]]
+    return {"items": items, "limit": limit, "offset": offset, "has_more": has_more}
 
 
 def _operation_list_item(connection, row):
     checkpoints = _operation_checkpoints(connection, row["id"])
-    return {
-        "operation_id": str(row["id"]),
-        "status": row["status"],
-        "attempt": row["attempt"],
-        "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
-        "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
-        "failure": dict(row["failure"]),
-        "checkpoint": _checkpoint_response(checkpoints[0]) if checkpoints else None,
-        "previous_attempts": _attempt_history(checkpoints, row["attempt"]),
-        "retry_available": row["status"] == "failed",
-    }
+    reservation = connection.execute(
+        select(project_storage_reservations.c.state).where(
+            project_storage_reservations.c.project_id == row["project_id"],
+            project_storage_reservations.c.operation_id == str(row["id"]),
+        )
+    ).scalar_one_or_none()
+    return _operation_response(row, checkpoints, None, reservation)
 
 
 def _operation_checkpoints(connection, operation_id):
@@ -853,7 +966,19 @@ def redispatch_operation(
 
 
 @router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/retry",
+    status_code=202,
+)
+def retry_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, request: Request):
+    """Explicit retry uses the established attempt-fenced dispatch implementation."""
+    return redispatch_operation(workspace_id, project_id, operation_id, request)
+
+
+@router.post(
     "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/reconcile",
+)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}/recover",
 )
 def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID, request: Request):
     """Recover only a persisted operation whose exact Airflow attempt terminated."""

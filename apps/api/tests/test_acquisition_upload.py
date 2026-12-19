@@ -545,6 +545,70 @@ def test_queued_operation_cancellation_is_durable_idempotent_and_project_scoped(
     assert denied.status_code == 404
 
 
+def test_operation_listing_and_detail_contract_are_project_scoped(upload_journey):
+    from dataris.registry import application_operations, assets, registry_identities
+
+    journey = upload_journey
+    operation_id = uuid.uuid4()
+    workspace_id = journey["workspace"]
+    project_id = journey["project"]
+    asset_id = uuid.uuid4()
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=asset_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=asset_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=asset_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+
+    base = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/operations"
+    listed = journey["client"].get(base)
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["has_more"] is False
+    assert body["items"][0]["operation_id"] == str(operation_id)
+    item = body["items"][0]
+    assert item["type"] == "bronze"
+    assert item["status"] == "queued"
+    assert item["progress"] is None and item["progress_known"] is False
+    assert item["available_actions"] == ["cancel"]
+    assert item["quota_reservation_state"] is None
+    detail = journey["client"].get(f"{base}/{operation_id}")
+    assert detail.status_code == 200
+    assert detail.json()["available_actions"] == item["available_actions"]
+    assert detail.json()["attempt_history"] == item["attempt_history"]
+    assert (
+        journey["client"]
+        .get(f"/api/v1/workspaces/{workspace_id}/projects/{uuid.uuid4()}/operations/{operation_id}")
+        .status_code
+        == 404
+    )
+    schema = journey["client"].get("/openapi.json").json()
+    operation_path = (
+        "/api/v1/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}"
+    )
+    assert f"{operation_path}/retry" in schema["paths"]
+    assert f"{operation_path}/recover" in schema["paths"]
+
+
 def test_running_and_terminal_operation_cancellation_preserves_truth(upload_journey):
     from dataris.registry import application_operations, assets, registry_identities
 
