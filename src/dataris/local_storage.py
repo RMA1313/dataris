@@ -277,6 +277,7 @@ def finalize_staged_asset(
     staged: StagedAsset,
     cleanup_staging: bool = True,
     acquisition_id: UUID | None = None,
+    cancellation_check: Callable[[], None] | None = None,
 ) -> FinalizationResult:
     """Verify and publish staged bytes, then persist evidence in short transactions."""
     location, root, asset = registry.load_inspection_context(connection_factory, location_id)
@@ -285,6 +286,8 @@ def finalize_staged_asset(
     if acquisition_id is not None:
         with connection_factory() as connection:
             registry.assert_acquisition_running(connection, acquisition_id)
+    if cancellation_check is not None:
+        cancellation_check()
     if root.storage_type == "object_storage":
         from dataris.storage_backends import S3StorageBackend
 
@@ -323,6 +326,7 @@ def finalize_staged_asset(
                     source,
                     max_bytes=inspection.observed_byte_size,
                     expected_sha256=inspection.observed_sha256,
+                    cancellation_check=cancellation_check,
                 )
         finally:
             if cleanup_staging and staged.path.exists():
@@ -337,7 +341,14 @@ def finalize_staged_asset(
             "verification_evidence_ref": f"asset-location://{location.id}/verification/{published.inspected_at.isoformat()}",
         }
         return _complete_publication(
-            registry, connection_factory, location, root, asset, published, integrity
+            registry,
+            connection_factory,
+            location,
+            root,
+            asset,
+            published,
+            integrity,
+            acquisition_id=acquisition_id,
         )
     if asset.state == "finalized":
         destination = resolve_local_path(root, location.relative_path)
@@ -460,7 +471,14 @@ def finalize_staged_asset(
         "verification_evidence_ref": verification["evidence_ref"],
     }
     result = _complete_publication(
-        registry, connection_factory, location, root, asset, inspection, integrity
+        registry,
+        connection_factory,
+        location,
+        root,
+        asset,
+        inspection,
+        integrity,
+        acquisition_id=acquisition_id,
     )
     if cleanup_staging:
         discard_staged_file(root, staged)
@@ -475,6 +493,7 @@ def _complete_publication(
     asset: AssetRecord,
     inspection: FileInspection,
     integrity: Mapping[str, Any],
+    acquisition_id: UUID | None = None,
 ) -> FinalizationResult:
     verification = {
         "verified_at": inspection.inspected_at.isoformat(),
@@ -482,7 +501,20 @@ def _complete_publication(
         "observed_sha256": inspection.observed_sha256,
         "observed_byte_size": inspection.observed_byte_size,
     }
-    if asset.state == "staging":
+    if acquisition_id is not None:
+        with connection_factory() as connection, connection.begin():
+            registry.record_acquisition_publication(
+                connection,
+                acquisition_id=acquisition_id,
+                location_id=location.id,
+                asset_id=asset.id,
+                storage_id=root.id,
+                relative_path=location.relative_path,
+                byte_size=inspection.observed_byte_size,
+                integrity=integrity,
+                verification=verification,
+            )
+    elif asset.state == "staging":
         registry.transition_asset(
             connection_factory,
             asset.id,

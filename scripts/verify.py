@@ -245,7 +245,7 @@ def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
         "from pathlib import Path; import dataris; "
         "revision = Path(dataris.__file__).parent / "
-        "'migrations/versions/0026_processing_cancellation.py'; "
+        "'migrations/versions/0027_acquisition_cancellation.py'; "
         "assert revision.is_file(), revision; print(revision)"
     )
     result = docker_command(
@@ -1334,7 +1334,7 @@ def airflow_stack(
                     "select version_num from public.dataris_alembic_version",
                 ],
             )
-            if migrated.returncode or migrated.stdout.strip() != "0026_processing_cancellation":
+            if migrated.returncode or migrated.stdout.strip() != "0027_acquisition_cancellation":
                 raise RuntimeError(
                     "Registry revision verification failed: "
                     f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
@@ -3026,6 +3026,7 @@ def main() -> int:
     if mode == "s3":
         selected = [
             "tests/test_registry.py::test_storage_lifecycle_replicates_verifies_retries_and_relocates",
+            "tests/test_registry.py::test_s3_acquisition_cancellation_preserves_unregistered_attempt_output",
             "apps/api/tests/test_acquisition_upload.py::test_s3_upload_session_resumes_and_finalizes_remote_content",
             "apps/api/tests/test_workspaces.py::test_authenticated_api_enforces_scope_and_archives_without_deleting",
         ]

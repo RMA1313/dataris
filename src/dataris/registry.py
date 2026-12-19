@@ -734,13 +734,21 @@ acquisitions = Table(
     Column("owner_boot_id", String(128)),
     Column("owner_pid", BigInteger),
     Column("owner_started_at", Float),
+    Column("cancellation_requested_at", DateTime(timezone=True)),
+    Column("cancellation_requested_by", Uuid(as_uuid=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     ForeignKeyConstraint(
         ["dataset_id", "distribution_id"],
         ["distributions.dataset_id", "distributions.id"],
         name="fk_acquisitions_distribution_same_dataset",
     ),
-    CheckConstraint("status IN ('running', 'succeeded', 'failed')", name="ck_acquisitions_status"),
+    CheckConstraint(
+        "status IN ('running', 'succeeded', 'failed', 'cancelled')", name="ck_acquisitions_status"
+    ),
+    CheckConstraint(
+        "(cancellation_requested_at IS NULL) = (cancellation_requested_by IS NULL)",
+        name="ck_acquisitions_cancellation_actor",
+    ),
     CheckConstraint("byte_size IS NULL OR byte_size >= 0", name="ck_acquisitions_byte_size"),
     CheckConstraint("sha256 IS NULL OR sha256 ~ '^[a-f0-9]{64}$'", name="ck_acquisitions_sha256"),
 )

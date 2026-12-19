@@ -16,6 +16,7 @@ from sqlalchemy import select
 
 if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry
+from dataris.asset_registry import AcquisitionCancelledError
 from dataris.local_storage import (
     create_staging_file,
     finalize_staged_asset,
@@ -70,9 +71,11 @@ def acquire_api(
     query: dict[str, Any],
     max_pages: int = 100,
     retries: int = 2,
+    resume_cancelled: bool = False,
     max_bytes: int = 100_000_000,
     client_factory: Any = httpx.Client,
 ) -> dict[str, Any]:
+    """Acquire paginated API pages; set ``resume_cancelled`` to continue a cancelled checkpoint."""
     if not 1 <= max_pages <= 1000 or not 0 <= retries <= 5:
         raise ValueError("Page or retry limit is outside supported bounds")
     if (
@@ -164,7 +167,9 @@ def acquire_api(
                     acquisitions.c.requested_url
                     == f"{parsed.scheme}://{parsed.netloc}{parsed.path}",
                     acquisitions.c.distribution_id.is_(None),
-                    acquisitions.c.status == "failed",
+                    acquisitions.c.status.in_({"failed", "cancelled"})
+                    if resume_cancelled
+                    else acquisitions.c.status == "failed",
                 )
                 .order_by(acquisitions.c.started_at.desc())
             )
@@ -277,6 +282,7 @@ def acquire_api(
                 else max_pages
             )
             for page_number in range(len(pages), page_limit):
+                registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                 request_params = dict(current_params)
                 if pagination["type"] == "offset":
                     request_params[pagination.get("offset_parameter", "offset")] = page_offset
@@ -358,6 +364,9 @@ def acquire_api(
                                     )
                                 page_body = bytearray()
                                 for block in response.iter_bytes():
+                                    registry.check_acquisition_cancellation(
+                                        connection_factory, acquisition_id
+                                    )
                                     if acquired_bytes + len(page_body) + len(block) > max_bytes:
                                         raise ValueError(
                                             "API acquisition exceeds configured byte limit"
@@ -398,6 +407,7 @@ def acquire_api(
                     f"{page_number + 1:06d}{extension}"
                 )
                 location_id = uuid4()
+                registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                 with connection_factory() as connection, connection.begin():
                     registry.assert_acquisition_running(connection, acquisition_id)
                     registry.register_asset(
@@ -435,6 +445,10 @@ def acquire_api(
                     asset_id=page_id,
                     location_id=location.id,
                     staged=staging,
+                    acquisition_id=acquisition_id,
+                    cancellation_check=lambda: registry.check_acquisition_cancellation(
+                        connection_factory, acquisition_id
+                    ),
                 )
                 pages.append(
                     {
@@ -510,6 +524,7 @@ def acquire_api(
                     "source_consistency": "provider_not_established",
                     "checkpointed_at": datetime.now(UTC).isoformat(),
                 }
+                registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                 with connection_factory() as connection, connection.begin():
                     registry.checkpoint_acquisition(
                         connection,
@@ -555,12 +570,15 @@ def acquire_api(
             "cursor_after": next_cursor if strategy == "incremental" else None,
         }
     except Exception as error:
+        cancelled = isinstance(error, AcquisitionCancelledError)
         invalid_continuation = isinstance(
             error, httpx.HTTPStatusError
         ) and error.response.status_code in {400, 404, 410, 422}
         failed_progress = {
             **(prior_progress or {}),
-            "eligible": bool(prior_progress is not None and not invalid_continuation),
+            "eligible": bool(
+                prior_progress is not None and not invalid_continuation and not cancelled
+            ),
             "pages": _json_safe(pages),
             "invalid_continuation": invalid_continuation,
             "checkpointed_at": datetime.now(UTC).isoformat(),
@@ -568,10 +586,14 @@ def acquire_api(
         registry.finish_acquisition(
             connection_factory,
             acquisition_id,
-            status="failed",
+            status="cancelled" if cancelled else "failed",
             completed_at=datetime.now(UTC),
-            failure_category="api",
-            response_metadata={"api_checkpoint": failed_progress},
+            failure_category="cancellation" if cancelled else "api",
+            response_metadata={
+                "api_checkpoint": prior_progress
+                if cancelled and prior_progress
+                else failed_progress
+            },
         )
         raise
 

@@ -158,6 +158,59 @@
         "verifier_source_identity": "Image identity comparison corrected to use matching package-relative paths. Rebuilt dataris-airflow:3.4.0 from airflow/Dockerfile; packaged source identity matched current src/dataris.",
         "remaining_acceptance": "Complete: forced-cancellation journey, durable persistence checks, process-session termination, quota release, retry absence, cleanup, and canonical health passed."
       }
+    },
+    "r04_c2_a07_a08": {
+      "status": "complete within the tested independent acquisition and RustFS boundaries",
+      "migration": "0027_acquisition_cancellation, based on the current 0026_processing_cancellation head",
+      "contract": "Acquisition cancellation intent and actor are durable and idempotent on the existing acquisition row. Running status remains pending until the worker observes cancellation; exact owner identity is preserved. Checkpoint, completion, and authoritative publication fences reject cancellation-requested attempts. Orphan recovery excludes cancellation-requested rows.",
+      "explicit_resume": "Cancelled HTTP/API checkpoints are not selected by default. Callers must pass resume_cancelled=true to create a new attempt that explicitly continues the verified HTTP prefix or committed API pages. The cancelled attempt remains terminal. A normal call never silently resumes cancelled work.",
+      "http_cancellation": {
+        "acquisition_id": "0f080170-c4b4-4996-abd3-247ada543f28",
+        "owner_pid": 24368,
+        "owner_after_worker_exit": "confirmed_terminated",
+        "committed_offset": 1048576,
+        "prefix_sha256": "55e90d105a537e36075853df53cdbabf756252d5be2543601ead8fd4ead1b717",
+        "staging_size_at_cancellation": 1048576,
+        "requests_before_explicit_resume": 1,
+        "explicit_resume_range": "bytes=1048576-",
+        "verified_final_sha256": "6988906ffe7e67b8f905abbc0f4a5cbed3eb195b7fbf5091420c87834269d93b",
+        "authoritative_asset_at_cancellation": false,
+        "reservation": "not applicable; standalone acquisition has no project quota reservation",
+        "resumed_acquisition_id": "0619bff8-fd82-4df3-9ec8-b3c17f22c203",
+        "resumed_asset_id": "aedc70b0-7851-4c64-9a5f-8ce79a36da0d"
+      },
+      "api_cancellation": {
+        "cancelled_acquisition_id": "ee22377f-199d-4aa1-b6dd-93e42642285d",
+        "owner_pid": 43168,
+        "owner_after_worker_return": "active; synchronous acquisition returned in the still-running API process",
+        "status": "cancelled",
+        "committed_pages": [
+          1
+        ],
+        "committed_page_asset_id": "a94f8376-0cff-496e-ad47-e29a5d61352f",
+        "committed_page_sha256": "3b6428adf7832c0631d88622333938668ab4772c1707edaf8f06653adf22e31c",
+        "requests_before_explicit_resume": [
+          1
+        ],
+        "explicit_resume": "new acquisition eeade1dd-9c33-4b62-af60-433c934b3411 reused committed page 1, requested page 2 only, and advanced the persisted cursor from page-1 to page-2",
+        "reservation": "not applicable; standalone acquisition has no project quota reservation",
+        "resumed_acquisition_id": "eeade1dd-9c33-4b62-af60-433c934b3411"
+      },
+      "remote_s3_cancellation": {
+        "acquisition_id": "379b746a-9aaf-432a-b762-eab0f3c5c386",
+        "owner_pid": 43652,
+        "owner_after_worker_return": "active; caller process remained alive",
+        "backend": "execution-owned RustFS using the installed boto3 1.42.30 and botocore 1.42.97",
+        "remote_attempt_object": "acquisition-cancel/1f50973e-bd9e-4f4c-8a9d-d006a3ed75bf/076f72f6-65d3-4ee9-9b4f-4deca0433b9f/payload.bin",
+        "remote_size": 50,
+        "remote_sha256": "eed859185a8f2063822c54be99240b69aa3f41596b9be8197ad095a6eb38fd44",
+        "registry_asset_state": "incomplete; no authoritative finalized asset",
+        "uncertain_object_handling": "attempt-owned final object remained present and unaccepted after cancellation; application did not delete or automatically accept it",
+        "reservation": "not applicable; standalone acquisition has no project quota reservation"
+      },
+      "quota_and_storage": "Standalone HTTP/API acquisition paths do not reserve project quota, so no reservation release or settlement applies. Verified committed HTTP bytes and API page assets remain. Confirmed S3 staging cleanup is separate from logical quota; the final attempt-owned output remains for C1 reconciliation. Physical temporary bytes are not counted as logical project quota.",
+      "verification": "Focused PostgreSQL integration selection: 4 passed (HTTP subprocess cancellation/resume, paginated API cancellation/resume, authenticated cancellation endpoint idempotency/owner preservation, migration chain). HTTP and API cancellation journeys were rerun individually with evidence output. Focused S3 profile: 4 tests passed, including actual RustFS cancellation observed after the real conditional copy response boundary. Ruff and format passed; focused Pyright passed with 0 diagnostics. Execution-owned PostgreSQL and RustFS resources were cleaned. No Airflow scenario, FULL verification, or deployment run.",
+      "limitations": "The application URL-submission endpoint remains unavailable, so standalone acquisition records are cancelled through the project-scoped acquisition route. Botocore cancellation is observed after an in-flight SDK call returns; configured request timeouts bound that wait. No project quota settlement exists for these standalone paths. SMB/NFS and versioned-object deletion behavior are not claimed."
     }
   },
   "verification": {
@@ -310,6 +363,8 @@
     "c2_a03": true,
     "c2_a04": true,
     "c2_a05": true,
-    "c2_a06": true
+    "c2_a06": true,
+    "c2_a07": true,
+    "c2_a08": true
   }
 }

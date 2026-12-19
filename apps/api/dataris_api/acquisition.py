@@ -864,3 +864,44 @@ def acquisition_history(workspace_id: UUID, project_id: UUID, request: Request, 
             .all()
         )
     return jsonable_encoder({"items": [dict(row) for row in rows]})
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/{acquisition_id}/cancel"
+)
+def cancel_acquisition(
+    workspace_id: UUID, project_id: UUID, acquisition_id: UUID, request: Request
+):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    now = datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        permissions = scoped_permissions(connection, actor, "project", str(project_id))
+        permissions.extend(scoped_permissions(connection, actor, "workspace", str(workspace_id)))
+        if "project:update" not in permissions and not allowed(connection, actor, "project:update"):
+            raise HTTPException(404, "Resource not found")
+        visible = connection.execute(
+            select(project_datasets.c.dataset_id)
+            .join(acquisitions, acquisitions.c.dataset_id == project_datasets.c.dataset_id)
+            .where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.enabled.is_(True),
+                acquisitions.c.id == acquisition_id,
+            )
+        ).scalar_one_or_none()
+        if visible is None:
+            raise HTTPException(404, "Resource not found")
+        row = registry.request_acquisition_cancellation(connection, acquisition_id, actor, now)
+        if row is None:
+            raise HTTPException(404, "Resource not found")
+        if row["status"] in {"succeeded", "failed"}:
+            raise HTTPException(409, "Terminal acquisition cannot be cancelled")
+        return {
+            "acquisition_id": str(acquisition_id),
+            "status": row["status"],
+            "cancellation_requested": row["cancellation_requested_at"] is not None
+            or row["status"] == "running",
+            "cancellation_pending": row["status"] == "running",
+        }

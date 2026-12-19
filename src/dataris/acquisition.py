@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
     from dataris.asset_registry import AssetRegistry
 
+from dataris.asset_registry import AcquisitionCancelledError
+
 
 class AcquisitionError(RuntimeError):
     """Sanitized acquisition failure."""
@@ -49,9 +51,11 @@ def acquire_distribution(
     connect_timeout: float = 10,
     read_timeout: float = 60,
     retries: int = 2,
+    resume_cancelled: bool = False,
     max_bytes: int = 100_000_000,
     client_factory: Any = httpx.Client,
 ) -> dict[str, Any]:
+    """Acquire a registered distribution; cancelled checkpoints resume only by explicit opt-in."""
     if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0:
         raise ValueError("Timeouts and retry limit are outside supported bounds")
     with connection_factory() as connection:
@@ -128,7 +132,9 @@ def acquire_distribution(
                 .where(
                     acquisitions.c.distribution_id == distribution_id,
                     acquisitions.c.storage_id == storage_id,
-                    acquisitions.c.status == "failed",
+                    acquisitions.c.status.in_({"failed", "cancelled"})
+                    if resume_cancelled
+                    else acquisitions.c.status == "failed",
                 )
                 .order_by(acquisitions.c.started_at.desc())
             )
@@ -230,6 +236,7 @@ def acquire_distribution(
                     headers={"Accept-Encoding": "identity"},
                 ) as client:
                     while True:
+                        registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                         request_attempts += 1
                         if request_attempts > (retries + 1) * 6:
                             raise AcquisitionError("HTTP request attempt limit exceeded")
@@ -389,6 +396,9 @@ def acquire_distribution(
                                 raise AcquisitionError("Response exceeds configured size limit")
                             with staging.path.open("ab" if resumed else "wb") as target:
                                 for block in response.iter_bytes(1024 * 1024):
+                                    registry.check_acquisition_cancellation(
+                                        connection_factory, acquisition_id
+                                    )
                                     size += len(block)
                                     if size > max_bytes:
                                         raise AcquisitionError(
@@ -579,6 +589,7 @@ def acquire_distribution(
                 )
                 registry.link_distribution(connection, asset_id, distribution_id)
         if reusable_asset is not None and reusable_location is not None:
+            registry.check_acquisition_cancellation(connection_factory, acquisition_id)
             registry.finish_acquisition(
                 connection_factory,
                 acquisition_id,
@@ -603,6 +614,7 @@ def acquire_distribution(
             }
         if asset is None or location is None:
             raise RegistryError("Acquisition asset reservation was not completed")
+        registry.check_acquisition_cancellation(connection_factory, acquisition_id)
         result = finalize_staged_asset(
             registry,
             connection_factory,
@@ -610,6 +622,9 @@ def acquire_distribution(
             location_id=location.id,
             staged=staging,
             acquisition_id=acquisition_id,
+            cancellation_check=lambda: registry.check_acquisition_cancellation(
+                connection_factory, acquisition_id
+            ),
         )
         registry.finish_acquisition(
             connection_factory,
@@ -649,11 +664,18 @@ def acquire_distribution(
                     expected_state="staging",
                     state="incomplete",
                 )
-        category = "http" if isinstance(error, (httpx.HTTPError, AcquisitionError)) else "storage"
+        cancelled = isinstance(error, AcquisitionCancelledError)
+        category = (
+            "cancellation"
+            if cancelled
+            else "http"
+            if isinstance(error, (httpx.HTTPError, AcquisitionError))
+            else "storage"
+        )
         registry.finish_acquisition(
             connection_factory,
             acquisition_id,
-            status="failed",
+            status="cancelled" if cancelled else "failed",
             completed_at=datetime.now(UTC),
             failure_category=category,
             response_metadata={

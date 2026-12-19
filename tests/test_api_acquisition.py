@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ from sqlalchemy import create_engine, select, text, update
 from sqlalchemy.engine import make_url
 
 from dataris.api_acquisition import acquire_api
-from dataris.asset_registry import AssetRegistry
+from dataris.asset_registry import AcquisitionCancelledError, AssetRegistry
 from dataris.execution_owner import ProcessOwner, classify_process_owner
 from dataris.registry import Registry, RegistryError, acquisitions, api_checkpoints
 
@@ -82,6 +83,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
     race_scope_key: str | None = None
     bodies = [b'{"rows":[1,2],"cursor":"0001"}\n', b'{"rows":[3],"cursor":"0002"}\n']
     resume_page_requests: list[int] = []
+    cancel_page_requests: list[int] = []
     interrupt_third_page = True
     expired_page_requests: list[int] = []
 
@@ -156,6 +158,22 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                     self.wfile.flush()
                     self.close_connection = True
                     return
+                self.wfile.write(body)
+                return
+            if path == "/cancel-pages":
+                page_number = int(self.path.split("page=", 1)[1]) if "page=" in self.path else 1
+                cancel_page_requests.append(page_number)
+                body = (
+                    b'{"rows":[{"id":"committed"}],"cursor":"page-1"}'
+                    if page_number == 1
+                    else b'{"rows":[{"id":"continued"}],"cursor":"page-2"}'
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                if page_number == 1:
+                    self.send_header("Link", '</cancel-pages?page=2>; rel="next"')
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
                 self.wfile.write(body)
                 return
             if path == "/expired-pages":
@@ -265,7 +283,11 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             )
 
         def run(
-            query: dict[str, Any], *, max_pages: int = 10, max_bytes: int = 100_000_000
+            query: dict[str, Any],
+            *,
+            max_pages: int = 10,
+            max_bytes: int = 100_000_000,
+            resume_cancelled: bool = False,
         ) -> dict[str, Any]:
             return acquire_api(
                 registry,
@@ -277,6 +299,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 max_pages=max_pages,
                 retries=1,
                 max_bytes=max_bytes,
+                resume_cancelled=resume_cancelled,
             )
 
         single_body = b'{ "exact" : true }\n'
@@ -682,6 +705,129 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         # A snapshot request remains independent of the incremental checkpoint.
         repeated = run({"path": "/single", "strategy": "snapshot"})
         assert repeated["pages"][0]["sha256"] == single["pages"][0]["sha256"]
+
+        original_page_checkpoint = registry.checkpoint_acquisition
+        cancellation_actor = uuid4()
+
+        def checkpoint_and_cancel(connection, identity, *, checkpoint_key, checkpoint):
+            result = original_page_checkpoint(
+                connection,
+                identity,
+                checkpoint_key=checkpoint_key,
+                checkpoint=checkpoint,
+            )
+            if checkpoint_key == "api_checkpoint" and checkpoint["last_committed_page"] == 1:
+                registry.request_acquisition_cancellation(
+                    connection, identity, cancellation_actor, datetime.now(UTC)
+                )
+            return result
+
+        registry.checkpoint_acquisition = checkpoint_and_cancel
+        with pytest.raises(AcquisitionCancelledError):
+            run(
+                {
+                    "path": "/cancel-pages",
+                    "strategy": "incremental",
+                    "cursor": {"path": ["cursor"], "parameter": "since"},
+                    "pagination": {"type": "next_link"},
+                }
+            )
+        registry.checkpoint_acquisition = original_page_checkpoint
+        assert counts["/cancel-pages"] == 1
+        with engine.connect() as connection:
+            cancelled_attempt = (
+                connection.execute(
+                    select(acquisitions).where(
+                        acquisitions.c.source_id == source_id,
+                        acquisitions.c.requested_url == base_url + "/cancel-pages",
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert cancelled_attempt["status"] == "cancelled"
+            assert cancelled_attempt["cancellation_requested_at"] is not None
+            assert cancelled_attempt["owner_pid"] == os.getpid()
+            assert (
+                classify_process_owner(
+                    ProcessOwner(
+                        cancelled_attempt["owner_host"],
+                        cancelled_attempt["owner_boot_id"],
+                        cancelled_attempt["owner_pid"],
+                        cancelled_attempt["owner_started_at"],
+                    )
+                )
+                == "active"
+            )
+            saved_pages = cancelled_attempt["response_metadata"]["api_checkpoint"]["pages"]
+            assert len(saved_pages) == 1
+            saved_asset = registry.get_asset(connection, UUID(saved_pages[0]["asset_id"]))
+            assert saved_asset is not None and saved_asset.state == "finalized"
+            assert saved_asset.integrity["observed_sha256"] == saved_pages[0]["sha256"]
+            print(
+                "API_CANCELLATION_EVIDENCE "
+                + json.dumps(
+                    {
+                        "acquisition_id": str(cancelled_attempt["id"]),
+                        "owner_pid": cancelled_attempt["owner_pid"],
+                        "process_state": "active_after_worker_return",
+                        "status": cancelled_attempt["status"],
+                        "committed_pages": [entry["page"] for entry in saved_pages],
+                        "page_asset_ids": [entry["asset_id"] for entry in saved_pages],
+                        "page_sha256": [entry["sha256"] for entry in saved_pages],
+                        "requests": counts["/cancel-pages"],
+                        "requested_pages": cancel_page_requests,
+                        "cursor": cancelled_attempt["response_metadata"]["api_checkpoint"].get(
+                            "next_cursor"
+                        ),
+                        "reservation": "not_applicable_to_standalone_acquisition",
+                    },
+                    sort_keys=True,
+                )
+            )
+        assert counts["/cancel-pages"] == 1
+        assert cancel_page_requests == [1]
+        resumed_cancelled = run(
+            {
+                "path": "/cancel-pages",
+                "strategy": "incremental",
+                "cursor": {"path": ["cursor"], "parameter": "since"},
+                "pagination": {"type": "next_link"},
+            },
+            resume_cancelled=True,
+        )
+        assert counts["/cancel-pages"] == 2
+        assert cancel_page_requests == [1, 2]
+        assert str(resumed_cancelled["pages"][0]["asset_id"]) == saved_pages[0]["asset_id"]
+        assert len({page["asset_id"] for page in resumed_cancelled["pages"]}) == 2
+        with engine.connect() as connection:
+            assert (
+                registry.get_api_checkpoint(
+                    connection,
+                    source_id,
+                    dataset_id,
+                    cancelled_attempt["response_metadata"]["api_checkpoint"]["scope_key"],
+                )
+                == "page-2"
+            )
+        print(
+            "API_CANCELLATION_RESUME_EVIDENCE "
+            + json.dumps(
+                {
+                    "resumed_acquisition_id": str(resumed_cancelled["acquisition_id"]),
+                    "status": "succeeded",
+                    "committed_pages": [page["page"] for page in resumed_cancelled["pages"]],
+                    "page_asset_ids": [
+                        str(page["asset_id"]) for page in resumed_cancelled["pages"]
+                    ],
+                    "requests": cancel_page_requests,
+                    "cursor_after": "page-2",
+                    "cancelled_attempt_was_reused": False,
+                    "old_page_asset_reused": True,
+                },
+                sort_keys=True,
+            )
+        )
 
         late_failure_query = {
             "path": "/retry",

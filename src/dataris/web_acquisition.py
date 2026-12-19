@@ -21,6 +21,7 @@ from scrapy.linkextractors import LinkExtractor
 from scrapy.settings import Settings
 from sqlalchemy import select
 
+from dataris.asset_registry import AcquisitionCancelledError
 from dataris.local_storage import (
     create_staging_file,
     discard_staged_file,
@@ -517,6 +518,7 @@ def acquire_selected_candidate(
             response_metadata[field] = value
     try:
         request_attempts = 0
+        registry.check_acquisition_cancellation(connection_factory, acquisition_id)
         staging = create_staging_file(root)
         candidate_path = candidate.get("response_path")
         if isinstance(candidate_path, str):
@@ -587,6 +589,9 @@ def acquire_selected_candidate(
                             raise ValueError("Selected response exceeds configured size limit")
                         with staging.path.open("wb") as destination:
                             for block in response.iter_bytes(1024 * 1024):
+                                registry.check_acquisition_cancellation(
+                                    connection_factory, acquisition_id
+                                )
                                 size += len(block)
                                 if size > max_bytes:
                                     raise ValueError(
@@ -625,6 +630,7 @@ def acquire_selected_candidate(
         response_metadata["acquisition_ref"] = str(acquisition_id)
         response_metadata["byte_size"] = observed_size
         response_metadata["sha256"] = digest.hexdigest()
+        registry.check_acquisition_cancellation(connection_factory, acquisition_id)
         with connection_factory() as connection, connection.begin():
             registry.register_asset(
                 connection,
@@ -658,7 +664,15 @@ def acquire_selected_candidate(
             if distribution_id is not None:
                 registry.link_distribution(connection, asset_id, distribution_id)
         finalized = finalize_staged_asset(
-            registry, connection_factory, asset_id=asset_id, location_id=location_id, staged=staging
+            registry,
+            connection_factory,
+            asset_id=asset_id,
+            location_id=location_id,
+            staged=staging,
+            acquisition_id=acquisition_id,
+            cancellation_check=lambda: registry.check_acquisition_cancellation(
+                connection_factory, acquisition_id
+            ),
         )
         registry.finish_acquisition(
             connection_factory,
@@ -694,8 +708,11 @@ def acquire_selected_candidate(
                 registry.transition_asset(
                     connection_factory, asset_id, expected_state="staging", state="incomplete"
                 )
+        cancelled = isinstance(error, AcquisitionCancelledError)
         failure_category = (
-            "http"
+            "cancellation"
+            if cancelled
+            else "http"
             if isinstance(error, ValueError)
             else "registry"
             if isinstance(error, RegistryError)
@@ -705,7 +722,7 @@ def acquire_selected_candidate(
             registry.finish_acquisition(
                 connection_factory,
                 acquisition_id,
-                status="failed",
+                status="cancelled" if cancelled else "failed",
                 completed_at=datetime.now(UTC),
                 failure_category=failure_category,
                 response_metadata=response_metadata,

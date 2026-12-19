@@ -337,6 +337,83 @@ def test_upload_route_uses_fastapi_sync_worker_boundary() -> None:
     assert not __import__("inspect").iscoroutinefunction(upload_asset)
 
 
+def test_independent_acquisition_cancellation_route_persists_pending_intent(upload_journey) -> None:
+    from dataris.asset_registry import AssetRegistry
+    from dataris.registry import Registry, acquisitions
+
+    journey = upload_journey
+    source_id, acquisition_id = uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(UTC)
+    with journey["engine"].begin() as connection:
+        Registry().register(
+            connection,
+            "source",
+            {
+                "contract_version": "1.0",
+                "id": str(source_id),
+                "kind": "source",
+                "name": "Cancellation test source",
+                "access_locations": ["https://example.invalid/data"],
+                "access_method": "direct_http",
+                "datasets": [{"id": journey["dataset"]}],
+                "refresh": {"policy": "manual"},
+                "acquisition_strategy": "full",
+                "collector": {"name": "test", "version": "1"},
+                "enabled": True,
+            },
+        )
+        AssetRegistry().start_acquisition(
+            connection,
+            identity=acquisition_id,
+            source_id=source_id,
+            dataset_id=uuid.UUID(journey["dataset"]),
+            distribution_id=None,
+            storage_id=uuid.UUID(journey["remote_storage_id"]),
+            requested_url="https://example.invalid/data",
+            started_at=now,
+        )
+    path = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/acquisitions/{acquisition_id}/cancel"
+    )
+    first = journey["client"].post(path, headers=journey["headers"])
+    assert first.status_code == 200, first.text
+    assert first.json() == {
+        "acquisition_id": str(acquisition_id),
+        "status": "running",
+        "cancellation_requested": True,
+        "cancellation_pending": True,
+    }
+    with journey["engine"].connect() as connection:
+        first_record = (
+            connection.execute(select(acquisitions).where(acquisitions.c.id == acquisition_id))
+            .mappings()
+            .one()
+        )
+    assert first_record["status"] == "running"
+    assert first_record["cancellation_requested_at"] is not None
+    assert first_record["cancellation_requested_by"] == journey["actor"]
+    owner = (
+        first_record["owner_host"],
+        first_record["owner_boot_id"],
+        first_record["owner_pid"],
+        first_record["owner_started_at"],
+    )
+    second = journey["client"].post(path, headers=journey["headers"])
+    assert second.status_code == 200, second.text
+    with journey["engine"].connect() as connection:
+        second_record = (
+            connection.execute(select(acquisitions).where(acquisitions.c.id == acquisition_id))
+            .mappings()
+            .one()
+        )
+    assert second_record["cancellation_requested_at"] == first_record["cancellation_requested_at"]
+    assert second_record["owner_host"] == owner[0]
+    assert second_record["owner_boot_id"] == owner[1]
+    assert second_record["owner_pid"] == owner[2]
+    assert second_record["owner_started_at"] == owner[3]
+
+
 def test_upload_session_planned_asset_has_no_pre_finalization_foreign_key() -> None:
     from dataris.registry import application_upload_sessions
 

@@ -96,6 +96,12 @@ class AcquisitionRecord:
     owner_boot_id: str | None = None
     owner_pid: int | None = None
     owner_started_at: float | None = None
+    cancellation_requested_at: Any | None = None
+    cancellation_requested_by: UUID | None = None
+
+
+class AcquisitionCancelledError(RegistryError):
+    """The active acquisition observed durable cancellation intent."""
 
 
 class AssetRegistry:
@@ -204,6 +210,7 @@ class AssetRegistry:
             if distribution_id is None
             else acquisitions.c.distribution_id == distribution_id
         )
+        statement = statement.where(acquisitions.c.cancellation_requested_at.is_(None))
         # A terminated attempt can keep committed checkpoints on its running row.
         # Reclaim exactly that row before a new attempt looks for continuation state.
         prior = (
@@ -279,13 +286,16 @@ class AssetRegistry:
         failure_category: str | None = None,
         response_metadata: Mapping[str, Any] | None = None,
     ) -> AcquisitionRecord:
-        existing_metadata = connection.execute(
-            select(acquisitions.c.response_metadata)
+        existing = connection.execute(
+            select(acquisitions.c.response_metadata, acquisitions.c.cancellation_requested_at)
             .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
             .with_for_update()
-        ).scalar_one_or_none()
-        if existing_metadata is None:
+        ).one_or_none()
+        if existing is None:
             raise RegistryError("Acquisition is no longer running")
+        existing_metadata = existing.response_metadata
+        if existing.cancellation_requested_at is not None and status != "cancelled":
+            raise AcquisitionCancelledError("Acquisition cancellation was requested")
         final_metadata = dict(existing_metadata)
         if response_metadata is not None:
             final_metadata.update(response_metadata)
@@ -323,7 +333,11 @@ class AssetRegistry:
         """Persist progress only while the attempt remains authoritative."""
         row = connection.execute(
             select(acquisitions.c.response_metadata)
-            .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+            .where(
+                acquisitions.c.id == identity,
+                acquisitions.c.status == "running",
+                acquisitions.c.cancellation_requested_at.is_(None),
+            )
             .with_for_update()
         ).scalar_one_or_none()
         if row is not None:
@@ -331,20 +345,75 @@ class AssetRegistry:
             metadata[checkpoint_key] = dict(checkpoint)
             connection.execute(
                 update(acquisitions)
-                .where(acquisitions.c.id == identity, acquisitions.c.status == "running")
+                .where(
+                    acquisitions.c.id == identity,
+                    acquisitions.c.status == "running",
+                    acquisitions.c.cancellation_requested_at.is_(None),
+                )
                 .values(response_metadata=metadata)
             )
         else:
+            cancelled = connection.execute(
+                select(acquisitions.c.cancellation_requested_at).where(
+                    acquisitions.c.id == identity,
+                    acquisitions.c.status == "running",
+                )
+            ).scalar_one_or_none()
+            if cancelled is not None:
+                raise AcquisitionCancelledError("Acquisition cancellation was requested")
             raise RegistryError("Acquisition is no longer running")
 
     def assert_acquisition_running(self, connection: Connection, identity: UUID) -> None:
         running = connection.execute(
-            select(acquisitions.c.id).where(
+            select(acquisitions.c.cancellation_requested_at).where(
                 acquisitions.c.id == identity, acquisitions.c.status == "running"
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
         if running is None:
             raise RegistryError("Acquisition is no longer running")
+        if running[0] is not None:
+            raise AcquisitionCancelledError("Acquisition cancellation was requested")
+
+    def request_acquisition_cancellation(
+        self, connection: Connection, identity: UUID, actor: UUID, requested_at: Any
+    ) -> Mapping[str, Any] | None:
+        """Persist intent once while running; return durable acquisition state."""
+        row = (
+            connection.execute(
+                select(acquisitions).where(acquisitions.c.id == identity).with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return None
+        if row["status"] == "running" and row["cancellation_requested_at"] is None:
+            connection.execute(
+                update(acquisitions)
+                .where(
+                    acquisitions.c.id == identity,
+                    acquisitions.c.status == "running",
+                    acquisitions.c.cancellation_requested_at.is_(None),
+                )
+                .values(cancellation_requested_at=requested_at, cancellation_requested_by=actor)
+            )
+            row = dict(row) | {
+                "cancellation_requested_at": requested_at,
+                "cancellation_requested_by": actor,
+            }
+        return dict(row)
+
+    def check_acquisition_cancellation(self, connection_factory: Any, identity: UUID) -> None:
+        with connection_factory() as connection:
+            row = connection.execute(
+                select(acquisitions.c.status, acquisitions.c.cancellation_requested_at).where(
+                    acquisitions.c.id == identity
+                )
+            ).one_or_none()
+        if row is None or row.status != "running":
+            raise RegistryError("Acquisition is no longer running")
+        if row.cancellation_requested_at is not None:
+            raise AcquisitionCancelledError("Acquisition cancellation was requested")
 
     def get_acquisition(self, connection: Connection, identity: UUID) -> AcquisitionRecord | None:
         row = (
@@ -861,6 +930,68 @@ class AssetRegistry:
                 .one()
             )
         return _location_record(updated)
+
+    def record_acquisition_publication(
+        self,
+        connection: Connection,
+        *,
+        acquisition_id: UUID,
+        location_id: UUID,
+        asset_id: UUID,
+        storage_id: UUID,
+        relative_path: str,
+        byte_size: int,
+        integrity: Mapping[str, Any],
+        verification: Mapping[str, Any],
+    ) -> None:
+        """Atomically fence acquisition cancellation with authoritative publication."""
+        acquisition = connection.execute(
+            select(acquisitions.c.status, acquisitions.c.cancellation_requested_at)
+            .where(acquisitions.c.id == acquisition_id)
+            .with_for_update()
+        ).one_or_none()
+        if acquisition is None or acquisition.status != "running":
+            raise RegistryError("Acquisition is no longer running")
+        if acquisition.cancellation_requested_at is not None:
+            raise AcquisitionCancelledError("Acquisition cancellation was requested")
+        location = (
+            connection.execute(
+                select(asset_locations).where(asset_locations.c.id == location_id).with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if location is None or any(
+            location[key] != value
+            for key, value in (
+                ("asset_id", asset_id),
+                ("storage_id", storage_id),
+                ("relative_path", relative_path),
+            )
+        ):
+            raise RegistryError("Asset location changed during finalization")
+        changed = connection.execute(
+            update(assets)
+            .where(assets.c.id == asset_id, assets.c.state == "staging")
+            .values(
+                state="finalized",
+                byte_size=byte_size,
+                integrity=dict(integrity),
+                updated_at=func.now(),
+            )
+        )
+        if changed.rowcount != 1:
+            raise RegistryError("Staging asset changed during finalization")
+        connection.execute(
+            update(asset_locations)
+            .where(asset_locations.c.id == location_id)
+            .values(
+                availability="available",
+                integrity_status="verified",
+                verification=dict(verification),
+                updated_at=func.now(),
+            )
+        )
 
     def register_location(
         self, connection: Connection, document: Mapping[str, Any]
@@ -1382,4 +1513,6 @@ def _acquisition_record(row: RowMapping) -> AcquisitionRecord:
         owner_boot_id=row["owner_boot_id"],
         owner_pid=row["owner_pid"],
         owner_started_at=row["owner_started_at"],
+        cancellation_requested_at=row["cancellation_requested_at"],
+        cancellation_requested_by=row["cancellation_requested_by"],
     )

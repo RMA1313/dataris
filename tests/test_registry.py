@@ -23,8 +23,9 @@ from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 
 from dataris.acquisition import AcquisitionError, acquire_distribution
-from dataris.asset_registry import AssetRegistry, validate_relative_path
+from dataris.asset_registry import AcquisitionCancelledError, AssetRegistry, validate_relative_path
 from dataris.configuration import load_yaml
+from dataris.execution_owner import ProcessOwner, classify_process_owner
 from dataris.local_storage import (
     StorageAccessError,
     create_staging_file,
@@ -40,6 +41,7 @@ from dataris.registry import (
     RegistryError,
     RegistryValidationError,
     acquisitions,
+    assets,
     dataset_releases,
     dataset_snapshots,
     distributions,
@@ -374,6 +376,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "resume-ignore-range",
             "resume-bad-range",
             "resume-corrupt",
+            "cancel",
         )
     }
     root = tmp_path / "acquisition-root"
@@ -385,6 +388,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
     received_resume_headers: dict[str, list[dict[str, str | None]]] = {}
     transferred_resume: dict[str, int] = {}
     initial_transferred: dict[str, int] = {}
+    cancel_response_release = threading.Event()
+    cancel_content = b"durable cancellation checkpoint\n" * 120_000
+    cancel_ranges: list[str | None] = []
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args) -> None:
@@ -449,6 +455,32 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 if name == "changing" and counts[name] > 1
                 else content
             )
+            if name == "cancel":
+                requested_range = self.headers.get("Range")
+                cancel_ranges.append(requested_range)
+                offset = (
+                    int(requested_range.removeprefix("bytes=").removesuffix("-"))
+                    if requested_range
+                    else 0
+                )
+                response_body = cancel_content[offset:]
+                self.send_response(206 if requested_range else 200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("ETag", '"cancel-stable"')
+                self.send_header("Content-Length", str(len(response_body)))
+                if requested_range:
+                    self.send_header(
+                        "Content-Range",
+                        f"bytes {offset}-{len(cancel_content) - 1}/{len(cancel_content)}",
+                    )
+                self.end_headers()
+                self.wfile.write(response_body[: 1024 * 1024])
+                self.wfile.flush()
+                if not cancel_response_release.wait(timeout=15):
+                    return
+                self.wfile.write(response_body[1024 * 1024 :])
+                self.wfile.flush()
+                return
             if name == "http":
                 self.send_error(404)
                 return
@@ -556,6 +588,163 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
         assert reused["location_id"] == success["location_id"]
         assert reused["dataset_id"] == dataset_id
         assert reused["reused"] is True
+
+        gate = tmp_path / "http-cancellation-checkpoint.json"
+        child_environment = os.environ.copy()
+        child_environment.update(
+            {
+                "DATARIS_DATABASE_SCHEMA": schema,
+                "CANCEL_DISTRIBUTION_ID": str(distribution_ids["cancel"]),
+                "CANCEL_STORAGE_ID": str(storage_id),
+                "DATARIS_GATE_PATH": str(gate),
+            }
+        )
+        child_code = (
+            "import json, os\n"
+            "from pathlib import Path\n"
+            "from uuid import UUID\n"
+            "from sqlalchemy import create_engine\n"
+            "from dataris.acquisition import acquire_distribution\n"
+            "from dataris.asset_registry import AcquisitionCancelledError, AssetRegistry\n"
+            "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
+            "schema_translate_map={None:os.environ['DATARIS_DATABASE_SCHEMA']})\n"
+            "gate=Path(os.environ['DATARIS_GATE_PATH'])\n"
+            "original=AssetRegistry.checkpoint_acquisition\n"
+            "def checkpoint(self, connection, identity, *, checkpoint_key, checkpoint):\n"
+            " result=original(self, connection, identity, checkpoint_key=checkpoint_key, "
+            "checkpoint=checkpoint)\n"
+            " if checkpoint_key == 'http_checkpoint' and checkpoint['offset'] >= 1048576:\n"
+            "  gate.write_text(json.dumps({'acquisition_id':str(identity),"
+            "'offset':checkpoint['offset'],'pid':os.getpid()}), encoding='utf-8')\n"
+            " return result\n"
+            "AssetRegistry.checkpoint_acquisition=checkpoint\n"
+            "try:\n"
+            " acquire_distribution(AssetRegistry(), engine.connect, "
+            "distribution_id=UUID(os.environ['CANCEL_DISTRIBUTION_ID']), "
+            "storage_id=UUID(os.environ['CANCEL_STORAGE_ID']))\n"
+            "except AcquisitionCancelledError:\n"
+            " print(json.dumps({'status':'cancelled','pid':os.getpid()}), flush=True)\n"
+            "else:\n"
+            " raise RuntimeError('acquisition completed without observing cancellation')\n"
+            "engine.dispose()\n"
+        )
+        gate.unlink(missing_ok=True)
+        cancellation_process = subprocess.Popen(
+            [sys.executable, "-u", "-c", child_code],
+            cwd=Path(__file__).resolve().parents[1],
+            env=child_environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.monotonic() + 20
+        while (
+            not gate.exists()
+            and cancellation_process.poll() is None
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        assert gate.exists(), cancellation_process.communicate(timeout=5)
+        child_checkpoint = json.loads(gate.read_text(encoding="utf-8"))
+        with engine.begin() as connection:
+            running = (
+                connection.execute(
+                    select(acquisitions).where(
+                        acquisitions.c.distribution_id == distribution_ids["cancel"],
+                        acquisitions.c.status == "running",
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            assert str(running["id"]) == child_checkpoint["acquisition_id"]
+            assert running["owner_pid"] == child_checkpoint["pid"]
+            first_request = registry.request_acquisition_cancellation(
+                connection, running["id"], uuid4(), datetime.now(UTC)
+            )
+        assert first_request is not None
+        cancel_response_release.set()
+        child_stdout, child_stderr = cancellation_process.communicate(timeout=20)
+        assert cancellation_process.returncode == 0, child_stdout + child_stderr
+        assert json.loads(child_stdout.strip().splitlines()[-1])["status"] == "cancelled"
+        with engine.connect() as connection:
+            cancelled_attempt = registry.get_acquisition(connection, running["id"])
+            assert cancelled_attempt is not None
+            assert cancelled_attempt.status == "cancelled"
+            assert cancelled_attempt.cancellation_requested_at is not None
+            assert cancelled_attempt.owner_pid == child_checkpoint["pid"]
+            assert cancellation_process.poll() is not None
+            assert (
+                classify_process_owner(
+                    ProcessOwner(
+                        cancelled_attempt.owner_host,
+                        cancelled_attempt.owner_boot_id,
+                        cancelled_attempt.owner_pid,
+                        cancelled_attempt.owner_started_at,
+                    )
+                )
+                == "terminated"
+            )
+            checkpoint = cancelled_attempt.response_metadata["http_checkpoint"]
+            assert checkpoint["offset"] == 1024 * 1024
+            assert (
+                checkpoint["partial_sha256"]
+                == hashlib.sha256(cancel_content[: checkpoint["offset"]]).hexdigest()
+            )
+            staging_path = root / ".dataris-staging" / checkpoint["partial_id"]
+            assert staging_path.stat().st_size == checkpoint["offset"]
+            assert (
+                hashlib.sha256(staging_path.read_bytes()).hexdigest()
+                == checkpoint["partial_sha256"]
+            )
+            assert cancelled_attempt.asset_id is None
+        assert counts["cancel"] == 1
+        with engine.begin() as connection:
+            repeated_request = registry.request_acquisition_cancellation(
+                connection,
+                running["id"],
+                uuid4(),
+                datetime.now(UTC),
+            )
+        assert repeated_request is not None
+        assert (
+            repeated_request["cancellation_requested_at"]
+            == first_request["cancellation_requested_at"]
+        )
+        assert counts["cancel"] == 1
+        resumed_cancelled = acquire_distribution(
+            registry,
+            engine.connect,
+            distribution_id=distribution_ids["cancel"],
+            storage_id=storage_id,
+            resume_cancelled=True,
+        )
+        assert counts["cancel"] == 2
+        assert cancel_ranges == [None, "bytes=1048576-"]
+        assert resumed_cancelled["byte_size"] == len(cancel_content)
+        assert resumed_cancelled["sha256"] == hashlib.sha256(cancel_content).hexdigest()
+        print(
+            "HTTP_CANCELLATION_EVIDENCE "
+            + json.dumps(
+                {
+                    "acquisition_id": str(cancelled_attempt.id),
+                    "owner_pid": cancelled_attempt.owner_pid,
+                    "process_state_after_exit": "confirmed_terminated",
+                    "committed_offset": checkpoint["offset"],
+                    "prefix_sha256": checkpoint["partial_sha256"],
+                    "staging_size": checkpoint["offset"],
+                    "http_requests_before_resume": 1,
+                    "explicit_resume_requests": counts["cancel"] - 1,
+                    "authoritative_asset": cancelled_attempt.asset_id,
+                    "resumed_acquisition_id": str(resumed_cancelled["acquisition_id"]),
+                    "resumed_asset_id": str(resumed_cancelled["asset_id"]),
+                    "resumed_sha256": resumed_cancelled["sha256"],
+                    "reservation": "not_applicable_to_standalone_acquisition",
+                    "repeated_request_preserved_timestamp": True,
+                },
+                sort_keys=True,
+            )
+        )
         first_snapshot = acquire_distribution(
             registry,
             engine.connect,
@@ -975,9 +1164,10 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             )
         with engine.connect() as connection:
             attempts = connection.execute(select(acquisitions)).mappings().all()
-            assert len(attempts) == 28
-            assert sum(row["status"] == "succeeded" for row in attempts) == 14
+            assert len(attempts) == 30
+            assert sum(row["status"] == "succeeded" for row in attempts) == 15
             assert sum(row["status"] == "failed" for row in attempts) == 14
+            assert sum(row["status"] == "cancelled" for row in attempts) == 1
             assert all(row["completed_at"] is not None for row in attempts)
             failed_asset_ids = {row["asset_id"] for row in attempts if row["status"] == "failed"}
             assert failed_asset_ids == {None}
@@ -1425,6 +1615,216 @@ def test_storage_lifecycle_replicates_verifies_retries_and_relocates(
     finally:
         engine.dispose()
         base_engine.dispose()
+
+
+@pytest.mark.s3
+def test_s3_acquisition_cancellation_preserves_unregistered_attempt_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    endpoint = os.environ.get("DATARIS_TEST_S3_ENDPOINT")
+    if not endpoint:
+        pytest.skip("requires an explicitly configured disposable S3-compatible endpoint")
+    import boto3
+    from botocore.config import Config
+
+    from dataris.storage_backends import S3StorageBackend
+
+    access_name, secret_name = "DATARIS_TEST_S3_ACCESS", "DATARIS_TEST_S3_SECRET"
+    monkeypatch.setenv(access_name, os.environ.get(access_name, "dataris-test-access"))
+    monkeypatch.setenv(secret_name, os.environ.get(secret_name, "dataris-test-secret"))
+    monkeypatch.setenv("DATARIS_TEMP_STORAGE_ROOT", str(tmp_path / "temporary"))
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        region_name="us-east-1",
+        aws_access_key_id=os.environ[access_name],
+        aws_secret_access_key=os.environ[secret_name],
+        config=Config(s3={"addressing_style": "path"}),
+    )
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    registry = AssetRegistry()
+    dataset_id, source_id, distribution_id, storage_id = (uuid4() for _ in range(4))
+    bucket = f"dataris-acquisition-cancel-{uuid4().hex[:16]}"
+    s3.create_bucket(Bucket=bucket)
+    payload = b"remote cancellation payload with verified content\n"
+    copy_entered = threading.Event()
+    release_copy = threading.Event()
+
+    class PayloadHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("ETag", '"remote-cancel"')
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), PayloadHandler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    endpoint_url = f"http://127.0.0.1:{server.server_port}/payload.bin"
+    root_document = {
+        "contract_version": "1.0",
+        "storage_id": str(storage_id),
+        "type": "object_storage",
+        "role": "preserved_data",
+        "root": {
+            "uri": f"s3://{bucket}/acquisition-cancel",
+            "bucket": bucket,
+            "prefix": "acquisition-cancel",
+            "region": "us-east-1",
+            "endpoint_url": endpoint,
+            "access_key_environment_variable": access_name,
+            "secret_key_environment_variable": secret_name,
+        },
+        "access": {"read": "allowed", "write": "allowed"},
+        "capacity": {"minimum_free_bytes": 0},
+        "availability": "required",
+    }
+    try:
+        with engine.begin() as connection:
+            Registry().register(connection, "dataset", _dataset(str(dataset_id)))
+            Registry().register(
+                connection,
+                "source",
+                {
+                    "contract_version": "1.0",
+                    "id": str(source_id),
+                    "kind": "source",
+                    "name": "Controlled remote acquisition",
+                    "access_locations": [endpoint_url],
+                    "access_method": "direct_http",
+                    "datasets": [{"id": str(dataset_id)}],
+                    "refresh": {"policy": "manual"},
+                    "acquisition_strategy": "full",
+                    "collector": {"name": "test", "version": "1"},
+                    "enabled": True,
+                },
+            )
+            Registry().register_distribution(
+                connection,
+                {
+                    "id": distribution_id,
+                    "dataset_id": dataset_id,
+                    "source_id": source_id,
+                    "access_url": endpoint_url,
+                    "metadata": {},
+                },
+            )
+            registry.register_storage_root(connection, root_document)
+
+        original_write = S3StorageBackend.write_staged
+
+        def delayed_remote_copy(self, relative_path, source, **kwargs):
+            original_copy = self.client.copy_object
+
+            def copy_and_hold_response(**arguments):
+                result = original_copy(**arguments)
+                if arguments.get("Key") == self.key(relative_path):
+                    copy_entered.set()
+                    if not release_copy.wait(timeout=15):
+                        raise TimeoutError("controlled RustFS response gate timed out")
+                return result
+
+            self.client.copy_object = copy_and_hold_response
+            try:
+                return original_write(self, relative_path, source, **kwargs)
+            finally:
+                self.client.copy_object = original_copy
+
+        monkeypatch.setattr(S3StorageBackend, "write_staged", delayed_remote_copy)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            acquisition = pool.submit(
+                acquire_distribution,
+                registry,
+                engine.connect,
+                distribution_id=distribution_id,
+                storage_id=storage_id,
+            )
+            assert copy_entered.wait(timeout=15)
+            with engine.begin() as connection:
+                attempt = (
+                    connection.execute(
+                        select(acquisitions).where(
+                            acquisitions.c.distribution_id == distribution_id,
+                            acquisitions.c.status == "running",
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                registry.request_acquisition_cancellation(
+                    connection, attempt["id"], uuid4(), datetime.now(UTC)
+                )
+            release_copy.set()
+            with pytest.raises(AcquisitionCancelledError):
+                acquisition.result(timeout=20)
+        # The output remains owned by the cancelled attempt and is not accepted as an asset.
+        with engine.connect() as connection:
+            cancelled = registry.get_acquisition(connection, attempt["id"])
+            assert cancelled is not None and cancelled.status == "cancelled"
+            assert cancelled.cancellation_requested_at is not None
+            assert cancelled.owner_pid == os.getpid()
+            assert (
+                classify_process_owner(
+                    ProcessOwner(
+                        cancelled.owner_host,
+                        cancelled.owner_boot_id,
+                        cancelled.owner_pid,
+                        cancelled.owner_started_at,
+                    )
+                )
+                == "active"
+            )
+            attempt_assets = connection.execute(
+                select(assets.c.id, assets.c.state).where(
+                    assets.c.provenance_refs.contains([f"acquisition://{attempt['id']}"])
+                )
+            ).all()
+            assert len(attempt_assets) == 1 and attempt_assets[0].state == "incomplete"
+            attempt_asset_id = attempt_assets[0].id
+            remote_location = registry.list_locations(connection, attempt_asset_id)[0]
+            final_key = f"acquisition-cancel/{remote_location.relative_path}"
+        remote_metadata = s3.head_object(Bucket=bucket, Key=final_key)
+        remote_response = s3.get_object(Bucket=bucket, Key=final_key)
+        remote_body = remote_response["Body"].read()
+        remote_response["Body"].close()
+        assert remote_metadata["ContentLength"] == len(payload)
+        assert remote_body == payload
+        assert hashlib.sha256(remote_body).hexdigest() == hashlib.sha256(payload).hexdigest()
+        print(
+            json.dumps(
+                {
+                    "acquisition_id": str(attempt["id"]),
+                    "owner_pid": attempt["owner_pid"],
+                    "cancelled": cancelled.status,
+                    "process_state": "active_after_worker_return",
+                    "remote_object": final_key,
+                    "remote_size": len(remote_body),
+                    "remote_sha256": hashlib.sha256(remote_body).hexdigest(),
+                    "authoritative_asset": False,
+                    "reservation": "not_applicable_to_standalone_acquisition",
+                },
+                sort_keys=True,
+            )
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+        objects = s3.list_objects_v2(Bucket=bucket).get("Contents", [])
+        if objects:
+            s3.delete_objects(
+                Bucket=bucket,
+                Delete={"Objects": [{"Key": item["Key"]} for item in objects]},
+            )
+        s3.delete_bucket(Bucket=bucket)
 
 
 def test_asset_reuse_registration_and_explicit_location_reconciliation(tmp_path: Path) -> None:

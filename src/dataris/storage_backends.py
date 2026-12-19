@@ -19,6 +19,7 @@ import boto3
 from botocore.config import Config
 
 from dataris.asset_registry import (
+    AcquisitionCancelledError,
     AssetLocationRecord,
     AssetRecord,
     AssetRegistry,
@@ -402,7 +403,13 @@ class S3StorageBackend:
         return FileInspection(digest.hexdigest(), size, datetime.now(UTC))
 
     def write_staged(
-        self, relative_path: str, source, *, max_bytes: int, expected_sha256: str | None = None
+        self,
+        relative_path: str,
+        source,
+        *,
+        max_bytes: int,
+        expected_sha256: str | None = None,
+        cancellation_check=None,
     ) -> FileInspection:
         """Stage under an owned random key, then conditionally create and verify final key."""
         if max_bytes < 0:
@@ -414,6 +421,7 @@ class S3StorageBackend:
         self._verify_conditional_create()
         final_key = self.key(relative_path)
         staging_key = f"{self.prefix + '/' if self.prefix else ''}.dataris-staging/{uuid4()}"
+        staging_confirmed = False
 
         class LimitedReader:
             def __init__(self, wrapped):
@@ -427,7 +435,12 @@ class S3StorageBackend:
                 return block
 
         try:
+            if cancellation_check is not None:
+                cancellation_check()
             self.client.upload_fileobj(LimitedReader(source), self.bucket, staging_key)
+            staging_confirmed = True
+            if cancellation_check is not None:
+                cancellation_check()
             staged = self._inspect_key(staging_key)
             if expected_sha256 is not None and staged.observed_sha256 != expected_sha256:
                 raise StorageAccessError("S3 staged content does not match expected SHA-256")
@@ -440,23 +453,28 @@ class S3StorageBackend:
                 ChecksumAlgorithm="SHA256",
                 IfNoneMatch="*",
             )
+            if cancellation_check is not None:
+                cancellation_check()
             finalized = self.inspect(relative_path)
+            if cancellation_check is not None:
+                cancellation_check()
             if finalized.observed_sha256 != staged.observed_sha256:
                 raise StorageAccessError("S3 final object failed content verification")
             return finalized
-        except StorageAccessError:
+        except (StorageAccessError, AcquisitionCancelledError):
             raise
         except Exception as error:
             raise StorageAccessError(
                 "S3 staged write or non-overwriting finalization failed"
             ) from error
         finally:
-            try:
-                self.client.delete_object(Bucket=self.bucket, Key=staging_key)
-            except Exception as error:
-                LOGGER.warning(
-                    "Owned S3 staging cleanup failed error_type=%s", type(error).__name__
-                )
+            if staging_confirmed:
+                try:
+                    self.client.delete_object(Bucket=self.bucket, Key=staging_key)
+                except Exception as error:
+                    LOGGER.warning(
+                        "Owned S3 staging cleanup failed error_type=%s", type(error).__name__
+                    )
 
     def _verify_conditional_create(self) -> None:
         """Prove conditional PUT and COPY reject overwrites on an owned probe key."""
