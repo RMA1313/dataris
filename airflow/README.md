@@ -2,7 +2,7 @@
 
 ## Disposable integration verification
 
-Airflow integration uses the maintained [verification Compose definition](../deploy/compose.verify.yaml), selected directly rather than overlaid on the permanent deployment. The verifier creates an execution-labeled project, independent PostgreSQL volumes/network and synthetic credentials, validates the resolved Compose configuration, applies registry migrations through `0025`, initializes Airflow metadata, and removes only that execution's resources on success or failure. The default profile runs the synthetic LocalExecutor probe, cooperative cancellation, and Bronze orphan recovery. A selected scenario initializes only its own application state. Browser mode additionally provisions an isolated Keycloak realm and application state, publishing only ephemeral loopback ports for the browser journey. The current `dataris-airflow:3.4.0` image must already be built; the current API image is validated or built from its existing Dockerfile.
+Airflow integration uses the maintained [verification Compose definition](../deploy/compose.verify.yaml), selected directly rather than overlaid on the permanent deployment. The verifier creates an execution-labeled project, independent PostgreSQL volumes/network and synthetic credentials, validates the resolved Compose configuration, applies registry migrations through `0025`, initializes Airflow metadata, and removes only that execution's resources on success or failure. The default profile runs the synthetic LocalExecutor probe, cooperative and forced cancellation, and Bronze orphan recovery. A selected scenario initializes only its own application state. Browser mode additionally provisions an isolated Keycloak realm and application state, publishing only ephemeral loopback ports for the browser journey. Before starting the stack, the verifier compares a SHA-256 identity of every packaged `src/dataris` Python file in `dataris-airflow:3.4.0` with the current source tree. A stale image fails early with instructions to rebuild it using `airflow/Dockerfile`; the verifier does not rebuild or deploy canonical Airflow services.
 
 From the repository root in PowerShell, run the preflight and Airflow acceptance:
 
@@ -18,9 +18,10 @@ Select one Airflow scenario by placing `--scenario` before the mode:
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario probe airflow
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario orphan-recovery airflow
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario cooperative-cancellation airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario forced-cancellation airflow
 ```
 
-The supported scenario names are `probe`, `orphan-recovery`, and `cooperative-cancellation`. Forced cancellation is rejected until its product-specific test is available. The comprehensive default runs all executable scenarios.
+The supported scenario names are `probe`, `orphan-recovery`, `cooperative-cancellation`, and `forced-cancellation`. The forced scenario uses a deterministic Bronze child that ignores SIGTERM, then verifies durable cancellation and terminal settlement. The comprehensive default runs all scenarios.
 
 Analyze DAGs with Airflow 3.4.0 dependencies and a Linux target using the built image:
 

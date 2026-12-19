@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import getpass
+import hashlib
 import importlib.util
 import json
 import os
@@ -198,11 +199,53 @@ def airflow_image_available() -> bool:
     return result.returncode == 0
 
 
+def airflow_image_matches_source(docker: str) -> bool:
+    """Require the image's packaged Bronze application to match current source."""
+    package_root = ROOT / "src" / "dataris"
+    source_files = sorted(package_root.rglob("*.py"))
+    source_identity = hashlib.sha256()
+    for path in source_files:
+        source_identity.update(path.relative_to(package_root).as_posix().encode("utf-8"))
+        source_identity.update(b"\0")
+        source_identity.update(path.read_bytes())
+        source_identity.update(b"\0")
+    expected = source_identity.hexdigest()
+    image_check = "\n".join(
+        (
+            "import hashlib",
+            "import pathlib",
+            "root = pathlib.Path(",
+            "    '/home/airflow/.venvs/dataris/lib/python3.12/site-packages/dataris'",
+            ")",
+            "digest = hashlib.sha256()",
+            "for path in sorted(root.rglob('*.py')):",
+            "    digest.update(path.relative_to(root).as_posix().encode())",
+            "    digest.update(b'\\0')",
+            "    digest.update(path.read_bytes())",
+            "    digest.update(b'\\0')",
+            "print(digest.hexdigest())",
+        )
+    )
+    result = docker_command(
+        docker,
+        [
+            "run",
+            "--rm",
+            "--entrypoint",
+            "/home/airflow/.local/bin/python",
+            "dataris-airflow:3.4.0",
+            "-c",
+            image_check,
+        ],
+    )
+    return result.returncode == 0 and result.stdout.strip() == expected
+
+
 def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
         "from pathlib import Path; import dataris; "
         "revision = Path(dataris.__file__).parent / "
-        "'migrations/versions/0025_durable_cancellation.py'; "
+        "'migrations/versions/0026_processing_cancellation.py'; "
         "assert revision.is_file(), revision; print(revision)"
     )
     result = docker_command(
@@ -746,7 +789,9 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
     return True
 
 
-AIRFLOW_SCENARIOS = frozenset({"probe", "orphan-recovery", "cooperative-cancellation"})
+AIRFLOW_SCENARIOS = frozenset(
+    {"probe", "orphan-recovery", "cooperative-cancellation", "forced-cancellation"}
+)
 
 
 class AirflowScenarioCompleteError(Exception):
@@ -758,11 +803,8 @@ def parse_airflow_scenarios(values: list[str] | None) -> frozenset[str]:
     if not values:
         return AIRFLOW_SCENARIOS
     unknown = set(values) - AIRFLOW_SCENARIOS
-    unavailable = set(values) & {"forced-cancellation"}
     if unknown:
         raise ValueError(f"Unknown Airflow scenario(s): {', '.join(sorted(unknown))}")
-    if unavailable:
-        raise ValueError(f"Airflow scenario is not implemented: {', '.join(sorted(unavailable))}")
     return frozenset(values)
 
 
@@ -864,6 +906,255 @@ def run_cooperative_cancellation(
     raise RuntimeError("Cooperative cancellation did not reach a confirmed terminal state")
 
 
+def run_forced_cancellation(
+    docker: str,
+    project: str,
+    scheduler: str,
+    directory: Path,
+    fixture: dict[str, str],
+    endpoint: str,
+) -> dict[str, str]:
+    """Force-cancel a registered Bronze attempt and verify its durable settlement."""
+    storage = directory / "storage"
+    storage.mkdir(parents=True, exist_ok=True)
+    gate = storage / "bronze-gate"
+    for suffix in ("", ".started", ".child", ".release"):
+        gate.with_suffix(suffix).unlink(missing_ok=True)
+    operation = application_api_request(
+        docker,
+        project,
+        "POST",
+        endpoint + "/bronze",
+        fixture,
+        {"asset_id": fixture["asset_id"]},
+    )
+    operation_id = operation["operation_id"]
+    run_id = operation["airflow_run_id"]
+    (storage / "bronze-gate-operation").write_text(operation_id, encoding="utf-8")
+    (storage / "bronze-gate-mode").write_text("force", encoding="utf-8")
+    expected_run = f"dataris_{uuid.UUID(operation_id).hex}_attempt_1"
+    if operation.get("status") != "queued" or run_id != expected_run:
+        raise RuntimeError(f"Invalid forced-cancellation submission identity: {operation}")
+
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    gate_data: dict[str, str] | None = None
+    while time.monotonic() < deadline:
+        observed = docker_command(
+            docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"]
+        )
+        if observed.returncode == 0:
+            gate_data = json.loads(observed.stdout)
+            started = docker_command(
+                docker, ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate.started"]
+            )
+            child_path = docker_command(
+                docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate.child"]
+            )
+            if gate_data is not None and started.returncode == 0 and child_path.returncode == 0:
+                gate_data["child_pid"] = child_path.stdout.strip()
+                break
+        time.sleep(0.5)
+    if gate_data is None or "child_pid" not in gate_data:
+        raise RuntimeError("Forced Bronze operation did not reach its deterministic child gate")
+    if gate_data is None:
+        raise RuntimeError("Forced Bronze gate data disappeared")
+    gate = gate_data
+    if (
+        gate.get("operation_id") != operation_id
+        or gate.get("attempt") != 1
+        or int(gate["pid"]) <= 0
+        or int(gate["child_pid"]) <= 0
+    ):
+        raise RuntimeError(f"Forced-cancellation gate identity mismatch: {gate}")
+
+    cancel = application_api_request(
+        docker, project, "POST", f"{endpoint}/{operation_id}/cancel", fixture
+    )
+    if cancel.get("cancellation_pending") is not True and cancel.get("status") != "running":
+        raise RuntimeError(f"Durable cancellation intent was not retained pending: {cancel}")
+    operation_path = f"{endpoint}/{operation_id}"
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    terminal: dict[str, str] | None = None
+    task_state_query = (
+        "select state from task_instance where dag_id='dataris_application_bronze' "
+        "and run_id=:'run_id' and task_id='execute_registered_bronze'"
+    )
+    while time.monotonic() < deadline:
+        current = application_api_request(docker, project, "GET", operation_path, fixture)
+        if current.get("status") in {"cancelled", "succeeded", "failed"}:
+            terminal = current
+            break
+        task_state = docker_command(
+            docker,
+            [
+                "exec",
+                "-i",
+                f"{project}-airflow-postgres-1",
+                "psql",
+                "-U",
+                "airflow_verify",
+                "-d",
+                "airflow",
+                "-v",
+                f"run_id={run_id}",
+                "-Atf",
+                "-",
+            ],
+            input_text=task_state_query + ";\n",
+        )
+        if task_state.returncode == 0 and task_state.stdout.strip() in {
+            "failed",
+            "upstream_failed",
+        }:
+            raise RuntimeError(
+                "Forced-cancellation Airflow task failed before application settlement: "
+                f"{task_state.stdout.strip()}; operation remains {current.get('status')}"
+            )
+        time.sleep(0.5)
+    if terminal is None or terminal.get("status") != "cancelled":
+        raise RuntimeError(f"Forced cancellation did not settle cancelled: {terminal}")
+
+    task_state_query = (
+        "select concat(coalesce(state, 'null'), ':', coalesce(try_number::text, 'null')) "
+        "from task_instance where dag_id='dataris_application_bronze' "
+        "and run_id=:'run_id' and task_id='execute_registered_bronze';\n"
+    )
+    task_state = None
+    for _ in range(30):
+        task_state = docker_command(
+            docker,
+            [
+                "exec",
+                "-i",
+                f"{project}-airflow-postgres-1",
+                "psql",
+                "-U",
+                "airflow_verify",
+                "-d",
+                "airflow",
+                "-v",
+                f"run_id={run_id}",
+                "-Atf",
+                "-",
+            ],
+            input_text=task_state_query,
+        )
+        if task_state.returncode == 0 and task_state.stdout.strip().startswith("failed:"):
+            break
+        time.sleep(1)
+    if task_state is None or task_state.returncode or task_state.stdout.strip() != "failed:1":
+        raise RuntimeError(
+            "Forced-cancellation task did not fail once without retry: "
+            f"stdout={task_state.stdout.strip() if task_state else None!r}; "
+            f"stderr={task_state.stderr.strip() if task_state else None!r}"
+        )
+
+    child_pid = int(gate["child_pid"])
+    cli_pid = int(gate["pid"])
+    process_group = cli_pid
+    process_checks = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "/home/airflow/.local/bin/python",
+            "-c",
+            (
+                "from pathlib import Path\n"
+                f"pids=({cli_pid},{child_pid})\n"
+                "bad=[]\n"
+                "for pid in pids:\n"
+                "    path=Path(f'/proc/{pid}/stat')\n"
+                "    stat=path.read_text() if path.exists() else None\n"
+                "    fields=stat[stat.rfind(')')+2:].split() if stat else []\n"
+                "    if fields and fields[0] not in ('Z','X'): bad.append(pid)\n"
+                "assert not bad, bad\n"
+            ),
+        ],
+    )
+    if process_checks.returncode:
+        raise RuntimeError("Forced cancellation did not confirm both owned processes stopped")
+
+    owner_query = f'''import json,sys,uuid
+sys.path.insert(0, "/app/apps/api")
+from dataris.database import DatabaseSettings, create_postgres_engine
+from dataris.configuration import load_yaml
+from dataris.registry import (
+    application_operations, processing_executions, project_storage_reservations,
+    application_operation_checkpoints,
+)
+from sqlalchemy import select
+configuration = load_yaml("/run/config/database.yml")
+engine = create_postgres_engine(DatabaseSettings.from_mapping(configuration["database"]))
+connection = engine.connect()
+operation_id = uuid.UUID("{operation_id}")
+execution_id = uuid.UUID("{gate["execution_id"]}")
+operation = connection.execute(
+    select(application_operations).where(application_operations.c.id == operation_id)
+).mappings().one()
+execution = connection.execute(
+    select(processing_executions).where(processing_executions.c.id == execution_id)
+).mappings().one()
+reservation = connection.execute(
+    select(project_storage_reservations).where(
+        project_storage_reservations.c.operation_id == str(operation_id)
+    )
+).mappings().one()
+checkpoints = connection.execute(
+    select(application_operation_checkpoints).where(
+        application_operation_checkpoints.c.operation_id == operation_id
+    )
+).mappings().all()
+print(json.dumps({{
+    "operation": dict(operation), "execution": dict(execution),
+    "reservation": dict(reservation), "checkpoints": [dict(row) for row in checkpoints],
+}}, default=str))
+connection.close()
+engine.dispose()'''
+    persisted = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", owner_query]
+    )
+    if persisted.returncode:
+        raise RuntimeError(
+            "Could not inspect forced-cancellation persistence evidence: "
+            f"exit={persisted.returncode}; stdout={persisted.stdout.strip()!r}; "
+            f"stderr={persisted.stderr.strip()!r}"
+        )
+    evidence = json.loads(persisted.stdout)
+    op = evidence["operation"]
+    execution = evidence["execution"]
+    reservation = evidence["reservation"]
+    if (
+        op["status"] != "cancelled"
+        or op["cancellation_requested_at"] is None
+        or op["attempt"] != 1
+        or op["airflow_run_id"] != run_id
+        or op["owner_pid"] != int(gate_data["parent_pid"])
+        or execution["status"] != "cancelled"
+        or execution["result"].get("termination") != "SIGTERM_then_SIGKILL"
+        or execution["result"].get("boundary") != "supervised_process_session"
+        or execution["asset_id"] != fixture["asset_id"]
+        or execution["evidence_refs"]
+        or evidence["checkpoints"]
+        or reservation["state"] != "released"
+        or reservation["actual_bytes"] not in (None, 0)
+    ):
+        raise RuntimeError(f"Forced-cancellation durable evidence mismatch: {evidence}")
+    if (storage / "bronze-gate.release").exists():
+        raise RuntimeError("Forced-cancellation gate was unexpectedly released")
+    (storage / "bronze-gate-mode").unlink(missing_ok=True)
+    return {
+        "operation_id": operation_id,
+        "airflow_run_id": run_id,
+        "execution_id": gate["execution_id"],
+        "task_pid": str(gate["parent_pid"]),
+        "cli_pid": str(cli_pid),
+        "child_pid": str(child_pid),
+        "process_group": str(process_group),
+        "reservation_id": str(reservation["id"]),
+    }
+
+
 def airflow_stack(
     execution_id: str,
     *,
@@ -877,6 +1168,14 @@ def airflow_stack(
         return 2
     if not airflow_image_available():
         print("Build dataris-airflow:3.4.0 before running this profile.", file=sys.stderr)
+        return 2
+    if not airflow_image_matches_source(docker):
+        print(
+            "The existing dataris-airflow:3.4.0 image does not contain the current "
+            "src/dataris application source. Rebuild it with the repository's Airflow "
+            "Dockerfile before running Airflow integration verification.",
+            file=sys.stderr,
+        )
         return 2
     api_image = docker_command(docker, ["image", "inspect", "dataris-api:0.1.0"])
     if api_image.returncode or not airflow_api_image_ready(docker):
@@ -933,7 +1232,7 @@ def airflow_stack(
             )
             if migrate_result.returncode:
                 raise RuntimeError(
-                    f"Registry migration to 0025 failed: {migrate_result.stderr.strip()}"
+                    f"Registry migration to 0026 failed: {migrate_result.stderr.strip()}"
                 )
             print(f"Registry migration command completed: {migrate_result.stdout.strip()}")
             started = airflow_compose_command(
@@ -1035,7 +1334,7 @@ def airflow_stack(
                     "select version_num from public.dataris_alembic_version",
                 ],
             )
-            if migrated.returncode or migrated.stdout.strip() != "0025_durable_cancellation":
+            if migrated.returncode or migrated.stdout.strip() != "0026_processing_cancellation":
                 raise RuntimeError(
                     "Registry revision verification failed: "
                     f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
@@ -1122,7 +1421,8 @@ def airflow_stack(
             if not dag_ready:
                 raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
             needs_bronze = bool(
-                selected_scenarios & {"orphan-recovery", "cooperative-cancellation"}
+                selected_scenarios
+                & {"orphan-recovery", "cooperative-cancellation", "forced-cancellation"}
             )
             if needs_bronze:
                 unpaused = docker_command(
@@ -1150,6 +1450,24 @@ def airflow_stack(
                     f"Cooperative cancellation: operation {cancel_operation['operation_id']}; "
                     f"attempt 1; Airflow run {cancel_operation['airflow_run_id']}; "
                     "persisted cancelled."
+                )
+            if airflow_scenario_requested(selected_scenarios, "forced-cancellation"):
+                forced = run_forced_cancellation(
+                    docker,
+                    project,
+                    scheduler,
+                    directory,
+                    fixture,
+                    cancellation_endpoint,
+                )
+                print(
+                    "Forced cancellation confirmed: "
+                    f"operation {forced['operation_id']}; attempt 1; "
+                    f"Airflow run {forced['airflow_run_id']}; processing execution "
+                    f"{forced['execution_id']}; task PID {forced['task_pid']}; "
+                    f"CLI PID {forced['cli_pid']}; child PID {forced['child_pid']}; "
+                    f"process group {forced['process_group']}; reservation "
+                    f"{forced['reservation_id']} released once."
                 )
             if not airflow_scenario_requested(selected_scenarios, "orphan-recovery"):
                 print("Selected Airflow scenario(s) completed.")

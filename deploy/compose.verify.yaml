@@ -171,7 +171,7 @@ services:
     image: dataris-api:0.1.0
     labels: *verify-labels
     entrypoint: ["alembic"]
-    command: ["-c", "/run/config/alembic.ini", "upgrade", "0025"]
+    command: ["-c", "/run/config/alembic.ini", "upgrade", "0026"]
     environment:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_DATABASE_SCHEMA: public

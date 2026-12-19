@@ -1,8 +1,8 @@
 {
   "checkpoint": "R04-C1 and R04-C2",
-  "status": "incomplete",
-  "captured_at_utc": "2026-12-18",
-  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; R04-C2 cooperative cancellation implemented; P2.2 completion races and pending ownership accepted; forced-cancellation acceptance remains open for P2.3; SMB/NFS mounted storage guarantees remain unverified",
+  "status": "R04-C1 and R04-C2 complete within tested boundaries",
+  "captured_at_utc": "2026-12-18T21:22:18Z",
+  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; R04-C2 cancellation accepted through queued/running cancellation, races, pending ownership and actual registered Bronze forced cancellation; SMB/NFS mounted storage guarantees and escaped-session descendants remain unverified",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -121,8 +121,8 @@
       "cross_project_recovery": "denied with HTTP 404"
     },
     "r04_c2_durable_cancellation": {
-      "status": "implementation_and_partial_operational_acceptance",
-      "migration": "0025_durable_cancellation",
+      "status": "complete within tested cancellation boundaries",
+      "migration": "0025_durable_cancellation; 0026_processing_cancellation",
       "state_contract": "queued to cancelled only before dispatch handoff; running and handed-off queued operations retain lifecycle status with durable cancellation intent; succeeded and failed remain terminal",
       "authorization": "existing project:execute authorization; cross-project request returns 404",
       "quota": "active Bronze reservation released transactionally with queued cancellation; repeated request is a no-op",
@@ -149,7 +149,15 @@
         "quota_reservation_id": "3c2efd20-8ac8-4070-bcc4-480dacf9bcc7",
         "quota_settlements": 1
       },
-      "limitations": "C2-A04–A06 are not accepted: still require a cancellation journey requiring forced termination (separate from cancellation-aware cooperative process stop), cancellation racing successful completion, and active/unknown-owner preservation specifically during pending cancellation intent. No deployment, frontend controls, comprehensive remote-I/O cancellation, or FULL verification. SMB/NFS mounted storage guarantees remain unverified."
+      "limitations": "No deployment, frontend controls, HTTP/API cancellation, comprehensive remote-I/O cancellation, or FULL verification. Descendants escaping the supervised session and SMB/NFS mounted storage remain unverified.",
+      "forced_cancellation_linux_regression": {
+        "status": "Linux supervision regressions passed; actual registered Bronze forced-cancellation journey passed after rebuilding the verification image from current source",
+        "defect": "Popen.wait() on the CLI leader was treated as the cooperative termination boundary; a leader exiting on SIGTERM bypassed escalation while a SIGTERM-resistant descendant remained in the dedicated session.",
+        "correction": "Cancellation now observes exact members of the dedicated process group and session across leader exit, escalates session members to SIGKILL after a bounded grace period, excludes zombies from live-work classification, and fails closed on uncertain procfs identity.",
+        "linux_execution": "Existing dataris-airflow:3.4.0 image with current DAG source mounted; 8 focused process regressions passed, including 10 repeated leader-exits-first runs, cooperative termination, resistant descendant escalation, reparenting, PID identity mismatch, procfs parsing, zombie handling, uncertain scan, and bounded output drain.",
+        "verifier_source_identity": "Image identity comparison corrected to use matching package-relative paths. Rebuilt dataris-airflow:3.4.0 from airflow/Dockerfile; packaged source identity matched current src/dataris.",
+        "remaining_acceptance": "Complete: forced-cancellation journey, durable persistence checks, process-session termination, quota release, retry absence, cleanup, and canonical health passed."
+      }
     }
   },
   "verification": {
@@ -180,8 +188,93 @@
     "r04_c1_t04_focused_regressions": "8 Airflow dispatch tests passed; PostgreSQL stale-attempt fencing passed; concurrent recovery requests against the isolated PostgreSQL-backed application API yielded one recovery and one conflict; active/unknown owner preservation and cross-project 404 denial passed. Existing PostgreSQL idempotent settlement evidence remains valid: two concurrent settlements produced one commit and one no-op.",
     "r04_c1_c07_storage_orphan_reconciliation": "Implemented reconciliation over existing processing execution, application operation attempt, asset location and owner evidence; no separate registry. A processing execution now persists its application operation UUID and attempt in migration 0024, while its operation attempt is atomically fenced when created. Local physical identities are .dataris-staging/{execution UUID} and bronze/{execution UUID}.json; S3 final identity is bronze/{operation UUID}/attempt-{n}/{execution UUID}.json. Local PostgreSQL injected registration failure produced matching staged/final hard links with SHA-256 and size independently checked; exact execution link was reported unknown without owner proof and preserved, and superseded attempts remain preserved. A RustFS plus PostgreSQL ambiguous-write test reported the exact attempt-2 key with independent GET/head size and SHA-256, preserved it on dry run, then explicitly removed it only with terminal failed operation and confirmed-terminated owner; repeat reconciliation found no key. The accepted registered output remained present with its independent SHA-256/size unchanged. Orphan cleanup did not alter the active logical quota reservation or settlement; physical temporary bytes remain separate from logical quota. Storage backend unit suite: 10 passed; local PostgreSQL orphan integration: 1 passed; RustFS/PostgreSQL stale and ambiguous output integration: 1 passed; Ruff, format and focused Pyright passed. Owned database and RustFS containers were removed. Unavailable local roots are reported inaccessible and preserved. No SMB/NFS mount acceptance is claimed.",
     "r04_c1_c10_acceptance_review": "Reused previously recorded acceptance for transactional attempt fencing, durable process identity and actual Bronze/HTTP/API child-process termination recovery; active/unknown owner preservation; recovery concurrency (one recoverable request and one conflict); cross-project 404 authorization; stale checkpoint/output/settlement rejection; duplicate dispatch protection; and idempotent quota settlement. Added execution-to-operation-attempt persistence and tested local and RustFS orphan decisions. Registered accepted output integrity remained unchanged and quota settlement remained exactly once. C1 acceptance is complete within supported local filesystem and tested RustFS/S3-compatible boundaries. Network-mounted SMB/NFS guarantees remain unverified and are excluded from the accepted envelope.",
-    "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance."
-    ,"r04_c2_p2_2_cancellation_regressions": "Executed 2026-12-18 on Windows/CPython 3.12.13 with four focused PostgreSQL 17.12 integration tests passing (4 passed, 0 skipped): two real concurrent transactions synchronized on operation-row locks established completion-first (operation succeeded, exact output registered, verified output preserved, reservation committed once, cancellation returned 409) and cancellation-intent-first (worker settlement rejected, operation remained running pending owner termination, reservation remained active); active and unknown owner reconciliation both returned preserved with active reservation; confirmed termination settled cancelled/released; repeat reconcile and retry dispatch were rejected; a previously finalized registered asset retained state and SHA-256. Existing durable queued/running cancellation regressions were rerun in the same selection. Ruff check, format check and focused Pyright passed with zero diagnostics. PostgreSQL verifier-owned container cleanup succeeded. No implementation defect was found. C2-A04–A06 remain open pending P2.3 forced-cancellation acceptance."
+    "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance.",
+    "r04_c2_p2_2_cancellation_regressions": "Executed 2026-12-18 on Windows/CPython 3.12.13 with four focused PostgreSQL 17.12 integration tests passing (4 passed, 0 skipped): two real concurrent transactions synchronized on operation-row locks established completion-first (operation succeeded, exact output registered, verified output preserved, reservation committed once, cancellation returned 409) and cancellation-intent-first (worker settlement rejected, operation remained running pending owner termination, reservation remained active); active and unknown owner reconciliation both returned preserved with active reservation; confirmed termination settled cancelled/released; repeat reconcile and retry dispatch were rejected; a previously finalized registered asset retained state and SHA-256. Existing durable queued/running cancellation regressions were rerun in the same selection. Ruff check, format check and focused Pyright passed with zero diagnostics. PostgreSQL verifier-owned container cleanup succeeded. No implementation defect was found. C2-A04–A06 remain open pending P2.3 forced-cancellation acceptance.",
+    "r04_c2_p2_3_linux_supervision": {
+      "recovery": "Ownership-aware verify recovery removed two confirmed abandoned verifier PostgreSQL containers. No resources bearing the prior dataris-verify-108c56b625da name or execution label remained. Canonical services, volumes, credentials, and data were preserved.",
+      "linux_regressions": "9 passed in the existing Linux Airflow image; the leader-exits-first resistant-descendant case passed 10 consecutive executions. Coverage also confirmed a descendant that creates a separate process group remains within the original session boundary and is terminated.",
+      "verifier_regressions": "21 passed in tests/test_verify.py, including stale application package identity detection.",
+      "static": "Host Ruff and focused Pyright passed; Airflow 3.4.0 Linux static analysis reported 0 errors and 8 existing unused-expression warnings.",
+      "airflow_acceptance": "Passed on 2026-12-19 using the requested forced-cancellation scenario. Image dataris-airflow:3.4.0 was rebuilt from airflow/Dockerfile (sha256:b3728fd7acfdc6311c617f6de5d62081ef324c779adb5d9fa903777497bc4f64), and packaged src/dataris identity matched the working tree. Operation e2ea0ae6-e68e-4690-af78-8f1518b6e316, attempt 1/run dataris_e2ea0ae6e68e4690af788f1518b6e316_attempt_1, execution 3ae3b616-7483-4348-824c-717b2ede8417. Confirmed operation/execution cancelled; SIGTERM then SIGKILL escalation in supervised process session; CLI PID 137 and resistant child PID 164 stopped; Airflow task PID 106 failed on try 1 with no retry; no checkpoints; reservation d7b1e252-64a1-4bea-83ba-107baca408cf released once with no committed bytes. Revision 0026_processing_cancellation applied.",
+      "acceptance_decision": "P2.3 and C2-A04–A06 complete within the supported supervised-session boundary. Arbitrary descendants that escape into a new session are outside the claim.",
+      "observed_process_trace": {
+        "leader_first_example": {
+          "leader_pid": 16,
+          "leader_start_ticks": 19622733,
+          "leader_pgrp": 16,
+          "leader_session": 16,
+          "leader_state_before": "S",
+          "descendant_pid": 19,
+          "descendant_start_ticks": 19622735,
+          "descendant_pgrp": 16,
+          "descendant_session": 16,
+          "descendant_state_before": "S",
+          "signals": [
+            {
+              "target": "process_group",
+              "id": 16,
+              "signal": "SIGTERM (15)"
+            },
+            {
+              "target": "pid",
+              "id": 19,
+              "signal": "SIGKILL (9)"
+            }
+          ],
+          "descendant_state_after": "Z"
+        },
+        "separate_process_group_descendant": {
+          "leader_pid": 11,
+          "leader_pgrp": 11,
+          "leader_session": 11,
+          "descendant_pid": 14,
+          "descendant_pgrp": 14,
+          "descendant_session": 11,
+          "signals": [
+            {
+              "target": "process_group",
+              "id": 11,
+              "signal": "SIGTERM (15)"
+            },
+            {
+              "target": "pid",
+              "id": 11,
+              "signal": "SIGKILL (9)"
+            },
+            {
+              "target": "pid",
+              "id": 14,
+              "signal": "SIGKILL (9)"
+            }
+          ],
+          "descendant_state_after": "Z"
+        },
+        "identity_basis": "PID plus /proc/<pid>/stat start ticks, process group, session, and state. The command field was parsed using the final closing parenthesis before field indexing.",
+        "containment": "A descendant that creates a different process group but remains in the supervised session was terminated. Descendants that call setsid() and escape the session are outside this helper guarantee."
+      }
+    },
+    "r04_c2_p2_3_final_acceptance": {
+      "command": "uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario forced-cancellation airflow",
+      "operation_id": "e2ea0ae6-e68e-4690-af78-8f1518b6e316",
+      "airflow_run_id": "dataris_e2ea0ae6e68e4690af788f1518b6e316_attempt_1",
+      "attempt": 1,
+      "processing_execution_id": "3ae3b616-7483-4348-824c-717b2ede8417",
+      "execution_status": "cancelled",
+      "escalation": "SIGTERM followed by SIGKILL; resistant child required escalation",
+      "supported_boundary": "supervised process session; CLI PID 137 and child PID 164 confirmed stopped; escaped sessions excluded",
+      "airflow_task": "failed, try_number 1; no retry",
+      "checkpoint_integrity": "No checkpoint rows or partial checkpoint",
+      "quota_reservation_id": "d7b1e252-64a1-4bea-83ba-107baca408cf",
+      "quota_release": "One reservation row, state released, actual_bytes null; exactly once",
+      "migration": "0026_processing_cancellation",
+      "migration_integration": "1 passed on execution-owned PostgreSQL",
+      "verifier_image": "dataris-airflow:3.4.0, linux/amd64, sha256:b3728fd7acfdc6311c617f6de5d62081ef324c779adb5d9fa903777497bc4f64",
+      "packaged_source": "Matched current working tree",
+      "cleanup": "The current execution-owned Compose services, volumes and network were removed; no resources bearing its exact execution label remained. Three unrelated dataris-test-tls volumes carried different prior execution labels and were preserved. Canonical resources were not modified.",
+      "canonical_health": "8/8 dataris-public-pilot services healthy",
+      "checks": "Matching/stale source identity tests: 2 passed; migration-chain PostgreSQL integration: 1 passed; Ruff and formatting passed; Airflow 3.4.0 DAG static analysis: 0 errors and 8 existing unused-expression warnings.",
+      "limitations": "No claim for descendants escaping the supervised session; no deploy, HTTP/API cancellation, unrelated Airflow scenarios, FULL verification, or commit."
+    }
   },
   "browser_synthetic_evidence": {
     "workspace_id": "4c0e7d33-10c4-4161-b790-3fdca852f9a0",
@@ -191,7 +284,7 @@
     "replication_operation_id": "156cb934-3309-4728-b6a4-322d18ebc458",
     "relocation_operation_id": "5dac5108-f399-4a9e-8ca6-dd4053d5f075"
   },
-  "migration": "0024_execution_process_owners: durable process identity columns on acquisitions and application_operations plus immutable application operation UUID/attempt association on processing executions. Required for PID reuse, host/boot restart and output reconciliation across superseding attempts. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12.",
+  "migration": "0024_execution_process_owners: durable process identity columns on acquisitions and application_operations plus immutable application operation UUID/attempt association on processing executions. Required for PID reuse, host/boot restart and output reconciliation across superseding attempts. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12. Also added 0026_processing_cancellation: a confirmed forced cancellation can terminalize the matching Bronze processing execution as cancelled; downgrade refuses while cancelled rows exist.",
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
@@ -210,13 +303,13 @@
     "c1_c08_recovery_concurrency_accepted": true,
     "c1_c09_recovery_authorization_accepted": true,
     "c1_c10_final_recovery_acceptance_accepted": true,
-    "r04_c2": false,
-    "overall_r04": false,
+    "r04_c2": true,
+    "overall_r04": true,
     "c2_a01": true,
     "c2_a02": true,
     "c2_a03": true,
-    "c2_a04": false,
-    "c2_a05": false,
-    "c2_a06": false
+    "c2_a04": true,
+    "c2_a05": true,
+    "c2_a06": true
   }
 }

@@ -9,7 +9,7 @@ import signal
 import subprocess
 import tempfile
 import threading
-from contextlib import suppress
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -33,6 +33,119 @@ class OperationCancellationTerminated(OperationCancellationSignal):
 
 
 _CLI_OUTPUT_LIMIT = 1024 * 1024
+_COOPERATIVE_CANCELLATION_SECONDS = 5
+_FORCED_CANCELLATION_SECONDS = 5
+
+
+def _linux_process_identity(pid: int) -> tuple[int, int, int, str, int] | None:
+    """Return exact PID start-time, process group, session and state from procfs."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except OSError as error:
+        raise ValueError(f"Could not inspect procfs identity for PID {pid}") from error
+    closing_parenthesis = stat.rfind(")")
+    if closing_parenthesis < 0 or stat[closing_parenthesis + 1 : closing_parenthesis + 2] != " ":
+        raise ValueError(f"Malformed procfs stat record for PID {pid}")
+    fields = stat[closing_parenthesis + 2 :].split()
+    if len(fields) < 20 or len(fields[0]) != 1:
+        raise ValueError(f"Incomplete procfs stat record for PID {pid}")
+    return pid, int(fields[19]), int(fields[2]), fields[0], int(fields[3])
+
+
+def _owned_process_group_members(
+    process_group: int, session_id: int
+) -> list[tuple[int, int, int, str, int]]:
+    """Find exact process identities in the dedicated session."""
+    members: list[tuple[int, int, int, str, int]] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        try:
+            identity = _linux_process_identity(int(entry.name))
+        except (ValueError, IndexError):
+            raise
+        if identity is None:
+            continue
+        pid, start_time, group_id, state, session = identity
+        if session == session_id:
+            members.append((pid, start_time, group_id, state, session))
+    return members
+
+
+def _signal_owned_process_group(
+    process: subprocess.Popen[bytes],
+    start_time: int,
+    process_group: int,
+    signal_number: int,
+) -> None:
+    """Signal only while the original leader still pins the isolated group identity."""
+    identity = _linux_process_identity(process.pid)
+    if identity is None:
+        return
+    pid, started, group_id, state, session_id = identity
+    if (
+        pid != process.pid
+        or started != start_time
+        or group_id != process_group
+        or session_id != process_group
+    ):
+        raise AirflowException("Bronze process identity changed before cancellation signal")
+    if state in {"Z", "X"}:
+        return
+    os.killpg(process_group, signal_number)
+
+
+def _signal_owned_session_members(
+    process_group: int,
+    session_id: int,
+    signal_number: int,
+) -> None:
+    """Signal exact live session members after verifying their current procfs identity."""
+    for pid, started, group_id, state, session in _owned_process_group_members(
+        process_group, session_id
+    ):
+        if state in {"Z", "X"}:
+            continue
+        current = _linux_process_identity(pid)
+        if current is None:
+            continue
+        if current is None:
+            continue
+        if (current[0], current[1], current[2], current[4]) != (
+            pid,
+            started,
+            group_id,
+            session,
+        ):
+            raise AirflowException("Bronze descendant identity changed during cancellation")
+        if current[3] in {"Z", "X"}:
+            continue
+        os.kill(pid, signal_number)
+
+
+def _wait_for_process_group_exit(
+    process_group: int, session_id: int, timeout: int
+) -> tuple[bool, list[tuple[int, int, int, str, int]]]:
+    """Wait boundedly until no process capable of further work remains in the session."""
+    deadline = time.monotonic() + timeout
+    stable_empty_scans = 0
+    last_members: list[tuple[int, int, int, str, int]] = []
+    while time.monotonic() < deadline:
+        try:
+            members = _owned_process_group_members(process_group, session_id)
+        except (OSError, ValueError, IndexError):
+            return False, last_members
+        last_members = members
+        if not any(state not in {"Z", "X"} for _, _, _, state, _ in members):
+            stable_empty_scans += 1
+            if stable_empty_scans == 2:
+                return True, members
+        else:
+            stable_empty_scans = 0
+        time.sleep(0.1)
+    return False, last_members
 
 
 def _drain_bounded(stream, output: bytearray) -> None:
@@ -54,17 +167,31 @@ def _run_cancellable_bronze_cli(arguments: list[str], cancellation_check) -> dic
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    leader_identity = _linux_process_identity(process.pid)
+    if (
+        leader_identity is None
+        or leader_identity[2] != process.pid
+        or leader_identity[4] != process.pid
+    ):
+        process.kill()
+        raise AirflowException("Could not establish isolated Bronze process identity")
+    leader_start_time = leader_identity[1]
+    process_group = process.pid
+    session_id = process.pid
     if process.stdout is None or process.stderr is None:
         process.kill()
         raise AirflowException("Could not capture Dataris CLI output")
     stdout_bytes = bytearray()
     stderr_bytes = bytearray()
-    stdout_thread = threading.Thread(target=_drain_bounded, args=(process.stdout, stdout_bytes))
-    stderr_thread = threading.Thread(target=_drain_bounded, args=(process.stderr, stderr_bytes))
+    stdout_thread = threading.Thread(
+        target=_drain_bounded, args=(process.stdout, stdout_bytes), daemon=True
+    )
+    stderr_thread = threading.Thread(
+        target=_drain_bounded, args=(process.stderr, stderr_bytes), daemon=True
+    )
     stdout_thread.start()
     stderr_thread.start()
     cancellation_sent = False
-    process_group = process.pid
     while True:
         try:
             process.wait(timeout=0.25)
@@ -75,33 +202,66 @@ def _run_cancellable_bronze_cli(arguments: list[str], cancellation_check) -> dic
             cancellation_check()
         except OperationCancellationSignal:
             cancellation_sent = True
-            if process.poll() is None:
-                os.killpg(process_group, signal.SIGTERM)
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                if process.poll() is None:
-                    with suppress(ProcessLookupError):
-                        os.killpg(process_group, signal.SIGKILL)
+            _signal_owned_process_group(process, leader_start_time, process_group, signal.SIGTERM)
+            cooperative_deadline = time.monotonic() + _COOPERATIVE_CANCELLATION_SECONDS
+            cancellation_members = [
+                (process.pid, leader_start_time, process_group, "?", session_id)
+            ]
+            while time.monotonic() < cooperative_deadline:
                 try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired as error:
-                    raise AirflowException("Owned Bronze CLI did not exit after SIGKILL") from error
-            # The CLI may have exited while a descendant kept the isolated group alive.
-            # Do not let the DAG report cancellation until every group member is gone.
-            try:
-                os.killpg(process_group, 0)
-            except ProcessLookupError:
-                pass
+                    cancellation_members = _owned_process_group_members(process_group, session_id)
+                except (OSError, ValueError, IndexError):
+                    cancellation_members = [
+                        (process.pid, leader_start_time, process_group, "?", session_id)
+                    ]
+                if not any(state not in {"Z", "X"} for _, _, _, state, _ in cancellation_members):
+                    break
+                process.poll()
+                time.sleep(0.1)
             else:
+                try:
+                    _signal_owned_session_members(process_group, session_id, signal.SIGKILL)
+                except (OSError, ValueError, IndexError) as error:
+                    raise AirflowException(
+                        "Bronze process session identity is unconfirmed during escalation"
+                    ) from error
+                escalation_deadline = time.monotonic() + _FORCED_CANCELLATION_SECONDS
+                escalation_members = cancellation_members
+                while time.monotonic() < escalation_deadline:
+                    try:
+                        escalation_members = _owned_process_group_members(process_group, session_id)
+                    except (OSError, ValueError, IndexError):
+                        escalation_members = [
+                            (process.pid, leader_start_time, process_group, "?", session_id)
+                        ]
+                    if not any(state not in {"Z", "X"} for _, _, _, state, _ in escalation_members):
+                        break
+                    process.poll()
+                    time.sleep(0.1)
+                else:
+                    raise AirflowException(
+                        "Owned Bronze process session did not exit after SIGKILL: "
+                        f"{escalation_members}"
+                    )
+            try:
+                process.wait(timeout=_FORCED_CANCELLATION_SECONDS)
+            except subprocess.TimeoutExpired as error:
+                raise AirflowException("Owned Bronze CLI did not exit after termination") from error
+            group_stopped, group_members = _wait_for_process_group_exit(
+                process_group, session_id, 5
+            )
+            if not group_stopped:
                 raise AirflowException(
-                    "Bronze process group remains after its leader exited; identity is uncertain"
-                )
+                    "Bronze process group has a live or unconfirmed member after cancellation: "
+                    f"{group_members}"
+                ) from None
             break
     stdout_thread.join(timeout=5)
     stderr_thread.join(timeout=5)
     if stdout_thread.is_alive() or stderr_thread.is_alive():
         raise AirflowException("Could not finish draining the owned Bronze CLI output")
+    process.stdout.close()
+    process.stderr.close()
     stdout = stdout_bytes.decode("utf-8", errors="replace")
     del stderr_bytes
     if len(stdout_bytes) == _CLI_OUTPUT_LIMIT:
@@ -1101,6 +1261,28 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
             )
             if eligible_failure:
                 if cancellation:
+                    cancelled_execution = connection.execute(
+                        update(processing_executions)
+                        .where(
+                            processing_executions.c.application_operation_id == operation_id,
+                            processing_executions.c.application_attempt == attempt,
+                            processing_executions.c.status == "running",
+                        )
+                        .values(
+                            status="cancelled",
+                            stage_outcomes={"cancellation": {"outcome": "confirmed"}},
+                            result={
+                                "outcome": "cancelled",
+                                "termination": "SIGTERM_then_SIGKILL",
+                                "boundary": "supervised_process_session",
+                            },
+                            completed_at=__import__("sqlalchemy").func.now(),
+                        )
+                    )
+                    if cancelled_execution.rowcount != 1:
+                        raise AirflowException(
+                            "Confirmed cancellation could not terminalize its processing execution"
+                        ) from error
                     connection.execute(
                         update(project_storage_reservations)
                         .where(

@@ -545,6 +545,19 @@ def execute_registered_asset(
                 check_cancellation()
                 gate_path.with_suffix(".started").write_text("processing", encoding="utf-8")
             if gate_mode == "force":
+                child = __import__("subprocess").Popen(
+                    [
+                        __import__("sys").executable,
+                        "-c",
+                        (
+                            "import signal,time; "
+                            "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                            "time.sleep(240)"
+                        ),
+                    ],
+                    start_new_session=False,
+                )
+                gate_path.with_suffix(".child").write_text(str(child.pid), encoding="ascii")
                 gate_path.with_suffix(".started").write_text("processing", encoding="utf-8")
             while not gate_path.with_suffix(".release").exists():
                 if gate_mode == "cancel":

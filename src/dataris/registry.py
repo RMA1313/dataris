@@ -787,7 +787,7 @@ processing_executions = Table(
     Column("completed_at", DateTime(timezone=True), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
-        "status IN ('running', 'succeeded', 'failed')",
+        "status IN ('running', 'succeeded', 'failed', 'cancelled')",
         name="ck_processing_executions_status",
     ),
     CheckConstraint(

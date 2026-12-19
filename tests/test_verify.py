@@ -214,16 +214,12 @@ def test_airflow_scenario_selector_accepts_independent_selection() -> None:
     assert verify.parse_airflow_scenarios(["cooperative-cancellation"]) == {
         "cooperative-cancellation"
     }
+    assert verify.parse_airflow_scenarios(["forced-cancellation"]) == {"forced-cancellation"}
 
 
 def test_airflow_scenario_selector_rejects_unknown_scenario() -> None:
     with pytest.raises(ValueError, match="Unknown Airflow scenario"):
         verify.parse_airflow_scenarios(["orphan-recovery", "unknown"])
-
-
-def test_airflow_scenario_selector_rejects_unimplemented_scenarios() -> None:
-    with pytest.raises(ValueError, match="forced-cancellation"):
-        verify.parse_airflow_scenarios(["forced-cancellation"])
 
 
 def test_airflow_probe_selection_does_not_initialize_bronze_state(
@@ -235,7 +231,12 @@ def test_airflow_probe_selection_does_not_initialize_bronze_state(
     def initialize(name: str) -> None:
         calls.append(name)
 
-    for scenario in ("probe", "orphan-recovery", "cooperative-cancellation"):
+    for scenario in (
+        "probe",
+        "orphan-recovery",
+        "cooperative-cancellation",
+        "forced-cancellation",
+    ):
         if verify.airflow_scenario_requested(selected, scenario):
             initialize(scenario)
     assert calls == ["probe"]
@@ -246,7 +247,57 @@ def test_airflow_default_selection_remains_comprehensive() -> None:
         "probe",
         "orphan-recovery",
         "cooperative-cancellation",
+        "forced-cancellation",
     }
+
+
+def test_airflow_image_source_identity_detects_stale_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "dataris"
+    package.mkdir()
+    (package / "__init__.py").write_text("VERSION = 'image'\n", encoding="utf-8")
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    source_package = tmp_path / "src" / "dataris"
+    source_package.mkdir(parents=True)
+    (source_package / "__init__.py").write_text("VERSION = 'source'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=__import__("hashlib").sha256(b"__init__.py\0VERSION = 'image'\n\0").hexdigest(),
+            stderr="",
+        ),
+    )
+    assert not verify.airflow_image_matches_source("docker")
+
+
+def test_airflow_image_source_identity_accepts_matching_package(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    package = tmp_path / "dataris"
+    package.mkdir()
+    source_package = tmp_path / "src" / "dataris"
+    source_package.mkdir(parents=True)
+    content = "VERSION = 'same'\n"
+    (package / "__init__.py").write_text(content, encoding="utf-8")
+    (source_package / "__init__.py").write_text(content, encoding="utf-8")
+    monkeypatch.setattr(verify, "ROOT", tmp_path)
+    image_digest = __import__("hashlib").sha256()
+    image_digest.update(b"__init__.py\0")
+    image_digest.update((package / "__init__.py").read_bytes())
+    image_digest.update(b"\0")
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=image_digest.hexdigest(),
+            stderr="",
+        ),
+    )
+    assert verify.airflow_image_matches_source("docker")
 
 
 def test_selected_scenario_failure_is_not_converted_to_success(
