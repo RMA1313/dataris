@@ -228,6 +228,33 @@ class ProcessSupervisionTests(TestCase):
     def test_cooperative_leader_and_child_termination(self):
         self.run_cancellation("cooperative")
 
+    def test_cooperative_cancellation_preserves_cli_stderr_diagnostics(self):
+        self.linux_only()
+        original_which = shutil.which
+        with TemporaryDirectory() as temporary:
+            cli = Path(temporary) / "dataris"
+            cli.write_text(
+                f"#!{sys.executable}\nimport sys\n"
+                "sys.stderr.write('synthetic CLI failure detail\\n')\n"
+                "sys.exit(23)\n",
+                encoding="utf-8",
+            )
+            cli.chmod(0o755)
+            registered_dataset["shutil"].which = lambda _: str(cli)
+
+            def cancellation_check():
+                raise registered_dataset["OperationCancellationSignal"]()
+
+            try:
+                with self.assertRaises(
+                    registered_dataset["OperationCancellationTerminated"]
+                ) as raised:
+                    registered_dataset["_run_cancellable_bronze_cli"]([], cancellation_check)
+                self.assertIn("synthetic CLI failure detail", str(raised.exception))
+                self.assertIn("exited 23", str(raised.exception))
+            finally:
+                registered_dataset["shutil"].which = original_which
+
     def test_leader_exits_first_resistant_child_escalates_repeatedly(self):
         self.run_cancellation("leader-first", 10)
 

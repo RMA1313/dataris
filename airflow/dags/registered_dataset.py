@@ -256,6 +256,19 @@ def _run_cancellable_bronze_cli(arguments: list[str], cancellation_check) -> dic
                     f"{group_members}"
                 ) from None
             break
+    if not cancellation_sent and process.returncode:
+        try:
+            cancellation_check()
+        except OperationCancellationSignal as error:
+            group_stopped, group_members = _wait_for_process_group_exit(
+                process_group, session_id, _FORCED_CANCELLATION_SECONDS
+            )
+            if not group_stopped:
+                raise AirflowException(
+                    "Bronze CLI exited during pending cancellation but its process group "
+                    f"did not stop: {group_members}"
+                ) from error
+            cancellation_sent = True
     stdout_thread.join(timeout=5)
     stderr_thread.join(timeout=5)
     if stdout_thread.is_alive() or stderr_thread.is_alive():
@@ -263,13 +276,31 @@ def _run_cancellable_bronze_cli(arguments: list[str], cancellation_check) -> dic
     process.stdout.close()
     process.stderr.close()
     stdout = stdout_bytes.decode("utf-8", errors="replace")
+    stderr = stderr_bytes.decode("utf-8", errors="replace")
     del stderr_bytes
     if len(stdout_bytes) == _CLI_OUTPUT_LIMIT:
         raise AirflowException("Dataris command output exceeded the 1 MiB verification bound")
     if cancellation_sent:
-        raise OperationCancellationTerminated("Application operation cancellation was confirmed")
+        detail = stderr.strip()
+        if len(detail) > 4000:
+            detail = detail[-4000:]
+        message = (
+            "Application operation cancellation was confirmed; owned process group is empty; "
+            f"CLI exit code {process.returncode}"
+        )
+        if process.returncode not in (0, -signal.SIGTERM, -signal.SIGKILL):
+            message += f"; Dataris CLI exited {process.returncode}"
+        if detail:
+            message += f"; CLI stderr: {detail}"
+        raise OperationCancellationTerminated(message)
     if process.returncode:
-        raise AirflowException(f"Dataris command failed ({process.returncode}).")
+        detail = stderr.strip()
+        if len(detail) > 4000:
+            detail = detail[-4000:]
+        message = f"Dataris command failed ({process.returncode})."
+        if detail:
+            message += f" CLI stderr: {detail}"
+        raise AirflowException(message)
     try:
         return json.loads(stdout)
     except json.JSONDecodeError as error:
@@ -1307,7 +1338,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                         )
                         .values(status="cancelled", updated_at=__import__("sqlalchemy").func.now())
                     )
-                else:
+                elif current["cancellation_requested_at"] is None:
                     checkpoint_exists = connection.execute(
                         select(application_operation_checkpoints.c.id)
                         .where(application_operation_checkpoints.c.operation_id == operation_id)

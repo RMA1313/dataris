@@ -8,7 +8,11 @@ param(
     )]
     [string]$Action,
     [ValidateSet('static', 'offline', 'integration', 's3', 'airflow', 'browser', 'packaging', 'frontend', 'full')]
-    [string]$Profile = 'integration'
+    [string]$Profile = 'integration',
+    [string]$VerificationProject,
+    [string]$VerificationExecutionId,
+    [string]$VerificationRoot,
+    [string]$VerificationBackupRoot
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,7 +25,7 @@ $IdentityFile = Join-Path $IdentityDirectory 'credentials.json'
 $RealmFile = Join-Path $IdentityDirectory 'realm-dataris.json'
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $RepositoryRoot '.venv-app'
 
-if ($Action -ne 'setup' -and -not (Test-Path -LiteralPath $EnvironmentFile -PathType Leaf)) {
+if ($Action -ne 'setup' -and -not $VerificationProject -and -not (Test-Path -LiteralPath $EnvironmentFile -PathType Leaf)) {
     throw 'Create airflow/.env from airflow/.env.example and set the deployment secrets and pilot paths.'
 }
 
@@ -251,6 +255,19 @@ function Get-BackupRoot {
 }
 
 function Assert-BackupWritersQuiesced {
+    if ($VerificationProject) {
+        if ($VerificationProject -notmatch '^dataris-verify-[a-f0-9]{12}$' -or $VerificationExecutionId -notmatch '^[a-f0-9]{32}$' -or -not $VerificationRoot -or -not $VerificationBackupRoot) { throw 'Verification backups require an explicit verifier project, execution ID, scratch root, and recovery destination.' }
+        $Containers = @( & docker ps -q --filter "label=com.docker.compose.project=$VerificationProject" )
+        if ($LASTEXITCODE -ne 0 -or -not $Containers.Count) { throw 'Could not find running containers for the requested verification project.' }
+        foreach ($Container in $Containers) {
+            $Owner = (& docker inspect --format '{{index .Config.Labels "org.dataris.verify.execution"}}' $Container 2>$null).Trim()
+            if ($LASTEXITCODE -ne 0 -or $Owner -ne $VerificationExecutionId) { throw 'Verification project contains a container without the exact requested execution ownership label.' }
+        }
+        $Running = @( & docker ps --filter "label=com.docker.compose.project=$VerificationProject" --format '{{.Label "com.docker.compose.service"}}' )
+        $ActiveServices = @($Running | Where-Object { $_ -and $_ -notin @('registry-postgres', 'airflow-postgres') })
+        if ($ActiveServices.Count) { throw 'Stop the explicitly owned verification application and Airflow writers before backup.' }
+        return
+    }
     $Running = & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile ps --status running --services 2>$null
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect canonical deployment writer state.' }
     $ActiveServices = @($Running | Where-Object { $_ -and $_ -notin @('postgres', 'airflow-postgres') })
@@ -259,10 +276,16 @@ function Assert-BackupWritersQuiesced {
 
 function New-RecoverySet {
     Assert-BackupWritersQuiesced
-    $Root = Get-BackupRoot
+    $Root = if ($VerificationBackupRoot) { [System.IO.Path]::GetFullPath($VerificationBackupRoot) } else { Get-BackupRoot }
+    if ($VerificationBackupRoot) {
+        if (-not $VerificationProject -or -not $VerificationRoot) { throw 'Verification backup destination requires its explicit project and scratch root.' }
+        $ResolvedScratch = [System.IO.Path]::GetFullPath($VerificationRoot)
+        if ($Root.StartsWith($ResolvedScratch, [StringComparison]::OrdinalIgnoreCase) -or $Root.StartsWith($RepositoryRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Verification recovery destination must be separate from scratch and the Git working tree.' }
+        New-Item -ItemType Directory -Path $Root -Force | Out-Null
+    }
     $Capacity = [System.IO.DriveInfo]::new([System.IO.Path]::GetPathRoot($Root)).AvailableFreeSpace
-    $StorageRoot = Get-DeploymentValue -Name 'DATARIS_STORAGE_ROOT'
-    $ConfigRoot = Get-DeploymentValue -Name 'DATARIS_CONFIG_ROOT'
+    $StorageRoot = if ($VerificationRoot) { $VerificationRoot } else { Get-DeploymentValue -Name 'DATARIS_STORAGE_ROOT' }
+    $ConfigRoot = if ($VerificationRoot) { Join-Path $VerificationRoot 'config' } else { Get-DeploymentValue -Name 'DATARIS_CONFIG_ROOT' }
     if (-not $StorageRoot -or -not $ConfigRoot) { throw 'Configured storage and protected configuration roots are required.' }
     $Timestamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $SetPath = Join-Path $Root "Dataris-Recovery-$Timestamp"
@@ -275,59 +298,85 @@ function New-RecoverySet {
     New-Item -ItemType Directory -Path $Databases | Out-Null
     $DatabaseMount = "${Databases}:/recovery"
     foreach ($Name in @('postgres', 'airflow-postgres')) {
-        $Database = if ($Name -eq 'postgres') { Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB' } else { 'airflow' }
+        $Database = if ($Name -eq 'postgres') { if ($VerificationProject) { 'dataris_verify' } else { Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB' } } else { 'airflow' }
         $User = if ($Name -eq 'postgres') { Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER' } else { 'airflow' }
         $Dump = Join-Path $Databases "$Name.dump"
-        $Container = if ($Name -eq 'postgres') { 'postgres' } else { 'airflow-postgres' }
+        $Container = if ($Name -eq 'postgres') { if ($VerificationProject) { "$VerificationProject-registry-postgres-1" } else { 'postgres' } } else { if ($VerificationProject) { "$VerificationProject-airflow-postgres-1" } else { 'airflow-postgres' } }
+        $Network = if ($VerificationProject) {
+            (Get-Content -LiteralPath (Join-Path $VerificationRoot 'compose.env') | Where-Object { $_ -like 'VERIFY_NETWORK=*' } | Select-Object -First 1) -replace '^VERIFY_NETWORK=', ''
+        } else { $DeploymentProjectName + '_default' }
+        if (-not $Network) { throw 'The selected recovery environment has no configured Docker network.' }
         $DatabaseMount = "${Databases}:/recovery"
-        $PasswordName = if ($Name -eq 'postgres') { 'DATARIS_POSTGRES_PASSWORD' } else { 'AIRFLOW_DB_PASSWORD' }
-        $Password = Get-DeploymentValue -Name $PasswordName
+        $PasswordName = if ($Name -eq 'postgres') { if ($VerificationProject) { 'VERIFY_DB_PASSWORD' } else { 'DATARIS_POSTGRES_PASSWORD' } } else { if ($VerificationProject) { 'VERIFY_AIRFLOW_DB_PASSWORD' } else { 'AIRFLOW_DB_PASSWORD' } }
+        $Password = if ($VerificationProject) { (Get-Content -LiteralPath (Join-Path $VerificationRoot 'compose.env') | Where-Object { $_ -like "$PasswordName=*" } | Select-Object -First 1) -replace ('^' + [regex]::Escape($PasswordName) + '='), '' } else { Get-DeploymentValue -Name $PasswordName }
         if (-not $Password) { throw "Database password setting is missing: $PasswordName" }
+        $User = if ($VerificationProject) { if ($Name -eq 'postgres') { 'dataris_verify' } else { 'airflow_verify' } } else { $User }
         $PassfileContent = "${Container}:5432:${Database}:${User}:$Password`n"
         $EscapedPassword = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PassfileContent))
-        & docker run --rm --network "${DeploymentProjectName}_default" --volume $DatabaseMount --env "DATARIS_PGPASS_B64=$EscapedPassword" --env "DATARIS_DATABASE=$Database" --env "DATARIS_DATABASE_USER=$User" --env "DATARIS_DATABASE_HOST=$Container" --env "DATARIS_DUMP_NAME=$Name" --entrypoint sh 'postgres:17-alpine' -ec 'umask 077; printf %s "$DATARIS_PGPASS_B64" | base64 -d > /tmp/pgpass; PGPASSFILE=/tmp/pgpass pg_dump -Fc -h "$DATARIS_DATABASE_HOST" -U "$DATARIS_DATABASE_USER" -d "$DATARIS_DATABASE" -f "/recovery/$DATARIS_DUMP_NAME.dump"; rm -f /tmp/pgpass; unset DATARIS_PGPASS_B64'
+        & docker run --rm --network $Network --volume $DatabaseMount --env "DATARIS_PGPASS_B64=$EscapedPassword" --env "DATARIS_DATABASE=$Database" --env "DATARIS_DATABASE_USER=$User" --env "DATARIS_DATABASE_HOST=$Container" --env "DATARIS_DUMP_NAME=$Name" --entrypoint sh 'postgres:17-alpine' -ec 'umask 077; printf %s "$DATARIS_PGPASS_B64" | base64 -d > /tmp/pgpass; PGPASSFILE=/tmp/pgpass pg_dump -Fc -h "$DATARIS_DATABASE_HOST" -U "$DATARIS_DATABASE_USER" -d "$DATARIS_DATABASE" -f "/recovery/$DATARIS_DUMP_NAME.dump"; rm -f /tmp/pgpass; unset DATARIS_PGPASS_B64'
         $Password = $null
         $PassfileContent = $null
         $EscapedPassword = $null
         if ($LASTEXITCODE -ne 0) { throw "pg_dump failed for $Name." }
     }
-    foreach ($Source in @((Join-Path $StorageRoot 'storage'), (Join-Path $StorageRoot 'airflow-logs'), $ConfigRoot, $EnvironmentFile, $IdentityDirectory, (Join-Path $StorageRoot 'airflow-secrets'))) {
+    $Sources = if ($VerificationProject) { @((Join-Path $StorageRoot 'storage'), (Join-Path $StorageRoot 'logs'), $ConfigRoot, (Join-Path $VerificationRoot 'compose.env'), (Join-Path $VerificationRoot 'realm'), (Join-Path $VerificationRoot 'secrets')) } else { @((Join-Path $StorageRoot 'storage'), (Join-Path $StorageRoot 'airflow-logs'), $ConfigRoot, $EnvironmentFile, $IdentityDirectory, (Join-Path $StorageRoot 'airflow-secrets')) }
+    foreach ($Source in $Sources) {
         if (-not (Test-Path -LiteralPath $Source)) { throw "Required recovery input is missing: $Source" }
         $Destination = Join-Path $Files ([IO.Path]::GetFileName($Source))
-        if ((Get-Item -LiteralPath $Source).PSIsContainer) {
+        if ($VerificationProject -and [IO.Path]::GetFileName($Source) -in @('storage', 'logs')) {
+            $Container = if ([IO.Path]::GetFileName($Source) -eq 'storage') { "$VerificationProject-application-api-1" } else { "$VerificationProject-airflow-api-server-1" }
+            $ContainerPath = if ([IO.Path]::GetFileName($Source) -eq 'storage') { '/var/lib/dataris' } else { '/opt/airflow/logs' }
+            if ([IO.Path]::GetFileName($Source) -eq 'logs') {
+                $Scheduler = "$VerificationProject-airflow-scheduler-1"
+                $LogDate = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+                New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+                & docker cp "${Scheduler}:/opt/airflow/logs/dag_processor/$LogDate" (Join-Path $Destination 'dag_processor')
+                if ($LASTEXITCODE -ne 0) { throw 'Could not copy dated execution-owned Airflow DAG processor logs.' }
+            } else {
+                & docker cp "${Container}:$ContainerPath" $Destination
+                if ($LASTEXITCODE -ne 0) { throw "Could not copy execution-owned recovery content from $Container`:$ContainerPath." }
+            }
+        } elseif ((Get-Item -LiteralPath $Source).PSIsContainer) {
             & robocopy.exe $Source $Destination /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP *> $null
             if ($LASTEXITCODE -ge 8) { throw "Recovery file copy failed for $Source (robocopy $LASTEXITCODE)." }
         } else { Copy-Item -LiteralPath $Source -Destination $Destination }
     }
     $Entries = @(Get-ChildItem -LiteralPath $SetPath -File -Recurse | ForEach-Object { [pscustomobject]@{ path=$_.FullName.Substring($SetPath.Length + 1).Replace('\','/'); bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-    $Images = @(Invoke-DeploymentCompose -ComposeArguments @('images', '--format', 'json') | ConvertFrom-Json)
+    $ComposeProject = if ($VerificationProject) { $VerificationProject } else { $DeploymentProjectName }
+    $ImageContainers = @( & docker ps -aq --filter "label=com.docker.compose.project=$ComposeProject" )
+    if ($LASTEXITCODE -ne 0 -or -not $ImageContainers.Count) { throw 'Could not inspect runtime image identities for the selected backup target.' }
+    $Images = @($ImageContainers | ForEach-Object {
+        $Inspection = & docker inspect $_ | ConvertFrom-Json
+        [pscustomobject]@{ ContainerName=$Inspection[0].Name.TrimStart('/'); ID=$Inspection[0].Image; Service=$Inspection[0].Config.Labels.'com.docker.compose.service' }
+    })
     $ImageByService = @{}
     foreach ($Image in $Images) {
-        if ($Image.ContainerName -match ('^' + [regex]::Escape($DeploymentProjectName) + '-(.+)-[0-9]+$')) {
-            $ServiceName = $Matches[1]
-            $ImageByService[$ServiceName] = $Image.ID
-        }
+        if ($Image.Service) { $ImageByService[$Image.Service] = $Image.ID }
     }
-    $ApplicationImageId = $ImageByService['api']
+    $ApplicationImageId = if ($VerificationProject) { if ($ImageByService['api']) { $ImageByService['api'] } else { $ImageByService['application-api'] } } else { $ImageByService['api'] }
     $ExecutionImages = @{}
     foreach ($ServiceName in @('airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')) {
         $ExecutionImages[$ServiceName] = $ImageByService[$ServiceName]
     }
-    if (-not $ApplicationImageId -or @($ExecutionImages.Values | Where-Object { -not $_ }).Count) {
+    $IdentityImageId = if ($VerificationProject) { ( $Images | Where-Object { $_.Service -in @('keycloak', 'recovery-keycloak') } | Select-Object -First 1 -ExpandProperty ID ) } else { $ImageByService['keycloak'] }
+    if (-not $ApplicationImageId -or -not $IdentityImageId -or @($ExecutionImages.Values | Where-Object { -not $_ }).Count) {
         throw 'Recovery compatibility metadata requires application and all Airflow execution image identities.'
     }
-    $RegistryRevision = (& docker exec postgres psql -U (Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER') -d (Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB') -Atc 'SELECT version_num FROM dataris_alembic_version' 2>$null).Trim()
+    $RegistryContainer = if ($VerificationProject) { "$VerificationProject-registry-postgres-1" } else { 'postgres' }
+    $RegistryUser = if ($VerificationProject) { 'dataris_verify' } else { Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER' }
+    $RegistryDatabase = if ($VerificationProject) { 'dataris_verify' } else { Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB' }
+    $RegistryRevision = (& docker exec $RegistryContainer psql -U $RegistryUser -d $RegistryDatabase -Atc 'SELECT version_num FROM dataris_alembic_version' 2>$null).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $RegistryRevision) { throw 'Could not capture registry migration revision.' }
-    $PostgreSQLVersion = (& docker exec postgres psql -U (Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER') -d (Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB') -Atc 'SHOW server_version' 2>$null).Trim()
+    $PostgreSQLVersion = (& docker exec $RegistryContainer psql -U $RegistryUser -d $RegistryDatabase -Atc 'SHOW server_version' 2>$null).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $PostgreSQLVersion) { throw 'Could not capture PostgreSQL version.' }
     $AirflowImageId = $ExecutionImages['airflow-api-server']
     $AirflowVersion = (& docker run --rm --network none --entrypoint airflow $AirflowImageId version 2>$null).Trim()
     if ($LASTEXITCODE -ne 0 -or -not $AirflowVersion) { throw 'Could not capture Airflow version.' }
-    $ApplicationConfigurationVersion = Get-DeploymentValue -Name 'DATARIS_APPLICATION_VERSION'
+    $ApplicationConfigurationVersion = if ($VerificationProject) { '0.1.0' } else { Get-DeploymentValue -Name 'DATARIS_APPLICATION_VERSION' }
     if (-not $ApplicationConfigurationVersion) { $ApplicationConfigurationVersion = '0.1.0' }
     $Compatibility = [ordered]@{
         application_image_id = $ApplicationImageId
-        identity_image_id = $ImageByService['keycloak']
+        identity_image_id = $IdentityImageId
         execution_image_ids = $ExecutionImages
         registry_revision = $RegistryRevision
         postgresql_version = $PostgreSQLVersion
@@ -335,10 +384,10 @@ function New-RecoverySet {
         application_configuration_version = $ApplicationConfigurationVersion
         identity_configuration_version = 'realm-dataris-v1'
         prerequisites = @('PostgreSQL 17', 'CPython 3.12', "Dataris application $ApplicationConfigurationVersion", "Apache Airflow $AirflowVersion")
-        consistency_method = 'canonical application writers quiesced; PostgreSQL custom-format dumps; managed files copied and SHA-256 inventoried'
+        consistency_method = if ($VerificationProject) { 'explicitly owned verification application and Airflow writers quiesced; PostgreSQL custom-format dumps; managed files copied and SHA-256 inventoried' } else { 'canonical application writers quiesced; PostgreSQL custom-format dumps; managed files copied and SHA-256 inventoried' }
         backup_scope = @('registry PostgreSQL database', 'Airflow metadata PostgreSQL database', 'managed storage', 'Airflow logs and secrets', 'application configuration', 'identity configuration')
     }
-    $Manifest = [ordered]@{ captured_at_utc=$Timestamp; git_revision=(& git -C $RepositoryRoot rev-parse HEAD).Trim(); image_ids=@($Images | ForEach-Object {$_.ID}); free_bytes_at_start=$Capacity; files=$Entries }
+    $Manifest = [ordered]@{ captured_at_utc=$Timestamp; image_ids=@($Images | ForEach-Object {$_.ID}); files=$Entries }
     $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Encoding utf8
     $Compatibility | ConvertTo-Json -Compress -Depth 8 | & uv run --locked --no-sync --group test python -m dataris.recovery_manifest (Join-Path $SetPath 'manifest.json')
     if ($LASTEXITCODE -ne 0) { throw 'Recovery compatibility metadata validation failed.' }
@@ -346,7 +395,7 @@ function New-RecoverySet {
 }
 
 function Test-RecoverySet {
-    $Root = Get-BackupRoot
+    $Root = if ($VerificationBackupRoot) { [System.IO.Path]::GetFullPath($VerificationBackupRoot) } else { Get-BackupRoot }
     $Sets = @(
         Get-ChildItem -LiteralPath $Root -Directory -Filter 'Dataris-Recovery-*' |
             Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'manifest.json') } |

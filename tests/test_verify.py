@@ -30,6 +30,20 @@ def test_cleanup_preserves_matching_name_without_ownership(monkeypatch: pytest.M
     ]
 
 
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (["probe"], frozenset({"probe"})),
+        (["orphan-recovery"], frozenset({"orphan-recovery"})),
+        (None, verify.AIRFLOW_SCENARIOS),
+    ],
+)
+def test_airflow_scenario_selection_is_explicit(
+    values: list[str] | None, expected: frozenset[str]
+) -> None:
+    assert verify.parse_airflow_scenarios(values) == expected
+
+
 def test_cleanup_removes_confirmed_owned_container_by_identifier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

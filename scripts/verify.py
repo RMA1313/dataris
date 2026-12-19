@@ -582,6 +582,8 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
                 f"VERIFY_AIRFLOW_DB_PASSWORD={secrets.token_urlsafe(32)}",
                 f"VERIFY_FERNET_KEY={fernet_key}",
                 f"VERIFY_API_SECRET={api_secret}",
+                f"VERIFY_OIDC_CLIENT_SECRET={browser_client_secret}",
+                f"VERIFY_SESSION_SECRET={secrets.token_urlsafe(48)}",
                 "",
             )
         ),
@@ -683,10 +685,10 @@ with engine.begin() as connection:
     connection.execute(insert(project_datasets).values(project_id=project_id,dataset_id=dataset_id,enabled=True))
     connection.execute(insert(workspace_projects).values(workspace_id=workspace_id,project_id=project_id,created_at=now))
     registry = AssetRegistry()
-    registry.register_storage_root(connection,root(input_id,base,'preserved_data','denied'))
+    registry.register_storage_root(connection,root(input_id,base,'preserved_data','allowed'))
     registry.register_storage_root(connection,root(output_id,output_path,'derived_outputs','allowed'))
     connection.execute(insert(project_storage_locations),[{'project_id':project_id,'storage_id':input_id},{'project_id':project_id,'storage_id':output_id}])
-    connection.execute(insert(project_storage_policies).values(project_id=project_id,purpose='bronze_outputs',storage_id=output_id))
+    connection.execute(insert(project_storage_policies),[{'project_id':project_id,'purpose':'preserved_data','storage_id':input_id},{'project_id':project_id,'purpose':'bronze_outputs','storage_id':output_id}])
     connection.execute(insert(project_storage_quotas).values(project_id=project_id,quota_bytes=1000000,operation_limit_bytes=500000,temporary_limit_bytes=500000))
     connection.execute(
         insert(users).values(
@@ -706,28 +708,6 @@ with engine.begin() as connection:
     csrf='verify-csrf-'+uuid.uuid4().hex
     connection.execute(insert(sessions).values(id=session_id,token_hash=digest(raw_session),user_id=user_id,csrf_hash=digest(csrf),created_at=now,expires_at=now+timedelta(hours=1),revoked_at=None))
 register_existing_file(registry,engine.connect,asset_id=asset_id,dataset_id=dataset_id,storage_id=input_id,source_path=input_path,relative_path='bronze-input.csv',provenance_ref='source-record://synthetic-airflow-recovery')
-with engine.begin() as connection:
-    connection.execute(
-        insert(application_operations),
-        [
-            {
-                'id': operation_id,
-                'project_id': project_id,
-                'submitted_by': user_id,
-                'kind': 'bronze',
-                'input_asset_id': asset_id,
-                'output_storage_id': output_id,
-                'airflow_run_id': f'dataris_{operation_id.hex}_attempt_1',
-                'status': 'cancelled',
-                'cancellation_requested_at': now - timedelta(minutes=5),
-                'cancellation_requested_by': user_id,
-                'created_at': now - timedelta(hours=1, seconds=ordinal),
-                'updated_at': now - timedelta(hours=1, seconds=ordinal),
-            }
-            for ordinal in range(22)
-            for operation_id in [uuid.uuid4()]
-        ],
-    )
 print(json.dumps({'workspace_id':str(workspace_id),'project_id':str(project_id),'dataset_id':str(dataset_id),'asset_id':str(asset_id),'input_storage_id':str(input_id),'output_storage_id':str(output_id),'user_id':str(user_id),'session':raw_session,'csrf':csrf}))
 engine.dispose()
 """,
@@ -1235,8 +1215,75 @@ AIRFLOW_SCENARIOS = frozenset(
         "cooperative-cancellation",
         "forced-cancellation",
         "browser-operations",
+        "recovery-fixture",
     }
 )
+
+
+def prepare_recovery_records(
+    docker: str, project: str, fixture: Mapping[str, object]
+) -> dict[str, str]:
+    """Create a real queued cancellation and resumable upload through the API."""
+    workspace_id = str(fixture["workspace_id"])
+    project_id = str(fixture["project_id"])
+    endpoint = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/operations/bronze"
+    submitted = application_api_response(docker, project, "GET", "/api/v1/health", fixture, None)
+    if submitted[0] != 200:
+        raise RuntimeError("The recovery fixture application API is not ready")
+    operation_id = str(uuid.uuid4())
+    seed_operation = f"""import sys,uuid
+sys.path.insert(0,"/app/apps/api")
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import application_operations,project_storage_reservations
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
+with e.begin() as c:
+ c.execute(application_operations.insert().values(id=uuid.UUID({json.dumps(operation_id)}),project_id=uuid.UUID({json.dumps(project_id)}),submitted_by=uuid.UUID({json.dumps(str(fixture["user_id"]))}),kind='bronze',input_asset_id=uuid.UUID({json.dumps(str(fixture["asset_id"]))}),output_storage_id=uuid.UUID({json.dumps(str(fixture["output_storage_id"]))}),airflow_run_id='dataris_'+uuid.UUID({json.dumps(operation_id)}).hex+'_attempt_1',status='queued'))
+ c.execute(project_storage_reservations.insert().values(id=uuid.uuid4(),project_id=uuid.UUID({json.dumps(project_id)}),operation_id={json.dumps(operation_id)},purpose='bronze_outputs',reserved_bytes=500000,state='active'))
+e.dispose()"""
+    seeded = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", seed_operation]
+    )
+    if seeded.returncode:
+        raise RuntimeError(
+            f"Could not prepare an unhanded queued operation: {seeded.stderr.strip()}"
+        )
+    cancelled = application_api_response(
+        docker,
+        project,
+        "POST",
+        endpoint.rsplit("/", 1)[0] + f"/{operation_id}/cancel",
+        fixture,
+        {},
+    )
+    if cancelled[0] != 200 or cancelled[1].get("status") != "cancelled":
+        raise RuntimeError(f"Queued cancellation did not settle through the service: {cancelled}")
+    content = b"unfinished recovery upload\n"
+    multipart = docker_command(
+        docker,
+        [
+            "exec",
+            f"{project}-application-api-1",
+            "python",
+            "-c",
+            f"""import json,urllib.request,uuid,hashlib
+boundary="----dataris-recovery-boundary"
+fields={{"dataset_id":{json.dumps(str(fixture["dataset_id"]))},"filename":"pending.csv","expected_size":str({len(content)}),"expected_sha256":{json.dumps(hashlib.sha256(content).hexdigest())}}}
+body=b"".join((f"--{{boundary}}\\r\\nContent-Disposition: form-data; name=\\"{{key}}\\"\\r\\n\\r\\n{{value}}\\r\\n").encode() for key,value in fields.items())+f"--{{boundary}}--\\r\\n".encode()
+headers={{"Content-Type":f"multipart/form-data; boundary={{boundary}}","Cookie":{json.dumps(f"dataris_session={fixture['session']}; dataris_csrf={fixture['csrf']}")},"X-CSRF-Token":{json.dumps(str(fixture["csrf"]))}}}
+request=urllib.request.Request("http://127.0.0.1:8000/api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions",data=body,headers=headers,method="POST")
+print(urllib.request.urlopen(request,timeout=10).read().decode())
+""",
+        ],
+    )
+    if multipart.returncode:
+        raise RuntimeError(f"Upload session API failed: {multipart.stderr.strip()}")
+    upload = json.loads(multipart.stdout)
+    return {
+        "cancelled_operation_id": operation_id,
+        "upload_session_id": str(upload["id"]),
+        "upload_reservation_state": "active",
+    }
 
 
 class AirflowScenarioCompleteError(Exception):
@@ -1316,6 +1363,7 @@ def run_cooperative_cancellation(
     gate = directory / "storage" / "bronze-gate"
     gate.unlink(missing_ok=True)
     gate.with_suffix(".started").unlink(missing_ok=True)
+    gate_document: dict[str, object] | None = None
     deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
     while time.monotonic() < deadline:
         started = docker_command(
@@ -1323,6 +1371,11 @@ def run_cooperative_cancellation(
             ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate.started"],
         )
         if started.returncode == 0:
+            gate_data = docker_command(
+                docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"]
+            )
+            if gate_data.returncode == 0:
+                gate_document = json.loads(gate_data.stdout)
             break
         time.sleep(0.5)
     else:
@@ -1345,8 +1398,136 @@ def run_cooperative_cancellation(
             docker, project, "GET", f"{endpoint}/{operation_id}", fixture
         )
         if status.get("status") == "cancelled":
+            evidence_script = (
+                "import json,uuid; from sqlalchemy import select; "
+                "from dataris.configuration import load_yaml; "
+                "from dataris.database import DatabaseSettings,create_postgres_engine; "
+                "from dataris.registry import application_operations,processing_executions,"
+                "project_storage_reservations; "
+                "cfg=load_yaml('/run/config/database.yml')['database']; "
+                "e=create_postgres_engine(DatabaseSettings.from_mapping(cfg)); "
+                f"oid=uuid.UUID({json.dumps(operation_id)}); "
+                "c=e.connect(); "
+                "op=c.execute(select(application_operations).where("
+                "application_operations.c.id==oid)).mappings().one(); "
+                "ex=c.execute(select(processing_executions).where("
+                "processing_executions.c.application_operation_id==oid)).mappings().all(); "
+                "rs=c.execute(select(project_storage_reservations).where("
+                "project_storage_reservations.c.operation_id==str(oid))).mappings().all(); "
+                "print(json.dumps({'operation':dict(op),"
+                "'executions':[dict(r) for r in ex],"
+                "'reservations':[dict(r) for r in rs]},default=str)); "
+                "c.close(); e.dispose()"
+            )
+            evidence = docker_command(
+                docker,
+                ["exec", f"{project}-application-api-1", "python", "-c", evidence_script],
+            )
+            if evidence.returncode:
+                raise RuntimeError(
+                    "Could not independently verify cooperative cancellation persistence: "
+                    f"{evidence.stderr.strip()}"
+                )
+            persisted = json.loads(evidence.stdout)
+            reservation_states = [row["state"] for row in persisted["reservations"]]
+            if (
+                persisted["operation"]["status"] != "cancelled"
+                or persisted["operation"]["attempt"] != 1
+                or not persisted["operation"]["cancellation_requested_at"]
+                or persisted["operation"]["output_asset_ids"]
+                or len(persisted["executions"]) != 1
+                or persisted["executions"][0]["status"] != "cancelled"
+                or reservation_states.count("released") != 1
+                or len(reservation_states) != 1
+                or "active" in reservation_states
+            ):
+                raise RuntimeError(
+                    "Independent cooperative cancellation state mismatch: "
+                    f"{evidence.stdout.strip()}"
+                )
+            airflow_query = (  # noqa: S608 - run_id is generated as a verifier UUID.
+                "select dr.state || ':' || coalesce(ti.state,'') || ':' || "  # noqa: S608
+                "coalesce(ti.try_number,0)::text from dag_run dr "
+                "left join task_instance ti on ti.dag_id=dr.dag_id and ti.run_id=dr.run_id "
+                "and ti.task_id='execute_registered_bronze' "
+                "where dr.dag_id='dataris_application_bronze' "
+                f"and dr.run_id='{run_id.replace(chr(39), chr(39) * 2)}'"  # noqa: S608
+            )
+            airflow_state = None
+            terminal_deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+            while time.monotonic() < terminal_deadline:
+                airflow_state = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        f"{project}-airflow-postgres-1",
+                        "psql",
+                        "-U",
+                        "airflow_verify",
+                        "-d",
+                        "airflow",
+                        "-Atc",
+                        airflow_query,
+                    ],
+                )
+                if (
+                    airflow_state.returncode == 0
+                    and airflow_state.stdout.strip() == "failed:failed:1"
+                ):
+                    break
+                time.sleep(0.25)
+            else:
+                observed = (
+                    f"{airflow_state.stdout.strip()} {airflow_state.stderr.strip()}"
+                    if airflow_state is not None
+                    else "no query result"
+                )
+                raise RuntimeError(
+                    f"Cooperative cancellation Airflow state is not terminal: {observed}"
+                )
+            task_logs = docker_command(docker, ["logs", "--tail", "250", scheduler])
+            log_text = task_logs.stdout + task_logs.stderr
+            marker = "Bronze cancellation observed"
+            marker_position = log_text.find(marker)
+            if marker_position < 0:
+                marker = "BronzeCancellationRequestedError"
+                marker_position = log_text.find(marker)
+            if marker_position < 0:
+                raise RuntimeError(
+                    "Airflow task logs omitted the underlying Bronze cancellation exception"
+                )
+            diagnostic_start = max(0, marker_position - 1200)
+            cancellation_diagnostic = log_text[
+                diagnostic_start : marker_position + len(marker) + 1800
+            ]
+            if (
+                "Traceback (most recent call last):" not in cancellation_diagnostic
+                or "BronzeCancellationRequestedError" not in cancellation_diagnostic
+            ):
+                raise RuntimeError(
+                    "Airflow cancellation logs did not retain the sanitized CLI traceback: "
+                    f"{cancellation_diagnostic[-2500:]}"
+                )
+            if gate_document is None:
+                raise RuntimeError("Cooperative cancellation gate omitted worker identity")
             (directory / "storage" / "bronze-gate-mode").unlink(missing_ok=True)
-            return {"operation_id": operation_id, "airflow_run_id": run_id}
+            return {
+                "operation_id": operation_id,
+                "airflow_run_id": run_id,
+                "attempt": str(persisted["operation"]["attempt"]),
+                "execution_id": str(persisted["executions"][0]["id"]),
+                "reservation_id": str(persisted["reservations"][0]["id"]),
+                "reservation_state": str(persisted["reservations"][0]["state"]),
+                "airflow_state": airflow_state.stdout.strip(),
+                "worker_pid": str(gate_document["pid"]),
+                "task_pid": str(gate_document["parent_pid"]),
+                "cancellation_requested_at": str(
+                    persisted["operation"]["cancellation_requested_at"]
+                ),
+                "execution_status": str(persisted["executions"][0]["status"]),
+                "release_count": str(reservation_states.count("released")),
+                "cli_diagnostic": cancellation_diagnostic,
+            }
         time.sleep(0.5)
     raise RuntimeError("Cooperative cancellation did not reach a confirmed terminal state")
 
@@ -1708,7 +1889,12 @@ def airflow_stack(
                     "airflow-dag-processor",
                     "airflow-api-server",
                 ]
-                + ([] if selected_scenarios == frozenset({"probe"}) else ["application-api"]),
+                + ([] if selected_scenarios == frozenset({"probe"}) else ["application-api"])
+                + (
+                    ["recovery-keycloak"]
+                    if selected_scenarios == frozenset({"recovery-fixture"})
+                    else []
+                ),
                 env_file=env_file,
             )
             if started.returncode:
@@ -1861,6 +2047,7 @@ def airflow_stack(
                 ):
                     raise AirflowScenarioCompleteError
             fixture = seed_airflow_bronze_fixture(docker, project, directory)
+            (directory / "storage" / "bronze-gate-mode").write_text("hold", encoding="utf-8")
             dag_ready = False
             dag_deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
             while time.monotonic() < dag_deadline:
@@ -1876,6 +2063,32 @@ def airflow_stack(
                 time.sleep(2)
             if not dag_ready:
                 raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
+            if selected_scenarios == frozenset({"recovery-fixture"}):
+                records = prepare_recovery_records(docker, project, fixture)
+                fixture["recovery_records"] = records
+                print(
+                    "Prepared recovery cancellation and upload records: "
+                    f"operation {records['cancelled_operation_id']}; "
+                    f"upload {records['upload_session_id']}."
+                )
+                stopped = airflow_compose_command(
+                    docker,
+                    project,
+                    [
+                        "stop",
+                        "application-api",
+                        "airflow-api-server",
+                        "airflow-scheduler",
+                        "airflow-dag-processor",
+                        "recovery-keycloak",
+                    ],
+                    env_file=env_file,
+                )
+                if stopped.returncode:
+                    raise RuntimeError(
+                        f"Could not quiesce recovery fixture writers: {stopped.stderr.strip()}"
+                    )
+                raise AirflowScenarioCompleteError
             needs_bronze = bool(
                 selected_scenarios
                 & {
@@ -1911,8 +2124,16 @@ def airflow_stack(
                 )
                 print(
                     f"Cooperative cancellation: operation {cancel_operation['operation_id']}; "
-                    f"attempt 1; Airflow run {cancel_operation['airflow_run_id']}; "
-                    "persisted cancelled."
+                    f"attempt {cancel_operation['attempt']}; processing execution "
+                    f"{cancel_operation['execution_id']}; Airflow run "
+                    f"{cancel_operation['airflow_run_id']} ({cancel_operation['airflow_state']}); "
+                    f"worker PID {cancel_operation['worker_pid']} under task PID "
+                    f"{cancel_operation['task_pid']}; cancellation requested at "
+                    f"{cancel_operation['cancellation_requested_at']}; operation and execution "
+                    f"{cancel_operation['execution_status']}; reservation "
+                    f"{cancel_operation['reservation_id']} {cancel_operation['reservation_state']} "
+                    f"released {cancel_operation['release_count']} time; independent DB read.\n"
+                    f"Sanitized CLI cancellation traceback:\n{cancel_operation['cli_diagnostic']}"
                 )
             if not browser and airflow_scenario_requested(
                 selected_scenarios, "forced-cancellation"
@@ -1941,7 +2162,7 @@ def airflow_stack(
                     f"terminated attempt 1; run {recovery['airflow_run_id']}."
                 )
                 browser_acceptance(docker, project, directory, env_file, fixture)
-            if not airflow_scenario_requested(selected_scenarios, "orphan-recovery"):
+            if "orphan-recovery" not in selected_scenarios:
                 print("Selected Airflow scenario(s) completed.")
                 raise AirflowScenarioCompleteError
             endpoint = (
@@ -2442,6 +2663,32 @@ engine.dispose()
             )
             if logs.stdout:
                 print(logs.stdout, file=sys.stderr)
+                # Preserve the selected cancellation run's durable state before the
+                # execution-owned database volumes are removed below.
+                if selected_scenarios == frozenset({"cooperative-cancellation"}):
+                    state_script = (
+                        "import json,uuid; from sqlalchemy import select; "
+                        "from dataris.configuration import load_yaml; "
+                        "from dataris.database import DatabaseSettings,create_postgres_engine; "
+                        "from dataris.registry import application_operations,processing_executions,"
+                        "project_storage_reservations; "
+                        "cfg=load_yaml('/run/config/database.yml')['database']; "
+                        "e=create_postgres_engine(DatabaseSettings.from_mapping(cfg)); "
+                        "c=e.connect(); "
+                        "ops=c.execute(select(application_operations)).mappings().all(); "
+                        "print(json.dumps({'operations':[dict(r) for r in ops]},default=str)); "
+                        "c.close(); e.dispose()"
+                    )
+                    state = docker_command(
+                        docker,
+                        ["exec", f"{project}-application-api-1", "python", "-c", state_script],
+                    )
+                    if state.returncode == 0:
+                        print(
+                            "Independent application database snapshot before cleanup: "
+                            f"{state.stdout.strip()}",
+                            file=sys.stderr,
+                        )
             containers = docker_command(
                 docker, ["ps", "-aq", "--filter", f"label=com.docker.compose.project={project}"]
             )
@@ -2461,8 +2708,8 @@ engine.dispose()
                     print(tail.stdout[-5000:], file=sys.stderr)
         finally:
             preserve_browser_stack = (
-                browser
-                and airflow_scenario_requested(selected_scenarios, "browser-operations")
+                (browser and airflow_scenario_requested(selected_scenarios, "browser-operations"))
+                or selected_scenarios == frozenset({"recovery-fixture"})
                 and result == 0
             )
             stopped = (
@@ -2488,8 +2735,8 @@ engine.dispose()
                     f"{directory}."
                 )
         preserve_browser_stack = (
-            browser
-            and airflow_scenario_requested(selected_scenarios, "browser-operations")
+            (browser and airflow_scenario_requested(selected_scenarios, "browser-operations"))
+            or selected_scenarios == frozenset({"recovery-fixture"})
             and result == 0
         )
         if not preserve_browser_stack:

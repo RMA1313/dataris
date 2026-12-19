@@ -261,6 +261,29 @@ services:
       retries: 24
       start_period: 30s
 
+
+  recovery-keycloak:
+    image: quay.io/keycloak/keycloak:26.5.5
+    labels: *verify-labels
+    profiles: [recovery]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${VERIFY_KEYCLOAK_ADMIN:?required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${VERIFY_KEYCLOAK_PASSWORD:?required}
+      KC_HEALTH_ENABLED: "true"
+      KC_HOSTNAME: ${VERIFY_KEYCLOAK_ORIGIN:?required}
+    volumes:
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/realm/realm-dataris.json
+        target: /opt/keycloak/data/import/realm-dataris.json
+        read_only: true
+      - keycloak-data:/opt/keycloak/data
+    healthcheck:
+      test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 30s
   api:
     image: dataris-api:0.1.0
     profiles: [browser]

@@ -17,7 +17,11 @@ from dataris.acceptance import evaluate_silver_acceptance, get_acceptance_decisi
 from dataris.acquisition import acquire_distribution
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AssetRegistry
-from dataris.bronze_operations import execute_registered_asset, retrieve_processing_execution
+from dataris.bronze_operations import (
+    BronzeCancellationRequestedError,
+    execute_registered_asset,
+    retrieve_processing_execution,
+)
 from dataris.configuration import (
     ConfigurationError,
     load_validated_yaml,
@@ -664,8 +668,19 @@ def _bronze_command(arguments) -> int:
             status = payload["status"]
         print(json.dumps(payload, default=_json_default, sort_keys=True))
         return 1 if status == "failed" else 0
-    except (ConfigurationError, OSError, RegistryError, RuntimeError, ValueError, ContractError):
-        logging.getLogger("dataris.cli").error("Bronze operation failed; diagnostics sanitized")
+    except (
+        ConfigurationError,
+        OSError,
+        RegistryError,
+        RuntimeError,
+        ValueError,
+        ContractError,
+    ) as error:
+        logger = logging.getLogger("dataris.cli")
+        if isinstance(error, BronzeCancellationRequestedError):
+            logger.exception("Bronze cancellation observed: %s", type(error).__name__)
+        else:
+            logger.error("Bronze operation failed; diagnostics sanitized")
         print(
             "Bronze operation failed; review identifiers, configuration, storage, and database.",
             file=sys.stderr,

@@ -232,6 +232,45 @@
       },
       "verification": "New cancellation/dispatch and simultaneous-cancellation PostgreSQL tests: 2 passed. Directly affected managed-operation PostgreSQL selection: 7 passed. HTTP/API acquisition and authorization PostgreSQL selection: 3 passed. Existing S3 profile including RustFS acquisition cancellation: 4 passed. Focused Ruff, format and Pyright passed with zero diagnostics. PostgreSQL and RustFS verifier-owned resources cleaned. Existing Airflow evidence reused; no Airflow journey repeated.",
       "limitations": "No claim of immediate interruption of blocked SDK requests, containment of arbitrary escaped descendants, SMB/NFS compatibility, versioned S3 deletion guarantees, or standalone project quota settlement. No frontend, restoration, FULL verification, deployment or commit."
+    },
+    "r04_c3_r1_cooperative_cancellation_regression": {
+      "status": "complete within isolated cooperative cancellation boundary",
+      "root_cause": "Supervisor polls cancellation every 250 ms, but the CLI observed durable intent at the Bronze execution gate and exited nonzero before the supervisor next polled. The post-exit path treated that as ordinary failure. Its failure handler also released the active reservation while preserving running operation/execution state because cancellation intent prevented terminal failure update. Reproduced before correction: operation d656cd63-ffea-49fd-8f86-955ea21a1267, attempt 1, execution e9cc6853-7a4b-4be0-aa97-a6cd5412ae0e, run dataris_d656cd63ffea49fd8f86955ea21a1267_attempt_1; independent database read showed operation/execution running, cancellation timestamp set, reservation 1c2a16a0-cd9e-4e5c-a1e5-c2e64860660c released, and Airflow task failed. The CLI traceback identified BronzeCancellationRequestedError at the registered processing cancellation check. The verifier also read DAG-run state before Airflow had propagated the terminal task state.",
+      "correction": "After nonzero CLI exit, recheck durable cancellation intent and require the dedicated process group to be confirmed empty before treating the exit as cancellation. The ordinary failure branch now leaves operation and reservation unsettled whenever cancellation is pending but termination evidence is not confirmed. The CLI records this known cancellation exception with a traceback. The verifier waits boundedly for Airflow DAG-run terminal state and captures the exception traceback before cleanup.",
+      "post_correction_runs": [
+        {
+          "operation_id": "7625703a-52c9-4346-bb70-a7c7be2abf5e",
+          "attempt": 1,
+          "execution_id": "7f55aade-c3c2-4bb7-a533-af7001becab8",
+          "airflow_run_id": "dataris_7625703a52c94346bb70a7c7be2abf5e_attempt_1",
+          "airflow": "failed:failed; try_number 1",
+          "operation": "cancelled",
+          "execution": "cancelled",
+          "reservation_id": "f224fe69-aedc-47f4-bd2f-98d0b8c3b48c",
+          "reservation": "released once",
+          "output_assets": 0,
+          "independent_read": true,
+          "cli_exception_traceback": "captured BronzeCancellationRequestedError"
+        },
+        {
+          "operation_id": "83e54083-8522-4664-8beb-8dee9d96e9c8",
+          "attempt": 1,
+          "execution_id": "02a45de0-d13a-4b10-8dd8-460fa4480d62",
+          "airflow_run_id": "dataris_83e54083852246648beb8dee9d96e9c8_attempt_1",
+          "airflow": "failed:failed; try_number 1",
+          "operation": "cancelled",
+          "execution": "cancelled",
+          "reservation_id": "4436d916-339a-4f33-ba1a-3477ec4993c0",
+          "reservation": "released once",
+          "output_assets": 0,
+          "independent_read": true,
+          "cli_exception_traceback": "captured BronzeCancellationRequestedError"
+        }
+      ],
+      "versions_and_runtime": "Alembic head dynamically verified as 0027_acquisition_cancellation. Airflow 3.4.0, PostgreSQL 17.12, Python 3.12.13, SQLAlchemy 2.0.48. Disposable runtime image source identity matched the working tree; DAG and API source were bind-mounted from the working tree.",
+      "focused_checks": "Two consecutive Airflow cooperative-cancellation runs passed with independent database reads, process-group termination evidence, no registered outputs, one reservation release, and no retry. PostgreSQL integration tests test_running_and_terminal_operation_cancellation_preserves_truth and test_cancellation_and_success_settlement_serialize_on_operation_row passed. Process supervision tests on Windows: 1 passed, 9 Linux-only skips; real Airflow exercised the Linux post-exit cancellation branch. Ruff and format passed for registered_dataset.py, cli.py, and the process test. scripts/verify.py formatting passed; full Ruff reports two pre-existing long embedded lines in the pre-existing recovery fixture change.",
+      "remaining_test_issue": "test_concurrent_cancellation_requests_release_one_queued_reservation failed twice on Windows at its test-only threading.Barrier before either HTTP request ran; the isolated rerun reproduced BrokenBarrierError. This Windows test-harness issue is separate from the passing lifecycle integration tests.",
+      "cleanup_and_health": "Stopped four lingering containers carrying org.dataris.verify.execution labels. No running execution-labeled verification containers remain; only the eight healthy dataris-public-pilot services are running."
     }
   },
   "verification": {
@@ -432,7 +471,7 @@
     "c2_a_cancellation_engine": true
   },
   "r04_c3_package1": {
-    "status": "historical restore and upgrade passed; current-schema recovery acceptance pending approved backup window",
+    "status": "historical restore and upgrade passed; current-schema recovery acceptance remains open",
     "captured_at_utc": "2026-12-19",
     "browser_evidence_confirmation": {
       "journeys": 12,
@@ -472,26 +511,83 @@
         "airflow-postgres.dump"
       ],
       "manifest_gaps": [
-        "one null image ID",
-        "no declared application or schema compatibility",
-        "dump inspection found registry revision 0021_operation_checkpoints, despite prior checkpoint attribution of 0023_upload_asset_fk; current accepted schema is 0026_processing_cancellation"
+        "historical manifest has one null image ID",
+        "historical manifest has no declared application or schema compatibility",
+        "actual registry archive revision is 0021_operation_checkpoints; the earlier 0023_upload_asset_fk attribution was incorrect; current accepted schema is 0026_processing_cancellation"
       ],
       "managed_storage": "local managed storage, 65 Airflow logs, Airflow secrets, application config and identity files were restored into isolated destinations; restored local storage roots were rewritten to the execution scratch path before application reads; remote S3 or host data is not established by this set",
       "actual_restore": {
         "status": "passed for both PostgreSQL archives",
         "registry_revision_before_upgrade": "0021_operation_checkpoints",
         "airflow_alembic_revision": "b4f1a7d2c903",
-        "registry_upgrade_path": ["0021_operation_checkpoints", "0022_resumable_upload_sessions", "0023_upload_asset_fk", "0024_execution_process_owners", "0025_durable_cancellation", "0026_processing_cancellation"],
+        "registry_upgrade_path": [
+          "0021_operation_checkpoints",
+          "0022_resumable_upload_sessions",
+          "0023_upload_asset_fk",
+          "0024_execution_process_owners",
+          "0025_durable_cancellation",
+          "0026_processing_cancellation"
+        ],
         "registry_revision_after_upgrade": "0026_processing_cancellation",
-        "restore_duration_ms_measured_replay": {"registry": 1143.31, "airflow": 1535.53},
+        "restore_duration_ms_measured_replay": {
+          "registry": 1143.31,
+          "airflow": 1535.53
+        },
         "upgrade_duration_ms_measured_replay": 1364.55,
-        "record_counts": {"assets": 189, "asset_locations": 191, "acquisitions": 35, "processing_executions": 76, "projects": 45, "workspaces": 18, "workspace_project_links": 40, "active_workspace_project_links": 37, "application_users": 2, "role_assignments": 70, "application_operations": 23, "project_storage_quotas": 45, "storage_roots": 24, "airflow_dag_runs": 78, "airflow_task_instances": 506, "airflow_logs": 1819, "airflow_jobs": 119},
-        "airflow_history_states": {"dag_runs": {"failed": 38, "success": 40}, "task_instances": {"failed": 84, "skipped": 68, "success": 246, "upstream_failed": 108}},
-        "managed_file_copy_integrity": {"entries": 462, "bytes": 142076524, "missing_or_mismatched": 0},
-        "asset_location_integrity": {"total_locations": 191, "available_local_locations_checked": 190, "unavailable_locations": 1, "independent_size_and_sha256_matches": 190, "mismatches": 0},
+        "record_counts": {
+          "assets": 189,
+          "asset_locations": 191,
+          "acquisitions": 35,
+          "processing_executions": 76,
+          "projects": 45,
+          "workspaces": 18,
+          "workspace_project_links": 40,
+          "active_workspace_project_links": 37,
+          "application_users": 2,
+          "role_assignments": 70,
+          "application_operations": 23,
+          "project_storage_quotas": 45,
+          "storage_roots": 24,
+          "airflow_dag_runs": 78,
+          "airflow_task_instances": 506,
+          "airflow_logs": 1819,
+          "airflow_jobs": 119
+        },
+        "airflow_history_states": {
+          "dag_runs": {
+            "failed": 38,
+            "success": 40
+          },
+          "task_instances": {
+            "failed": 84,
+            "skipped": 68,
+            "success": 246,
+            "upstream_failed": 108
+          }
+        },
+        "managed_file_copy_integrity": {
+          "entries": 462,
+          "bytes": 142076524,
+          "missing_or_mismatched": 0
+        },
+        "asset_location_integrity": {
+          "total_locations": 191,
+          "available_local_locations_checked": 190,
+          "unavailable_locations": 1,
+          "independent_size_and_sha256_matches": 190,
+          "mismatches": 0,
+          "unavailable_condition": "one registered historical asset location could not be opened/read during verification; it was not deleted, recreated, copied over, or silently repaired. The historical set therefore has no recoverable content for that location, and this limitation remains open."
+        },
         "preservation": "pre-upgrade and post-upgrade representative counts matched; 0 historical operation cancellation fields, 0 acquisition owner fields and 0 processing operation-link fields were populated by migration",
         "schema_drift": "0 unexpected differences at accepted revision 0026; 2 expected acquisition cancellation columns belong to later repository revision 0027",
-        "application_reads": {"startup": "passed", "readiness_http": 200, "persisted_operation_read": "succeeded", "project_read_authorization": true, "active_membership": true, "quota_visibility": "quota, committed, reserved and available bytes read through application functions"},
+        "application_reads": {
+          "startup": "passed",
+          "readiness_http": 200,
+          "persisted_operation_read": "succeeded",
+          "project_read_authorization": true,
+          "active_membership": true,
+          "quota_visibility": "quota, committed, reserved and available bytes read through application functions"
+        },
         "scheduler_safety": "restored Airflow metadata was queried only; no restored Airflow scheduler, DAG processor, worker or historical run was started",
         "current_schema_created_data_recovery": "not verified; source set predates accepted revision 0026"
       },
@@ -503,27 +599,54 @@
       "keycloak": "26.5.5",
       "registry_migration_head": "0026_processing_cancellation"
     },
-    "backup_gate": "deploy/compose.ps1 backup requires canonical application writers stopped; existing approved workflow was not bypassed and canonical services were not stopped. Current compatible recovery set could not be created without explicit operational approval/quiescence.",
-    "official_guidance": [
-      "PostgreSQL 17 pg_restore documents actual database restore distinct from archive listing",
-      "Airflow 3.4.0 recommends a consistent metadata database backup before migrations and instances stopped where no hot backup exists",
-      "NIST SP 800-34 Rev.1 includes alternate-platform recovery and contingency-plan testing"
-    ],
-    "manifest_compatibility_fix": {
-      "format_version": 1,
-      "fields": ["application image ID", "identity image ID", "Airflow execution image IDs", "registry revision", "PostgreSQL version", "Airflow version", "application configuration version", "identity configuration version", "compatibility prerequisites", "consistency method", "backup scope"],
-      "focused_regression_tests": "4 passed",
-      "legacy_manifest_compatibility": "old recovery manifests without compatibility fields remain accepted",
-      "historical_manifest_mutation": "none"
-    },
+    "backup_gate": "A current-schema recovery set was not created. Canonical services remained running. deploy/compose.ps1 now accepts an explicit verification project, execution ID, scratch root, and independent recovery destination and verifies exact per-container ownership before requiring only that isolated application's and Airflow's writers be stopped. Canonical backup invocation retains its writer-quiescence gate. No recovery set was captured because a complete owned current-schema fixture stack with accepted records was not retained for backup/independent restore.",
     "official_guidance": [
       "PostgreSQL 17 pg_restore actual restoration flags and ownership behavior",
       "Alembic version-aware metadata comparison; database was compared at accepted revision 0026 without applying repository revision 0027",
       "Airflow 3.4.0 metadata database backup guidance; historical Airflow stack was never started",
       "Playwright locator guidance for accessible user-facing button interaction"
     ],
-    "backup_gate": "A current-schema recovery set was not created. deploy/compose.ps1 backup requires writer quiescence; no approval to stop canonical writers was granted. Under the existing protected workflow, a controlled maintenance window is required.",
+    "manifest_compatibility_fix": {
+      "format_version": 1,
+      "fields": [
+        "application image ID",
+        "identity image ID",
+        "Airflow execution image IDs",
+        "registry revision",
+        "PostgreSQL version",
+        "Airflow version",
+        "application configuration version",
+        "identity configuration version",
+        "compatibility prerequisites",
+        "consistency method",
+        "backup scope"
+      ],
+      "focused_regression_tests": "4 passed",
+      "legacy_manifest_compatibility": "old recovery manifests without compatibility fields remain accepted",
+      "historical_manifest_mutation": "none"
+    },
+    "r04_c3_t01_t05_execution": {
+      "date": "2026-12-19",
+      "historical_revision_correction": "Actual archived registry revision is 0021_operation_checkpoints; prior report of 0023 was incorrect. No historical recovery set was modified.",
+      "unavailable_historical_asset": "One of 191 registered locations remained unavailable; 190 readable locations matched registered size and SHA-256. The unavailable location was recorded and left untouched.",
+      "backup_metadata": "Backup helper obtains registry revision from the selected database and image IDs from actual selected runtime containers. It no longer uses working-tree HEAD for the recovery manifest.",
+      "verification_target_support": "Added explicit isolated Compose project/execution/root/destination parameters, exact execution-label validation, per-project database/network targeting, and isolated writer quiescence check; canonical guards remain in place.",
+      "browser_lint": "Removed unused dirname import from apps/web/scripts/verify-operations-browser.mjs.",
+      "regressions": "5 recovery manifest tests passed; 4 focused verifier scenario/cleanup tests passed; Ruff, formatting, focused Pyright (0 diagnostics), and frontend ESLint passed.",
+      "airflow_attempt": "The first isolated run used the default broad Airflow scenarios, successfully executed a LocalExecutor probe and a cooperative-cancellation case, then failed because the cooperative-cancellation fixture did not reach a confirmed terminal state. Its exact labeled stack was removed. It did not create a recovery set or establish accepted backup evidence.",
+      "backup_restore_acceptance": "No current-schema recovery set was created or independently restored. No record-count comparison, 0026 restored-schema drift check, restored application/engine reads, or current-schema asset integrity acceptance was completed.",
+      "durations": "Focused checks completed under 8 seconds combined; initial broad Airflow verification ran approximately 3 minutes before owned-stack cleanup. No backup or restoration duration exists.",
+      "canonical_health": "8/8 dataris-public-pilot services healthy after execution.",
+      "completion": {
+        "historical_restore": true,
+        "historical_upgrade_to_0026": true,
+        "current_schema_backup_restore": false,
+        "fresh_canonical_backup": false,
+        "c3_04_product_capability": false,
+        "c3_05_product_capability": false
+      }
+    },
     "canonical_health_after": "8/8 dataris-public-pilot services healthy",
-    "acceptance": "Historical restoration and upgrade are complete; current-schema recovery acceptance remains open pending an authorized current-schema recovery set, actual isolated restoration, and verification of records originally created under that schema."
+    "acceptance": "Historical restoration and historical upgrade are complete. Current-schema backup and independent restoration remain unverified. Fresh canonical backup remains a separate maintenance requirement; no synthetic verification result is represented as a canonical recovery point. C3-04 and C3-05 remain open pending actual current-schema restore evidence."
   }
 }

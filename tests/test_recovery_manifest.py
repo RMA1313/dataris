@@ -41,6 +41,17 @@ def test_manifest_generation_records_compatibility_and_preserves_legacy_inventor
     validate_recovery_manifest(generated)
 
 
+def test_manifest_compatibility_uses_database_revision_and_runtime_image_ids(
+    compatibility: dict[str, object],
+) -> None:
+    compatibility["registry_revision"] = "0026_processing_cancellation"
+    compatibility["application_image_id"] = "sha256:runtime-application-image"
+    generated = build_recovery_manifest({"files": []}, compatibility)
+
+    assert generated["compatibility"]["registry_revision"] == "0026_processing_cancellation"
+    assert generated["compatibility"]["application_image_id"] == "sha256:runtime-application-image"
+
+
 def test_old_manifest_without_compatibility_remains_accepted() -> None:
     validate_recovery_manifest({"captured_at_utc": "2026-12-17", "files": []})
 
