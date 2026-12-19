@@ -1,8 +1,8 @@
 {
   "checkpoint": "R04-C1 and R04-C2",
-  "status": "R04-C1 and R04-C2 complete within tested boundaries",
-  "captured_at_utc": "2026-12-18T21:22:18Z",
-  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; R04-C2 cancellation accepted through queued/running cancellation, races, pending ownership and actual registered Bronze forced cancellation; SMB/NFS mounted storage guarantees and escaped-session descendants remain unverified",
+  "status": "R04-C1 and R04-C2 cancellation engine complete within tested boundaries; overall R04 remains in progress",
+  "captured_at_utc": "2026-12-19",
+  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; C2-A01–A10 cancellation engine accepted within tested operation, acquisition and supervised-process boundaries. Frontend operation management, restoration, FULL verification and deployment remain out of scope. SMB/NFS mounted storage guarantees and descendants escaping the supervised session remain unverified",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -210,7 +210,28 @@
       },
       "quota_and_storage": "Standalone HTTP/API acquisition paths do not reserve project quota, so no reservation release or settlement applies. Verified committed HTTP bytes and API page assets remain. Confirmed S3 staging cleanup is separate from logical quota; the final attempt-owned output remains for C1 reconciliation. Physical temporary bytes are not counted as logical project quota.",
       "verification": "Focused PostgreSQL integration selection: 4 passed (HTTP subprocess cancellation/resume, paginated API cancellation/resume, authenticated cancellation endpoint idempotency/owner preservation, migration chain). HTTP and API cancellation journeys were rerun individually with evidence output. Focused S3 profile: 4 tests passed, including actual RustFS cancellation observed after the real conditional copy response boundary. Ruff and format passed; focused Pyright passed with 0 diagnostics. Execution-owned PostgreSQL and RustFS resources were cleaned. No Airflow scenario, FULL verification, or deployment run.",
-      "limitations": "The application URL-submission endpoint remains unavailable, so standalone acquisition records are cancelled through the project-scoped acquisition route. Botocore cancellation is observed after an in-flight SDK call returns; configured request timeouts bound that wait. No project quota settlement exists for these standalone paths. SMB/NFS and versioned-object deletion behavior are not claimed."
+      "limitations": "The application URL-submission endpoint remains unavailable, so standalone acquisition records are cancelled through the project-scoped acquisition route. Botocore cancellation is observed after an in-flight SDK call returns; configured request timeouts bound that wait. No project quota settlement exists for these standalone paths. SMB/NFS and versioned-object deletion behavior are not claimed. Managed-acquisition quota integration is an M16 requirement."
+    },
+    "r04_c2_a09_a10_final_acceptance": {
+      "status": "accepted within tested boundaries",
+      "new_regressions": {
+        "dispatch_vs_cancellation": "PostgreSQL 17 row-lock ordering regression passed: dispatch-first persisted handoff and pending cancellation intent, then dispatch refused Airflow submission; cancellation-first terminalized queued work and dispatch returned 409.",
+        "concurrent_cancellation_requests": "Two synchronized authenticated cancellation requests both returned 200; one durable actor/time intent remained, operation became cancelled, and its single active reservation was released.",
+        "results": "2 new deterministic PostgreSQL regressions passed; affected managed-operation selection passed 7 tests, including completion settlement, owner preservation, authorization and superseded Bronze output fencing."
+      },
+      "final_acceptance_matrix": {
+        "queued_cancellation_and_quota_release": "covered by existing PostgreSQL/API regression and prior accepted Airflow evidence",
+        "cooperative_and_forced_bronze_cancellation": "covered by accepted isolated Airflow LocalExecutor journeys; actual forced process-session termination, terminal settlement, no retry and one reservation release recorded",
+        "cancellation_vs_successful_completion": "both row-lock orderings covered by existing PostgreSQL regression; exactly one success or pending cancellation outcome and corresponding quota state",
+        "pending_cancellation_ownership": "active and unknown owners preserved; confirmed terminated owner may settle cancelled and release reservation",
+        "http_api_authorization_and_resume": "project-scoped authorization/cross-project denial, idempotency, terminal handling, explicit resume_cancelled=true, no implicit resume, checkpoint/page integrity and ownership preserved",
+        "remote_s3_cancellation": "RustFS cancellation observed after bounded SDK call; attempt-owned physical output remains unregistered and preserved",
+        "checkpoint_output_and_superseded_settlement": "cancellation fences plus existing PostgreSQL checkpoint/output/attempt fencing evidence; no stale authoritative registration or quota settlement",
+        "unregistered_physical_output": "retained as attempt-owned reconciliation evidence; no automatic registration or deletion",
+        "standalone_acquisition_quota": "no quota reservation exists; managed-acquisition quota integration recorded for M16"
+      },
+      "verification": "New cancellation/dispatch and simultaneous-cancellation PostgreSQL tests: 2 passed. Directly affected managed-operation PostgreSQL selection: 7 passed. HTTP/API acquisition and authorization PostgreSQL selection: 3 passed. Existing S3 profile including RustFS acquisition cancellation: 4 passed. Focused Ruff, format and Pyright passed with zero diagnostics. PostgreSQL and RustFS verifier-owned resources cleaned. Existing Airflow evidence reused; no Airflow journey repeated.",
+      "limitations": "No claim of immediate interruption of blocked SDK requests, containment of arbitrary escaped descendants, SMB/NFS compatibility, versioned S3 deletion guarantees, or standalone project quota settlement. No frontend, restoration, FULL verification, deployment or commit."
     }
   },
   "verification": {
@@ -357,7 +378,7 @@
     "c1_c09_recovery_authorization_accepted": true,
     "c1_c10_final_recovery_acceptance_accepted": true,
     "r04_c2": true,
-    "overall_r04": true,
+    "overall_r04": false,
     "c2_a01": true,
     "c2_a02": true,
     "c2_a03": true,
@@ -365,6 +386,9 @@
     "c2_a05": true,
     "c2_a06": true,
     "c2_a07": true,
-    "c2_a08": true
+    "c2_a08": true,
+    "c2_a09": true,
+    "c2_a10": true,
+    "c2_a_cancellation_engine": true
   }
 }

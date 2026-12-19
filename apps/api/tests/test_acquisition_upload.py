@@ -902,6 +902,254 @@ def test_cancellation_and_success_settlement_serialize_on_operation_row(upload_j
         )
 
 
+def test_concurrent_cancellation_requests_release_one_queued_reservation(upload_journey):
+    """Concurrent authorized requests share one durable intent and release."""
+    from dataris.registry import (
+        application_operations,
+        assets,
+        project_storage_reservations,
+        registry_identities,
+    )
+
+    journey = upload_journey
+    operation_id, reservation_id, input_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=input_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=input_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=input_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=reservation_id,
+                project_id=uuid.UUID(journey["project"]),
+                operation_id=str(operation_id),
+                purpose="bronze_outputs",
+                reserved_bytes=100,
+                state="active",
+            )
+        )
+
+    url = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{operation_id}/cancel"
+    )
+    ready = threading.Barrier(2)
+    release = threading.Event()
+    responses: list[tuple[int, dict[str, Any]]] = []
+
+    clients = [TestClient(journey["client"].app) for _ in range(2)]
+    for client in clients:
+        client.cookies.set("dataris_session", journey["owner_cookie"])
+        client.cookies.set("dataris_csrf", journey["headers"]["X-CSRF-Token"])
+
+    def cancel(client: TestClient) -> None:
+        ready.wait(timeout=10)
+        assert release.wait(10)
+        response = client.post(url, headers=journey["headers"])
+        responses.append((response.status_code, response.json()))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(cancel, clients[0])
+        second = pool.submit(cancel, clients[1])
+        # Both requests reach the gate before release; PostgreSQL row locking serializes them.
+        ready.wait(timeout=10)
+        release.set()
+        first.result(timeout=15)
+        second.result(timeout=15)
+
+    assert [status for status, _ in responses] == [200, 200]
+    assert all(body["status"] == "cancelled" for _, body in responses)
+    with journey["engine"].connect() as connection:
+        operation = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == operation_id)
+            )
+            .mappings()
+            .one()
+        )
+        reservation = (
+            connection.execute(
+                select(project_storage_reservations).where(
+                    project_storage_reservations.c.id == reservation_id
+                )
+            )
+            .mappings()
+            .one()
+        )
+    assert operation["status"] == "cancelled"
+    assert operation["cancellation_requested_at"] is not None
+    assert operation["cancellation_requested_by"] == journey["actor"]
+    assert reservation["state"] == "released"
+
+
+def test_cancellation_and_dispatch_handoff_serialize_on_operation_row(upload_journey):
+    """Dispatch-first leaves pending intent; cancellation-first prevents handoff."""
+    from dataris.registry import application_operations, assets, registry_identities
+
+    journey = upload_journey
+    engine = journey["engine"]
+    operation_id, input_id = uuid.uuid4(), uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(registry_identities.insert().values(id=input_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=input_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=input_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+
+    from dataris_api import operations
+
+    original_submit = operations._airflow_submit
+    submitted: list[tuple[str, int]] = []
+    operations._airflow_submit = lambda _request, run_id, _operation_id, attempt: submitted.append(
+        (run_id, attempt)
+    )
+    try:
+        # Dispatch acquires the operation row first and pauses before commit.
+        dispatch_locked, dispatch_release = threading.Event(), threading.Event()
+        results: dict[str, Any] = {}
+
+        def claim_dispatch() -> None:
+            with engine.begin() as connection:
+                row = (
+                    connection.execute(
+                        select(application_operations)
+                        .where(application_operations.c.id == operation_id)
+                        .with_for_update()
+                    )
+                    .mappings()
+                    .one()
+                )
+                changed = connection.execute(
+                    application_operations.update()
+                    .where(
+                        application_operations.c.id == operation_id,
+                        application_operations.c.status == "queued",
+                        application_operations.c.cancellation_requested_at.is_(None),
+                    )
+                    .values(dispatch_handed_off_at=datetime.now(UTC))
+                )
+                assert changed.rowcount == 1 and row["status"] == "queued"
+                dispatch_locked.set()
+                assert dispatch_release.wait(10)
+
+        def cancel_dispatch_first() -> None:
+            assert dispatch_locked.wait(10)
+            results["cancel"] = journey["client"].post(
+                f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+                f"/operations/{operation_id}/cancel",
+                headers=journey["headers"],
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dispatch_future = pool.submit(claim_dispatch)
+            cancel_future = pool.submit(cancel_dispatch_first)
+            assert dispatch_locked.wait(10)
+            dispatch_release.set()
+            dispatch_future.result(timeout=15)
+            cancel_future.result(timeout=15)
+
+        assert results["cancel"].status_code == 200
+        assert results["cancel"].json()["status"] == "queued"
+        with engine.connect() as connection:
+            row = (
+                connection.execute(
+                    select(application_operations).where(
+                        application_operations.c.id == operation_id
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert row["status"] == "queued"
+        assert row["dispatch_handed_off_at"] is not None
+        assert row["cancellation_requested_at"] is not None
+        # The dispatch endpoint must see the durable intent before contacting Airflow.
+        journey["client"].post(
+            f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+            f"/operations/{operation_id}/dispatch",
+            headers=journey["headers"],
+        )
+        assert submitted == []
+
+        # Cancellation-first on a fresh queued row terminalizes it before dispatch.
+        second_id, second_input = uuid.uuid4(), uuid.uuid4()
+        with engine.begin() as connection:
+            connection.execute(registry_identities.insert().values(id=second_input, kind="asset"))
+            connection.execute(
+                assets.insert().values(
+                    id=second_input,
+                    role="original",
+                    byte_size=0,
+                    integrity={},
+                    provenance_refs=[],
+                    relationships=[],
+                    state="finalized",
+                )
+            )
+            connection.execute(
+                application_operations.insert().values(
+                    id=second_id,
+                    project_id=uuid.UUID(journey["project"]),
+                    submitted_by=journey["actor"],
+                    kind="bronze",
+                    input_asset_id=second_input,
+                    output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                    airflow_run_id=f"dataris_{second_id.hex}_attempt_1",
+                    status="queued",
+                )
+            )
+        second_url = (
+            f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+            f"/operations/{second_id}"
+        )
+        cancelled = journey["client"].post(second_url + "/cancel", headers=journey["headers"])
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        dispatch = journey["client"].post(second_url + "/dispatch", headers=journey["headers"])
+        assert dispatch.status_code == 409
+        assert submitted == []
+    finally:
+        operations._airflow_submit = original_submit
+
+
 def test_cancellation_reconciliation_preserves_active_and_unknown_owners(
     upload_journey, monkeypatch
 ):
