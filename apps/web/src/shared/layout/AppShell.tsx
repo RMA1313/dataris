@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X, ListChecks } from 'lucide-react'
 import { useSystemStatus } from '../api/useSystemStatus'
 import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'
@@ -57,6 +57,7 @@ export function AppShell() {
           </NavLink>
           <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Workspaces"><Layers3 size={17} /><span>Workspaces</span></NavLink>
           {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Data catalog"><Database size={17} /><span>Data catalog</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its catalog"><Database size={17} /><span>Data catalog</span><span className="nav-coming">Select project</span></div>}
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Operations"><ListChecks size={17} /><span>Operations</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its operations"><ListChecks size={17} /><span>Operations</span><span className="nav-coming">Select project</span></div>}
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
               <Icon size={17} /><span>{label}</span><span className="nav-coming">Soon</span>
