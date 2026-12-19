@@ -22,9 +22,13 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep every nested `uv run` in the maintained, locked application environment.
@@ -241,6 +245,24 @@ def airflow_image_matches_source(docker: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == expected
 
 
+def airflow_source_identity() -> str:
+    package_root = ROOT / "src" / "dataris"
+    digest = hashlib.sha256()
+    for path in sorted(package_root.rglob("*.py")):
+        digest.update(path.relative_to(package_root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def image_build_identity(docker: str, image: str) -> str:
+    result = docker_command(docker, ["image", "inspect", "--format", "{{.Id}}", image])
+    if result.returncode:
+        return "missing"
+    return result.stdout.strip()
+
+
 def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
         "from pathlib import Path; import dataris; "
@@ -261,6 +283,28 @@ def airflow_api_image_ready(docker: str) -> bool:
         ],
     )
     return result.returncode == 0
+
+
+def airflow_api_source_matches(docker: str) -> bool:
+    package_root = ROOT / "apps" / "api" / "dataris_api"
+    digest = hashlib.sha256()
+    for path in sorted(package_root.rglob("*.py")):
+        digest.update(path.relative_to(package_root).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    check = (
+        "import hashlib,pathlib;root=pathlib.Path('/app/apps/api/dataris_api');"
+        "d=hashlib.sha256();"
+        "[(d.update(p.relative_to(root).as_posix().encode()),d.update(b'\\0'),"
+        "d.update(p.read_bytes()),d.update(b'\\0')) for p in sorted(root.rglob('*.py'))];"
+        "print(d.hexdigest())"
+    )
+    result = docker_command(
+        docker,
+        ["run", "--rm", "--entrypoint", "python", "dataris-api:0.1.0", "-c", check],
+    )
+    return result.returncode == 0 and result.stdout.strip() == digest.hexdigest()
 
 
 def airflow_compose_command(
@@ -445,10 +489,23 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
     browser_client_secret = secrets.token_urlsafe(32)
     browser_user_id = str(uuid.uuid4())
     ports = {}
+    allocated_ports: set[int] = set()
     for name in ("WEB", "API", "KEYCLOAK"):
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            ports[name] = listener.getsockname()[1]
+        candidate_ports = list(range(30000, 40000))
+        secrets.SystemRandom().shuffle(candidate_ports)
+        for port in candidate_ports:
+            if port in allocated_ports:
+                continue
+            with socket.socket() as listener:
+                try:
+                    listener.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+                ports[name] = port
+                allocated_ports.add(port)
+                break
+        else:
+            raise RuntimeError(f"Could not allocate a loopback port for isolated {name}")
     web_origin = f"http://127.0.0.1:{ports['WEB']}"
     api_origin = f"http://127.0.0.1:{ports['API']}"
     keycloak_origin = f"http://127.0.0.1:{ports['KEYCLOAK']}"
@@ -463,6 +520,8 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
     client["redirectUris"] = [f"{api_origin}/api/v1/auth/callback"]
     client["webOrigins"] = [web_origin]
     client["attributes"]["post.logout.redirect.uris"] = f"{web_origin}/*"
+    unauthorized_user_id = str(uuid.uuid4())
+    unauthorized_password = secrets.token_urlsafe(32)
     realm["users"] = [
         {
             "id": browser_user_id,
@@ -473,13 +532,28 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
             "firstName": "Synthetic",
             "lastName": "Verifier",
             "credentials": [{"type": "password", "value": browser_password, "temporary": False}],
-        }
+        },
+        {
+            "id": unauthorized_user_id,
+            "username": "verify-unauthorized",
+            "enabled": True,
+            "email": "verify-unauthorized@localhost",
+            "emailVerified": True,
+            "firstName": "Unauthorized",
+            "lastName": "Verifier",
+            "credentials": [
+                {"type": "password", "value": unauthorized_password, "temporary": False}
+            ],
+        },
     ]
     (directory / "realm" / "realm-dataris.json").write_text(json.dumps(realm), encoding="utf-8")
     browser_credentials = {
         "username": "verify-user",
         "password": browser_password,
         "subject": browser_user_id,
+        "unauthorized_username": "verify-unauthorized",
+        "unauthorized_password": unauthorized_password,
+        "unauthorized_subject": unauthorized_user_id,
         "web_origin": web_origin,
         "api_origin": api_origin,
         "keycloak_origin": keycloak_origin,
@@ -545,6 +619,7 @@ from dataris.registry import (
     project_storage_quotas,
     projects,
     registry_identities,
+    application_operations,
 )
 from dataris.asset_registry import AssetRegistry
 from dataris.local_storage import register_existing_file
@@ -631,6 +706,28 @@ with engine.begin() as connection:
     csrf='verify-csrf-'+uuid.uuid4().hex
     connection.execute(insert(sessions).values(id=session_id,token_hash=digest(raw_session),user_id=user_id,csrf_hash=digest(csrf),created_at=now,expires_at=now+timedelta(hours=1),revoked_at=None))
 register_existing_file(registry,engine.connect,asset_id=asset_id,dataset_id=dataset_id,storage_id=input_id,source_path=input_path,relative_path='bronze-input.csv',provenance_ref='source-record://synthetic-airflow-recovery')
+with engine.begin() as connection:
+    connection.execute(
+        insert(application_operations),
+        [
+            {
+                'id': operation_id,
+                'project_id': project_id,
+                'submitted_by': user_id,
+                'kind': 'bronze',
+                'input_asset_id': asset_id,
+                'output_storage_id': output_id,
+                'airflow_run_id': f'dataris_{operation_id.hex}_attempt_1',
+                'status': 'cancelled',
+                'cancellation_requested_at': now - timedelta(minutes=5),
+                'cancellation_requested_by': user_id,
+                'created_at': now - timedelta(hours=1, seconds=ordinal),
+                'updated_at': now - timedelta(hours=1, seconds=ordinal),
+            }
+            for ordinal in range(22)
+            for operation_id in [uuid.uuid4()]
+        ],
+    )
 print(json.dumps({'workspace_id':str(workspace_id),'project_id':str(project_id),'dataset_id':str(dataset_id),'asset_id':str(asset_id),'input_storage_id':str(input_id),'output_storage_id':str(output_id),'user_id':str(user_id),'session':raw_session,'csrf':csrf}))
 engine.dispose()
 """,
@@ -649,7 +746,246 @@ engine.dispose()
     if source.returncode:
         raise RuntimeError(f"Could not seed synthetic Bronze fixture: {source.stderr.strip()}")
     fixture = json.loads(source.stdout)
+    browser = json.loads((directory / "browser.json").read_text(encoding="utf-8"))
+    authorization_script = f"""import sys,uuid
+sys.path.insert(0,"/app/apps/api")
+from sqlalchemy import insert
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris_api.identity import users
+from dataris_api.authorization import assign_scoped_role
+from datetime import UTC,datetime
+engine=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
+now=datetime.now(UTC)
+with engine.begin() as connection:
+    user_values = {{"id": uuid.uuid4(),
+        "issuer": {json.dumps(browser["keycloak_origin"] + "/realms/dataris")},
+        "subject": {json.dumps(browser["subject"])},
+        "display_name": "Synthetic browser user", "email": "verify-user@localhost",
+        "email_verified": True, "active": True, "created_at": now, "updated_at": now}}
+    user = connection.execute(
+        insert(users).values(**user_values).returning(users.c.id)
+    ).scalar_one()
+    assign_scoped_role(connection, user, "project_admin", "project",
+        {json.dumps(fixture["project_id"])}, now)
+engine.dispose()
+"""
+    authorized = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", authorization_script]
+    )
+    if authorized.returncode:
+        raise RuntimeError(
+            f"Could not grant the synthetic OIDC project role: {authorized.stderr.strip()}"
+        )
+    other_project_id = str(uuid.uuid4())
+    other_workspace_id = str(uuid.uuid4())
+    other_dataset_id = str(uuid.uuid4())
+    other_project_seed = f"""import sys,uuid
+sys.path.insert(0,"/app/apps/api")
+from sqlalchemy import insert
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import Registry,projects,registry_identities,project_datasets
+from dataris_api.identity import workspace_projects,workspaces
+from datetime import UTC,datetime
+engine=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
+now=datetime.now(UTC)
+workspace_id=uuid.UUID({json.dumps(other_workspace_id)})
+project_id=uuid.UUID({json.dumps(other_project_id)})
+dataset_id=uuid.UUID({json.dumps(other_dataset_id)})
+with engine.begin() as c:
+ c.execute(insert(workspaces).values(
+     id=workspace_id, name="Synthetic protected workspace", created_at=now, updated_at=now))
+ Registry().register(c, "dataset", {{"contract_version":"1.0", "id":str(dataset_id),
+     "kind":"dataset", "name":"Synthetic protected dataset"}})
+ config={{"contract_version":"1.0", "id":str(project_id),
+     "kind":"project", "name":"Synthetic protected project",
+     "datasets":[{{"id":str(dataset_id)}}], "processing_target":"Bronze",
+     "enabled":True, "requirement_refs":["synthetic"],
+     "access_policy_refs":["synthetic"], "usage_policy_refs":["synthetic"]}}
+ c.execute(insert(registry_identities).values(id=project_id, kind="project"))
+ c.execute(insert(projects).values(id=project_id, name=config["name"], configuration=config))
+ c.execute(insert(project_datasets).values(
+     project_id=project_id, dataset_id=dataset_id, enabled=True))
+ c.execute(insert(workspace_projects).values(
+     workspace_id=workspace_id, project_id=project_id, created_at=now))
+engine.dispose()
+"""
+    seeded = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", other_project_seed]
+    )
+    if seeded.returncode:
+        raise RuntimeError(
+            f"Could not seed the synthetic protected project: {seeded.stderr.strip()}"
+        )
+    fixture["other_project_id"] = other_project_id
+    fixture["other_workspace_id"] = other_workspace_id
+    fixture["browser_operations"] = []
+    unauthorized = json.loads((directory / "browser.json").read_text(encoding="utf-8"))
+    unauthorized_seed = f"""import sys,uuid
+sys.path.insert(0,"/app/apps/api")
+from sqlalchemy import insert
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris_api.identity import users
+from datetime import UTC,datetime
+engine=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
+now=datetime.now(UTC)
+with engine.begin() as c:
+ c.execute(insert(users).values(id=uuid.uuid4(),
+     issuer={json.dumps(unauthorized["keycloak_origin"] + "/realms/dataris")},
+     subject={json.dumps(unauthorized["unauthorized_subject"])},
+     display_name="Synthetic unauthorized user", email="verify-unauthorized@localhost",
+     email_verified=True, active=True, created_at=now, updated_at=now))
+engine.dispose()
+"""
+    unauthorized_created = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", unauthorized_seed]
+    )
+    if unauthorized_created.returncode:
+        raise RuntimeError(
+            "Could not seed the isolated unauthorized identity: "
+            f"{unauthorized_created.stderr.strip()}"
+        )
+    gate_path = directory / "storage" / "bronze-gate-operation"
+    gate_path.write_text(str(uuid.uuid4()), encoding="utf-8")
     return fixture
+
+
+def browser_recovery_fixture(
+    docker: str, project: str, scheduler: str, directory: Path, fixture: Mapping[str, object]
+) -> dict[str, str]:
+    """Leave one genuinely terminated attempt recoverable for the UI journey."""
+    storage = directory / "storage"
+    gate = storage / "bronze-gate"
+    for suffix in ("", ".started", ".child", ".release"):
+        gate.with_suffix(suffix).unlink(missing_ok=True)
+    (storage / "bronze-gate-mode").write_text("force", encoding="utf-8")
+    endpoint = (
+        f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}/operations"
+    )
+    operation = application_api_request(
+        docker, project, "POST", endpoint + "/bronze", fixture, {"asset_id": fixture["asset_id"]}
+    )
+    operation_id = operation["operation_id"]
+    run_id = operation["airflow_run_id"]
+    (storage / "bronze-gate-operation").write_text(operation_id, encoding="utf-8")
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    gate_data = None
+    while time.monotonic() < deadline:
+        observed = docker_command(
+            docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"]
+        )
+        child = docker_command(
+            docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate.child"]
+        )
+        if observed.returncode == 0 and child.returncode == 0:
+            gate_data = json.loads(observed.stdout)
+            gate_data["child_pid"] = child.stdout.strip()
+            break
+        time.sleep(0.5)
+    if not gate_data or gate_data.get("operation_id") != operation_id:
+        raise RuntimeError(
+            "Browser recovery operation did not reach the deterministic execution gate"
+        )
+    task_query = (
+        "import sys,uuid; sys.path.insert(0,'/app/apps/api'); "
+        "from sqlalchemy import select; from dataris.configuration import load_yaml; "
+        "from dataris.database import DatabaseSettings,create_postgres_engine; "
+        "from dataris.registry import application_operations; "
+        "cfg=load_yaml('/run/config/database.yml'); "
+        "e=create_postgres_engine(DatabaseSettings.from_mapping(cfg['database'])); "
+        f"q=select(application_operations.c.owner_pid).where("
+        f"application_operations.c.id==uuid.UUID('{operation_id}')); "
+        "r=e.connect().execute(q).scalar_one(); "
+        "print(r); e.dispose()"
+    )
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    task = None
+    while time.monotonic() < deadline:
+        task = docker_command(
+            docker,
+            [
+                "exec",
+                f"{project}-application-api-1",
+                "python",
+                "-c",
+                task_query,
+            ],
+        )
+        if task.returncode == 0 and task.stdout.strip().isdigit():
+            break
+        time.sleep(0.5)
+    if task is None or task.returncode or not task.stdout.strip().isdigit():
+        raise RuntimeError("Could not identify the owned Airflow task for browser recovery")
+    task_pid = task.stdout.strip()
+    stopped = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "/home/airflow/.local/bin/python",
+            "-c",
+            f"import os; os.kill({int(task_pid)}, 9)",
+        ],
+    )
+    if stopped.returncode:
+        raise RuntimeError("Could not terminate the execution-owned recovery task")
+    process_check = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "/home/airflow/.local/bin/python",
+            "-c",
+            (
+                "from pathlib import Path; "
+                f"p=Path('/proc/{task_pid}/stat'); "
+                "fields=p.read_text().split(') ',1)[1].split() if p.exists() else []; "
+                "assert not fields or fields[0] in ('Z','X')"
+            ),
+        ],
+    )
+    if process_check.returncode:
+        raise RuntimeError("The persisted browser recovery owner is still live")
+    run_query = (
+        f"select state from dag_run where dag_id='dataris_application_bronze' "  # noqa: S608
+        f"and run_id='{run_id}'"
+    )
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    while time.monotonic() < deadline:
+        current = docker_command(
+            docker,
+            [
+                "exec",
+                "-i",
+                f"{project}-airflow-postgres-1",
+                "psql",
+                "-U",
+                "airflow_verify",
+                "-d",
+                "airflow",
+                "-Atc",
+                run_query,
+            ],
+        )
+        if current.returncode == 0 and current.stdout.strip() == "failed":
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Terminated browser recovery Airflow attempt did not settle failed")
+    reconcile_status, reconcile = application_api_response(
+        docker, project, "POST", endpoint + f"/{operation_id}/reconcile", fixture, {}
+    )
+    if reconcile_status != 200 or reconcile.get("state") != "recoverable":
+        raise RuntimeError(f"Browser recovery fixture was not eligible: {reconcile}")
+    (storage / "bronze-gate-mode").unlink(missing_ok=True)
+    (storage / "bronze-gate-operation").unlink(missing_ok=True)
+    browser_operations = fixture["browser_operations"]
+    if not isinstance(browser_operations, list):
+        raise RuntimeError("Browser operation identity list is missing")
+    browser_operations.append(operation_id)
+    return {"operation_id": operation_id, "attempt": "1", "airflow_run_id": run_id}
 
 
 def application_api_request(
@@ -657,7 +993,7 @@ def application_api_request(
     project: str,
     method: str,
     path: str,
-    fixture: dict[str, str],
+    fixture: Mapping[str, object],
     body: dict | None = None,
 ) -> dict:
     """Use a persisted synthetic application session against the isolated API."""
@@ -684,7 +1020,7 @@ def application_api_response(
     project: str,
     method: str,
     path: str,
-    fixture: dict[str, str],
+    fixture: Mapping[str, object],
     body: dict | None = None,
 ) -> tuple[int, dict]:
     """Return the authenticated API status and JSON body, including expected denials."""
@@ -724,17 +1060,91 @@ print(json.dumps({{'status': status, 'body': json.loads(raw) if raw else {{}}}})
     return int(response["status"]), response["body"]
 
 
-def browser_acceptance(docker: str, project: str, directory: Path, env_file: Path) -> bool:
+def browser_acceptance(
+    docker: str,
+    project: str,
+    directory: Path,
+    env_file: Path,
+    fixture: Mapping[str, object],
+) -> bool:
     """Build and run the optional synthetic OIDC journey against owned services."""
-    built = airflow_compose_command(
-        docker,
-        project,
-        ["build", "browser-frontend"],
-        env_file=env_file,
-        timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+    docker_path = shutil.which("docker")
+    if docker_path is None:
+        raise RuntimeError("Docker is required for browser acceptance")
+    docker = docker_path
+    browser_operations = fixture.get("browser_operations")
+    if not isinstance(browser_operations, list) or not browser_operations:
+        raise RuntimeError("No actual browser recovery operation was prepared")
+    image_state = {
+        "airflow": image_build_identity(docker, "dataris-airflow:3.4.0"),
+        "api": image_build_identity(docker, "dataris-api:0.1.0"),
+        "web": image_build_identity(docker, "dataris-web:0.1.0"),
+        "airflow_source": airflow_source_identity(),
+    }
+    print(
+        f"Browser image source identities before startup: {json.dumps(image_state, sort_keys=True)}"
     )
-    if built.returncode:
-        raise RuntimeError(f"Isolated frontend image build failed: {built.stderr.strip()}")
+    if not airflow_image_matches_source(docker):
+        print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
+        built = docker_command(
+            docker,
+            ["build", "--file", "airflow/Dockerfile", "--tag", "dataris-airflow:3.4.0", "."],
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+        )
+        if built.returncode or not airflow_image_matches_source(docker):
+            raise RuntimeError(
+                f"Airflow image rebuild failed source identity: {built.stderr.strip()}"
+            )
+    if not airflow_api_image_ready(docker) or not airflow_api_source_matches(docker):
+        print("Rebuilding stale dataris-api:0.1.0 from apps/api/Dockerfile.", flush=True)
+        built = docker_command(
+            docker,
+            ["build", "--file", "apps/api/Dockerfile", "--tag", "dataris-api:0.1.0", "."],
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+        )
+        if (
+            built.returncode
+            or not airflow_api_image_ready(docker)
+            or not airflow_api_source_matches(docker)
+        ):
+            raise RuntimeError(
+                f"API image rebuild failed current-source validation: {built.stderr.strip()}"
+            )
+    frontend_root = ROOT / "apps" / "web"
+    frontend_digest = hashlib.sha256()
+    for path in sorted(frontend_root.rglob("*")):
+        if path.is_file() and (
+            "src" in path.parts
+            or path.name
+            in {
+                "package.json",
+                "package-lock.json",
+                "Dockerfile",
+                "vite.config.ts",
+                "tsconfig.json",
+            }
+        ):
+            frontend_digest.update(path.relative_to(frontend_root).as_posix().encode())
+            frontend_digest.update(b"\0")
+            frontend_digest.update(path.read_bytes())
+            frontend_digest.update(b"\0")
+    browser_image_stamp = directory / "web-source-identity"
+    current_frontend_identity = frontend_digest.hexdigest()
+    if (
+        not browser_image_stamp.exists()
+        or browser_image_stamp.read_text(encoding="utf-8") != current_frontend_identity
+    ):
+        print("Building dataris-web:0.1.0 from current frontend source.", flush=True)
+        built = airflow_compose_command(
+            docker,
+            project,
+            ["build", "browser-frontend"],
+            env_file=env_file,
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+        )
+        if built.returncode:
+            raise RuntimeError(f"Isolated frontend image build failed: {built.stderr.strip()}")
+        browser_image_stamp.write_text(current_frontend_identity, encoding="utf-8")
     started = airflow_compose_command(
         docker,
         project,
@@ -745,6 +1155,19 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
     if started.returncode:
         raise RuntimeError(f"Browser service readiness failed: {started.stderr.strip()}")
     credentials = json.loads((directory / "browser.json").read_text(encoding="utf-8"))
+    compose_container = f"{project}-api-1"
+    for container in (compose_container, f"{project}-browser-frontend-1"):
+        ownership = docker_command(
+            docker,
+            [
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "org.dataris.verify.execution"}}',
+                container,
+            ],
+        )
+        if ownership.returncode or ownership.stdout.strip() != os.environ["DATARIS_VERIFY_RUN_ID"]:
+            raise RuntimeError(f"Browser container ownership check failed for {container}")
     node_environment = os.environ.copy()
     node_environment.update(
         DATARIS_VERIFY_WEB_ORIGIN=credentials["web_origin"],
@@ -753,13 +1176,24 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
         DATARIS_VERIFY_USERNAME=credentials["username"],
         DATARIS_VERIFY_PASSWORD=credentials["password"],
         DATARIS_VERIFY_SUBJECT=credentials["subject"],
-        DATARIS_VERIFY_API_CONTAINER=f"{project}-api-1",
+        DATARIS_VERIFY_API_CONTAINER=compose_container,
+        DATARIS_VERIFY_EXECUTION_ID=os.environ["DATARIS_VERIFY_RUN_ID"],
+        DATARIS_VERIFY_USERNAME_UNAUTHORIZED=credentials["unauthorized_username"],
+        DATARIS_VERIFY_PASSWORD_UNAUTHORIZED=credentials["unauthorized_password"],
+        DATARIS_VERIFY_SUBJECT_UNAUTHORIZED=credentials["unauthorized_subject"],
+        DATARIS_VERIFY_WORKSPACE_ID=str(fixture["workspace_id"]),
+        DATARIS_VERIFY_PROJECT_ID=str(fixture["project_id"]),
+        DATARIS_VERIFY_ASSET_ID=str(fixture["asset_id"]),
+        DATARIS_VERIFY_ARTIFACTS=str(ROOT / "apps" / "web" / "artifacts" / "r04c2b"),
+        DATARIS_VERIFY_OTHER_PROJECT_ID=str(fixture["other_project_id"]),
+        DATARIS_VERIFY_OTHER_WORKSPACE_ID=str(fixture["other_workspace_id"]),
+        DATARIS_VERIFY_RECOVERY_OPERATION_ID=str(browser_operations[0]),
     )
     web_root = ROOT / "apps" / "web"
     npm = shutil.which("npm")
     if npm is None:
         raise RuntimeError("npm is required to run the isolated Playwright journey")
-    npm_command = [npm, "run", "verify:isolated"]
+    npm_command = [npm, "run", "verify:operations"]
     if npm.lower().endswith((".cmd", ".bat")):
         node = shutil.which("node")
         npm_cli = Path(npm).resolve().parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
@@ -767,7 +1201,7 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
             raise RuntimeError(
                 "Node.js and npm-cli.js are required for Windows browser verification"
             )
-        npm_command = [node, str(npm_cli), "run", "verify:isolated"]
+        npm_command = [node, str(npm_cli), "run", "verify:operations"]
     try:
         result = subprocess.run(
             npm_command,
@@ -790,7 +1224,13 @@ def browser_acceptance(docker: str, project: str, directory: Path, env_file: Pat
 
 
 AIRFLOW_SCENARIOS = frozenset(
-    {"probe", "orphan-recovery", "cooperative-cancellation", "forced-cancellation"}
+    {
+        "probe",
+        "orphan-recovery",
+        "cooperative-cancellation",
+        "forced-cancellation",
+        "browser-operations",
+    }
 )
 
 
@@ -935,6 +1375,7 @@ def run_forced_cancellation(
     expected_run = f"dataris_{uuid.UUID(operation_id).hex}_attempt_1"
     if operation.get("status") != "queued" or run_id != expected_run:
         raise RuntimeError(f"Invalid forced-cancellation submission identity: {operation}")
+    return {"operation_id": operation_id, "airflow_run_id": run_id}
 
     deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
     gate_data: dict[str, str] | None = None
@@ -1170,22 +1611,32 @@ def airflow_stack(
         print("Build dataris-airflow:3.4.0 before running this profile.", file=sys.stderr)
         return 2
     if not airflow_image_matches_source(docker):
-        print(
-            "The existing dataris-airflow:3.4.0 image does not contain the current "
-            "src/dataris application source. Rebuild it with the repository's Airflow "
-            "Dockerfile before running Airflow integration verification.",
-            file=sys.stderr,
+        print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
+        built = docker_command(
+            docker,
+            ["build", "--file", "airflow/Dockerfile", "--tag", "dataris-airflow:3.4.0", "."],
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
         )
-        return 2
+        if built.returncode or not airflow_image_matches_source(docker):
+            print(f"Airflow image rebuild failed: {built.stderr.strip()}", file=sys.stderr)
+            return 2
     api_image = docker_command(docker, ["image", "inspect", "dataris-api:0.1.0"])
-    if api_image.returncode or not airflow_api_image_ready(docker):
+    if (
+        api_image.returncode
+        or not airflow_api_image_ready(docker)
+        or not airflow_api_source_matches(docker)
+    ):
         print("Building current dataris-api:0.1.0 from apps/api/Dockerfile.", flush=True)
         built = docker_command(
             docker,
             ["build", "--file", "apps/api/Dockerfile", "--tag", "dataris-api:0.1.0", "."],
             timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
         )
-        if built.returncode or not airflow_api_image_ready(docker):
+        if (
+            built.returncode
+            or not airflow_api_image_ready(docker)
+            or not airflow_api_source_matches(docker)
+        ):
             print(
                 f"Current API image build/validation failed: {built.stderr.strip()}",
                 file=sys.stderr,
@@ -1232,7 +1683,7 @@ def airflow_stack(
             )
             if migrate_result.returncode:
                 raise RuntimeError(
-                    f"Registry migration to 0026 failed: {migrate_result.stderr.strip()}"
+                    f"Registry migration to head failed: {migrate_result.stderr.strip()}"
                 )
             print(f"Registry migration command completed: {migrate_result.stdout.strip()}")
             started = airflow_compose_command(
@@ -1400,11 +1851,11 @@ def airflow_stack(
                     f"Synthetic executor probe succeeded: run {probe_run_id}; "
                     "LocalExecutor task and child process completed."
                 )
-                if selected_scenarios == frozenset({"probe"}):
+                if selected_scenarios == frozenset({"probe"}) or (
+                    browser and selected_scenarios == frozenset({"browser-operations"})
+                ):
                     raise AirflowScenarioCompleteError
             fixture = seed_airflow_bronze_fixture(docker, project, directory)
-            if browser:
-                browser_acceptance(docker, project, directory, env_file)
             dag_ready = False
             dag_deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
             while time.monotonic() < dag_deadline:
@@ -1422,7 +1873,12 @@ def airflow_stack(
                 raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
             needs_bronze = bool(
                 selected_scenarios
-                & {"orphan-recovery", "cooperative-cancellation", "forced-cancellation"}
+                & {
+                    "orphan-recovery",
+                    "cooperative-cancellation",
+                    "forced-cancellation",
+                    "browser-operations",
+                }
             )
             if needs_bronze:
                 unpaused = docker_command(
@@ -1437,7 +1893,9 @@ def airflow_stack(
                 f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
                 f"{fixture['project_id']}/operations"
             )
-            if airflow_scenario_requested(selected_scenarios, "cooperative-cancellation"):
+            if not browser and airflow_scenario_requested(
+                selected_scenarios, "cooperative-cancellation"
+            ):
                 cancel_operation = run_cooperative_cancellation(
                     docker,
                     project,
@@ -1451,7 +1909,9 @@ def airflow_stack(
                     f"attempt 1; Airflow run {cancel_operation['airflow_run_id']}; "
                     "persisted cancelled."
                 )
-            if airflow_scenario_requested(selected_scenarios, "forced-cancellation"):
+            if not browser and airflow_scenario_requested(
+                selected_scenarios, "forced-cancellation"
+            ):
                 forced = run_forced_cancellation(
                     docker,
                     project,
@@ -1469,6 +1929,13 @@ def airflow_stack(
                     f"process group {forced['process_group']}; reservation "
                     f"{forced['reservation_id']} released once."
                 )
+            if browser and airflow_scenario_requested(selected_scenarios, "browser-operations"):
+                recovery = browser_recovery_fixture(docker, project, scheduler, directory, fixture)
+                print(
+                    f"Browser recovery fixture: operation {recovery['operation_id']}; "
+                    f"terminated attempt 1; run {recovery['airflow_run_id']}."
+                )
+                browser_acceptance(docker, project, directory, env_file, fixture)
             if not airflow_scenario_requested(selected_scenarios, "orphan-recovery"):
                 print("Selected Airflow scenario(s) completed.")
                 raise AirflowScenarioCompleteError
@@ -1988,22 +2455,42 @@ engine.dispose()
                 if tail.stdout:
                     print(tail.stdout[-5000:], file=sys.stderr)
         finally:
-            stopped = airflow_compose_command(
-                docker,
-                project,
-                ["--profile", "browser", "down", "--volumes", "--remove-orphans"],
-                env_file=env_file,
+            preserve_browser_stack = (
+                browser
+                and airflow_scenario_requested(selected_scenarios, "browser-operations")
+                and result == 0
             )
-            if stopped.returncode:
+            stopped = (
+                None
+                if preserve_browser_stack
+                else airflow_compose_command(
+                    docker,
+                    project,
+                    ["--profile", "browser", "down", "--volumes", "--remove-orphans"],
+                    env_file=env_file,
+                )
+            )
+            if stopped is not None and stopped.returncode:
                 print(
                     f"Owned verification cleanup failed: {stopped.stderr.strip()}", file=sys.stderr
                 )
                 result = 3
-            else:
+            elif not preserve_browser_stack:
                 print(f"Removed owned Compose stack {project}, its volumes and isolated network.")
-        scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
-        if not scratch_mounts_clean or not remove_verification_directory(directory):
-            result = 3
+            else:
+                print(
+                    f"Kept verified Compose stack {project} running; retained private run data at "
+                    f"{directory}."
+                )
+        preserve_browser_stack = (
+            browser
+            and airflow_scenario_requested(selected_scenarios, "browser-operations")
+            and result == 0
+        )
+        if not preserve_browser_stack:
+            scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
+            if not scratch_mounts_clean or not remove_verification_directory(directory):
+                result = 3
         return result
     except (OSError, RuntimeError) as error:
         print(f"Could not prepare Airflow verification: {error}", file=sys.stderr)

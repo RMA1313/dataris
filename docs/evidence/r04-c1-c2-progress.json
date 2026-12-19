@@ -1,6 +1,6 @@
 {
-  "checkpoint": "R04-C1, R04-C2-A, and R04-C2-B01–B02",
-  "status": "R04-C1 and R04-C2-A/B01–B02 complete within tested boundaries; overall R04 remains in progress",
+  "checkpoint": "R04-C1, R04-C2-A, and R04-C2-B01–B06",
+  "status": "R04-C1, R04-C2-A, and R04-C2-B01–B06 complete within tested boundaries; overall R04 remains in progress",
   "captured_at_utc": "2026-12-19",
   "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; C2-A01–A10 cancellation engine and C2-B01–B02 operation API accepted within tested operation, acquisition and supervised-process boundaries. Frontend operation management, restoration, FULL verification and deployment remain out of scope. SMB/NFS mounted storage guarantees and descendants escaping the supervised session remain unverified",
   "verification_environment": {
@@ -358,12 +358,50 @@
     "replication_operation_id": "156cb934-3309-4728-b6a4-322d18ebc458",
     "relocation_operation_id": "5dac5108-f399-4a9e-8ca6-dd4053d5f075"
   },
+  "browser_operation_management_acceptance": {
+    "date": "2026-12-19",
+    "command": "uv run --locked python scripts/verify.py --profile browser --scenario browser-operations browser",
+    "verification_project": "dataris-verify-c140dd541d38",
+    "execution_label": "c140dd541d3844e39fb6f216a0cb37ac",
+    "identities": "Isolated authenticated primary and unauthorized Keycloak identities; synthetic project and execution fixture",
+    "operation_listing": "Project-scoped authenticated list; first page 20, second page 1, has_more true; browser navigated between pages",
+    "unknown_progress": "Failed eligible operation exposed null checkpoint/unknown progress, active quota, and one prior attempt without fabricating progress",
+    "retry_and_recovery": {
+      "operation_id": "ad183af8-cb5a-4208-8cdd-0c6fb56710d7",
+      "initial_status": "failed; server-authoritative retry action shown",
+      "attempt": 2,
+      "status": "succeeded",
+      "attempt_history_count": 2,
+      "result_asset_id": "b918a646-7f38-4e58-b40a-6b6596b156c5",
+      "refresh_persistence": "After browser refresh, status remained succeeded with attempt 2 and the same result asset"
+    },
+    "cancellation": {
+      "operation_id": "26524824-691b-4660-946e-df5191642c1e",
+      "requested": "running with cancellation_requested true and pending cancellation message visible",
+      "confirmed": "cancelled on attempt 1; displayed distinctly from the pending request"
+    },
+    "authorization": {
+      "cross_project_detail": "HTTP 404; operation concealed",
+      "separate_authenticated_identity": "HTTP 404 for unauthorized project operation listing"
+    },
+    "asset_operation_access": "Bronze operation submitted through the UI (HTTP 202); asset operations page retained access and showed no asset-level Retry control",
+    "screenshots": "apps/web/artifacts/r04c2b/operation-list-page-2.png, operation-detail.png, operation-cancelled.png, operation-retry-persisted.png, operation-asset-operations.png, operation-access-denied.png",
+    "sanitized_browser_evidence": "apps/web/artifacts/r04c2b/browser-evidence.json; API paths redact workspace, project, operation and asset identifiers",
+    "images": "Frontend, application API and Airflow image source identities were checked before startup; stale verification images were rebuilt from current sources",
+    "ownership_and_health": "The successful execution-owned isolated Compose stack was retained with its exact execution label. All nine verification services and all eight canonical dataris-public-pilot services were healthy at acceptance closeout.",
+    "acceptance": "C2-B03–B06 and C2-B complete within the authenticated browser journeys and tested integration boundaries; no deployment, FULL verification, or commit"
+  },
   "migration": "0024_execution_process_owners: durable process identity columns on acquisitions and application_operations plus immutable application operation UUID/attempt association on processing executions. Required for PID reuse, host/boot restart and output reconciliation across superseding attempts. Verified from empty and prior-schema paths on isolated PostgreSQL 17.12. Also added 0026_processing_cancellation: a confirmed forced cancellation can terminalize the matching Bronze processing execution as cancelled; downgrade refuses while cancelled rows exist.",
   "dependencies": "none",
   "deployment": "not deployed; canonical services and volumes were preserved",
   "completion": {
     "c2_b01_operation_management_api": true,
     "c2_b02_execution_visibility": true,
+    "c2_b03_operation_management_ui": true,
+    "c2_b04_authenticated_operation_cancellation": true,
+    "c2_b05_retry_and_recovery_ui": true,
+    "c2_b06_browser_acceptance": true,
+    "c2_b_operation_management": true,
     "c1_a": true,
     "c1_a06": true,
     "c1_a04": true,

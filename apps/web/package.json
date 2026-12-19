@@ -14,6 +14,7 @@
     "test": "vitest run",
     "verify:browser": "node scripts/verify-browser.mjs",
     "verify:isolated": "node scripts/verify-isolated-browser.mjs",
+    "verify:operations": "node scripts/verify-operations-browser.mjs",
     "verify:m15": "node scripts/verify-m15.mjs",
     "verify:m14c": "node scripts/verify-m14c.mjs",
     "preview": "vite preview --host 127.0.0.1"

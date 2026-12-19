@@ -171,7 +171,7 @@ services:
     image: dataris-api:0.1.0
     labels: *verify-labels
     entrypoint: ["alembic"]
-    command: ["-c", "/run/config/alembic.ini", "upgrade", "0026"]
+    command: ["-c", "/run/config/alembic.ini", "upgrade", "head"]
     environment:
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
       DATARIS_DATABASE_SCHEMA: public
@@ -277,6 +277,12 @@ services:
       DATARIS_OIDC_REDIRECT_URI: ${VERIFY_API_ORIGIN:?required}/api/v1/auth/callback
       DATARIS_WEB_ORIGIN: ${VERIFY_WEB_ORIGIN:?required}
       DATARIS_SESSION_SECRET: ${VERIFY_SESSION_SECRET:?required}
+      DATARIS_PROCESS_HOST_ID: ${VERIFY_EXECUTION_ID:?required}
+      DATARIS_AIRFLOW_API_ORIGIN: http://airflow-api-server:8080
+      DATARIS_AIRFLOW_USERNAME: admin
+      DATARIS_AIRFLOW_PASSWORD_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /run/secrets/simple_auth_manager_passwords.json
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
       DATARIS_COOKIE_SECURE: "false"
       DATARIS_ALLOWED_ORIGINS: ${VERIFY_WEB_ORIGIN:?required}
     ports:
@@ -285,6 +291,13 @@ services:
       - type: bind
         source: ${VERIFY_ROOT:?required}/config
         target: /run/config
+        read_only: true
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/storage
+        target: /var/lib/dataris
+      - type: bind
+        source: ${VERIFY_ROOT:?required}/secrets/simple_auth_manager_passwords.json
+        target: /run/secrets/simple_auth_manager_passwords.json
         read_only: true
       - registry-certificates:/run/certificates:ro
     depends_on:
