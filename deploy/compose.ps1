@@ -300,8 +300,48 @@ function New-RecoverySet {
         } else { Copy-Item -LiteralPath $Source -Destination $Destination }
     }
     $Entries = @(Get-ChildItem -LiteralPath $SetPath -File -Recurse | ForEach-Object { [pscustomobject]@{ path=$_.FullName.Substring($SetPath.Length + 1).Replace('\','/'); bytes=$_.Length; sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } })
-    $Manifest = [ordered]@{ captured_at_utc=$Timestamp; git_revision=(& git -C $RepositoryRoot rev-parse HEAD).Trim(); image_ids=@(Invoke-DeploymentCompose -ComposeArguments @('images', '--format', 'json') | ConvertFrom-Json | ForEach-Object {$_.ID}); free_bytes_at_start=$Capacity; files=$Entries }
-    $Manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Encoding utf8
+    $Images = @(Invoke-DeploymentCompose -ComposeArguments @('images', '--format', 'json') | ConvertFrom-Json)
+    $ImageByService = @{}
+    foreach ($Image in $Images) {
+        if ($Image.ContainerName -match ('^' + [regex]::Escape($DeploymentProjectName) + '-(.+)-[0-9]+$')) {
+            $ServiceName = $Matches[1]
+            $ImageByService[$ServiceName] = $Image.ID
+        }
+    }
+    $ApplicationImageId = $ImageByService['api']
+    $ExecutionImages = @{}
+    foreach ($ServiceName in @('airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')) {
+        $ExecutionImages[$ServiceName] = $ImageByService[$ServiceName]
+    }
+    if (-not $ApplicationImageId -or @($ExecutionImages.Values | Where-Object { -not $_ }).Count) {
+        throw 'Recovery compatibility metadata requires application and all Airflow execution image identities.'
+    }
+    $RegistryRevision = (& docker exec postgres psql -U (Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER') -d (Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB') -Atc 'SELECT version_num FROM dataris_alembic_version' 2>$null).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $RegistryRevision) { throw 'Could not capture registry migration revision.' }
+    $PostgreSQLVersion = (& docker exec postgres psql -U (Get-DeploymentValue -Name 'DATARIS_POSTGRES_USER') -d (Get-DeploymentValue -Name 'DATARIS_POSTGRES_DB') -Atc 'SHOW server_version' 2>$null).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $PostgreSQLVersion) { throw 'Could not capture PostgreSQL version.' }
+    $AirflowImageId = $ExecutionImages['airflow-api-server']
+    $AirflowVersion = (& docker run --rm --network none --entrypoint airflow $AirflowImageId version 2>$null).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $AirflowVersion) { throw 'Could not capture Airflow version.' }
+    $ApplicationConfigurationVersion = Get-DeploymentValue -Name 'DATARIS_APPLICATION_VERSION'
+    if (-not $ApplicationConfigurationVersion) { $ApplicationConfigurationVersion = '0.1.0' }
+    $Compatibility = [ordered]@{
+        application_image_id = $ApplicationImageId
+        identity_image_id = $ImageByService['keycloak']
+        execution_image_ids = $ExecutionImages
+        registry_revision = $RegistryRevision
+        postgresql_version = $PostgreSQLVersion
+        airflow_version = $AirflowVersion
+        application_configuration_version = $ApplicationConfigurationVersion
+        identity_configuration_version = 'realm-dataris-v1'
+        prerequisites = @('PostgreSQL 17', 'CPython 3.12', "Dataris application $ApplicationConfigurationVersion", "Apache Airflow $AirflowVersion")
+        consistency_method = 'canonical application writers quiesced; PostgreSQL custom-format dumps; managed files copied and SHA-256 inventoried'
+        backup_scope = @('registry PostgreSQL database', 'Airflow metadata PostgreSQL database', 'managed storage', 'Airflow logs and secrets', 'application configuration', 'identity configuration')
+    }
+    $Manifest = [ordered]@{ captured_at_utc=$Timestamp; git_revision=(& git -C $RepositoryRoot rev-parse HEAD).Trim(); image_ids=@($Images | ForEach-Object {$_.ID}); free_bytes_at_start=$Capacity; files=$Entries }
+    $Manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Encoding utf8
+    $Compatibility | ConvertTo-Json -Compress -Depth 8 | & uv run --locked --no-sync --group test python -m dataris.recovery_manifest (Join-Path $SetPath 'manifest.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery compatibility metadata validation failed.' }
     Write-Host "Recovery set captured: $SetPath"
 }
 
@@ -315,6 +355,9 @@ function Test-RecoverySet {
     if (-not $Sets.Count) { throw 'No recovery sets found.' }
     $SetPath = $Sets[0].FullName
     $Manifest = Get-Content -LiteralPath (Join-Path $SetPath 'manifest.json') -Raw | ConvertFrom-Json
+    $ManifestPath = Join-Path $SetPath 'manifest.json'
+    & uv run --locked --no-sync --group test python -c "import json,sys; from dataris.recovery_manifest import validate_recovery_manifest; validate_recovery_manifest(json.load(open(sys.argv[1], encoding='utf-8-sig')))" $ManifestPath
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery compatibility manifest is invalid.' }
     foreach ($Entry in $Manifest.files) {
         $Path = Join-Path $SetPath $Entry.path.Replace('/', '\')
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Recovery file missing: $($Entry.path)" }

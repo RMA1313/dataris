@@ -124,8 +124,8 @@ export function OperationDetailPage() {
     <section className="operation-actions" aria-label="Available operation actions">
       {!isTerminal && allowedActions.includes('cancel') && !pendingCancellation && <Button variant="secondary" disabled={mutation.isPending} onClick={() => act('cancel')}>Cancel operation</Button>}
       {operation.status === 'failed' && allowedActions.includes('retry') && <Button variant="secondary" disabled={mutation.isPending} onClick={() => act('retry')}>{operation.resume_eligible ? 'Retry using verified checkpoint' : 'Retry operation'}</Button>}
-      {!isTerminal && operation.recovery_eligible && <Button variant="secondary" disabled={mutation.isPending} onClick={() => act('recover')}>Recover operation</Button>}
-      {isTerminal && <span className="muted-copy">This operation is terminal.</span>}
+      {operation.recovery_eligible && <Button variant="secondary" disabled={mutation.isPending} onClick={() => act('recover')}>Recover operation</Button>}
+      {isTerminal && !operation.recovery_eligible && <span className="muted-copy">This operation is terminal.</span>}
     </section>
     <section className="operation-detail-grid">
       <Card><h2>Lifecycle</h2><dl className="operation-details"><dt>Status</dt><dd>{operation.status_label}</dd><dt>Created</dt><dd>{displayDate(operation.created_at)}</dd><dt>Updated</dt><dd>{displayDate(operation.updated_at)}</dd><dt>Attempt</dt><dd>{operation.attempt}</dd><dt>Dispatch handed off</dt><dd>{displayDate(operation.dispatch_handed_off_at)}</dd><dt>Execution started</dt><dd>{displayDate(operation.execution_started_at)}</dd><dt>Execution completed</dt><dd>{displayDate(operation.execution_completed_at)}</dd><dt>Execution ID</dt><dd>{operation.execution_id ? <code>{operation.execution_id}</code> : '—'}</dd></dl></Card>

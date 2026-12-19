@@ -1369,6 +1369,103 @@ def test_cancellation_reconciliation_preserves_active_and_unknown_owners(
         )
 
 
+def test_recover_action_confirms_persisted_terminated_attempt_idempotently(
+    upload_journey, monkeypatch
+):
+    from dataris_api import operations
+
+    from dataris.registry import (
+        application_operations,
+        assets,
+        project_storage_reservations,
+        registry_identities,
+    )
+
+    journey = upload_journey
+    operation_id, input_id, reservation_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    now = datetime.now(UTC)
+    with journey["engine"].begin() as connection:
+        connection.execute(registry_identities.insert().values(id=input_id, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=input_id,
+                role="original",
+                byte_size=0,
+                integrity={},
+                provenance_refs=[],
+                relationships=[],
+                state="finalized",
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=uuid.UUID(journey["project"]),
+                submitted_by=journey["actor"],
+                kind="bronze",
+                input_asset_id=input_id,
+                output_storage_id=uuid.UUID(journey["remote_storage_id"]),
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="failed",
+                attempt=1,
+                failure={"category": "airflow_attempt_terminated", "attempt": 1},
+                owner_host="synthetic-host",
+                owner_boot_id="synthetic-boot",
+                owner_pid=987654,
+                owner_started_at=1.0,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=reservation_id,
+                project_id=uuid.UUID(journey["project"]),
+                operation_id=str(operation_id),
+                purpose="bronze_outputs",
+                reserved_bytes=100,
+                state="active",
+            )
+        )
+
+    monkeypatch.setattr(operations, "_airflow_run", lambda *_: {"state": "failed"})
+    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_: ["failed"])
+    monkeypatch.setattr(operations, "_process_owner_state", lambda *_: "confirmed_terminated")
+    monkeypatch.setattr(
+        operations, "classify_execution", lambda *_args, **_kwargs: "confirmed_terminated"
+    )
+    client = journey["client"]
+    endpoint = (
+        f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
+        f"/operations/{operation_id}"
+    )
+
+    recovered = client.post(f"{endpoint}/recover", headers=journey["headers"])
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["state"] == "recoverable"
+    assert recovered.json()["terminated_attempt"] == 1
+    assert client.post(f"{endpoint}/recover", headers=journey["headers"]).json() == recovered.json()
+    observed = client.get(endpoint)
+    assert observed.status_code == 200
+    assert observed.json()["status"] == "failed"
+    assert observed.json()["recovery_eligible"] is True
+
+    with journey["engine"].connect() as connection:
+        assert connection.execute(
+            select(application_operations.c.status, application_operations.c.attempt).where(
+                application_operations.c.id == operation_id
+            )
+        ).one() == ("failed", 1)
+        assert (
+            connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.id == reservation_id
+                )
+            ).scalar_one()
+            == "active"
+        )
+
+
 def test_upload_session_identity_offsets_staging_and_restart(upload_journey, monkeypatch):
     journey = upload_journey
     content = b"identity and restart bytes"

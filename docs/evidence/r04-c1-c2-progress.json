@@ -430,5 +430,100 @@
     "c2_a09": true,
     "c2_a10": true,
     "c2_a_cancellation_engine": true
+  },
+  "r04_c3_package1": {
+    "status": "historical restore and upgrade passed; current-schema recovery acceptance pending approved backup window",
+    "captured_at_utc": "2026-12-19",
+    "browser_evidence_confirmation": {
+      "journeys": 12,
+      "user_facing_recovery_action": "authenticated Retry button invoked from eligible failed operation",
+      "persisted_outcome": "POST retry returned HTTP 202; attempt 2 succeeded; result asset identity persisted after browser refresh",
+      "evidence": "apps/web/artifacts/r04c2b/browser-evidence.json",
+      "screenshots": "apps/web/artifacts/r04c2b/operation-retry-persisted.png and other retained C2 screenshots",
+      "recover_action": {
+        "authenticated_action": "Recover operation button",
+        "operation_id": "a9fbc7f3-a846-448d-821f-03a09109d7cd",
+        "http_status": 200,
+        "response_state": "recoverable",
+        "terminated_attempt": 1,
+        "persisted_after_refresh": "failed; recovery_eligible=true; attempt=1",
+        "journeys_run": 1,
+        "evidence": "apps/web/artifacts/r04c2b/recover-action-evidence.json",
+        "screenshot": "apps/web/artifacts/r04c2b/operation-recover-persisted.png"
+      },
+      "scope_note": "An initial invocation placed --recover-only after the verifier's remainder argument and unintentionally ran the retained 12-journey browser script once. The corrected focused run executed one Recover journey; no canonical service was used."
+    },
+    "verification_stack_cleanup": {
+      "project": "dataris-verify-c140dd541d38",
+      "execution_label": "c140dd541d3844e39fb6f216a0cb37ac",
+      "containers_removed": 9,
+      "volumes_removed": 4,
+      "network_removed": 1,
+      "canonical_health_after": "8/8 healthy; dataris-public-pilot"
+    },
+    "recovery_set_inspection": {
+      "identity": "Dataris-Recovery-20261217T102851Z",
+      "manifest_entries": 462,
+      "file_bytes_sha256": "462 entries checked; 142076524 bytes; 0 missing; 0 mismatches",
+      "manifest_sha256": "197184bb3771ec5ceb4cfc763598f121cadb560c6ced1da8888abe41c964809d",
+      "pg_restore_list": "both PostgreSQL 17 custom archives readable",
+      "database_archives": [
+        "postgres.dump",
+        "airflow-postgres.dump"
+      ],
+      "manifest_gaps": [
+        "one null image ID",
+        "no declared application or schema compatibility",
+        "dump inspection found registry revision 0021_operation_checkpoints, despite prior checkpoint attribution of 0023_upload_asset_fk; current accepted schema is 0026_processing_cancellation"
+      ],
+      "managed_storage": "local managed storage, 65 Airflow logs, Airflow secrets, application config and identity files were restored into isolated destinations; restored local storage roots were rewritten to the execution scratch path before application reads; remote S3 or host data is not established by this set",
+      "actual_restore": {
+        "status": "passed for both PostgreSQL archives",
+        "registry_revision_before_upgrade": "0021_operation_checkpoints",
+        "airflow_alembic_revision": "b4f1a7d2c903",
+        "registry_upgrade_path": ["0021_operation_checkpoints", "0022_resumable_upload_sessions", "0023_upload_asset_fk", "0024_execution_process_owners", "0025_durable_cancellation", "0026_processing_cancellation"],
+        "registry_revision_after_upgrade": "0026_processing_cancellation",
+        "restore_duration_ms_measured_replay": {"registry": 1143.31, "airflow": 1535.53},
+        "upgrade_duration_ms_measured_replay": 1364.55,
+        "record_counts": {"assets": 189, "asset_locations": 191, "acquisitions": 35, "processing_executions": 76, "projects": 45, "workspaces": 18, "workspace_project_links": 40, "active_workspace_project_links": 37, "application_users": 2, "role_assignments": 70, "application_operations": 23, "project_storage_quotas": 45, "storage_roots": 24, "airflow_dag_runs": 78, "airflow_task_instances": 506, "airflow_logs": 1819, "airflow_jobs": 119},
+        "airflow_history_states": {"dag_runs": {"failed": 38, "success": 40}, "task_instances": {"failed": 84, "skipped": 68, "success": 246, "upstream_failed": 108}},
+        "managed_file_copy_integrity": {"entries": 462, "bytes": 142076524, "missing_or_mismatched": 0},
+        "asset_location_integrity": {"total_locations": 191, "available_local_locations_checked": 190, "unavailable_locations": 1, "independent_size_and_sha256_matches": 190, "mismatches": 0},
+        "preservation": "pre-upgrade and post-upgrade representative counts matched; 0 historical operation cancellation fields, 0 acquisition owner fields and 0 processing operation-link fields were populated by migration",
+        "schema_drift": "0 unexpected differences at accepted revision 0026; 2 expected acquisition cancellation columns belong to later repository revision 0027",
+        "application_reads": {"startup": "passed", "readiness_http": 200, "persisted_operation_read": "succeeded", "project_read_authorization": true, "active_membership": true, "quota_visibility": "quota, committed, reserved and available bytes read through application functions"},
+        "scheduler_safety": "restored Airflow metadata was queried only; no restored Airflow scheduler, DAG processor, worker or historical run was started",
+        "current_schema_created_data_recovery": "not verified; source set predates accepted revision 0026"
+      },
+      "restore": "completed from the historical set, then upgraded in an isolated registry database; this does not establish recovery of records originally written under revision 0026"
+    },
+    "runtime_versions": {
+      "postgresql": "17.12",
+      "airflow": "3.4.0",
+      "keycloak": "26.5.5",
+      "registry_migration_head": "0026_processing_cancellation"
+    },
+    "backup_gate": "deploy/compose.ps1 backup requires canonical application writers stopped; existing approved workflow was not bypassed and canonical services were not stopped. Current compatible recovery set could not be created without explicit operational approval/quiescence.",
+    "official_guidance": [
+      "PostgreSQL 17 pg_restore documents actual database restore distinct from archive listing",
+      "Airflow 3.4.0 recommends a consistent metadata database backup before migrations and instances stopped where no hot backup exists",
+      "NIST SP 800-34 Rev.1 includes alternate-platform recovery and contingency-plan testing"
+    ],
+    "manifest_compatibility_fix": {
+      "format_version": 1,
+      "fields": ["application image ID", "identity image ID", "Airflow execution image IDs", "registry revision", "PostgreSQL version", "Airflow version", "application configuration version", "identity configuration version", "compatibility prerequisites", "consistency method", "backup scope"],
+      "focused_regression_tests": "4 passed",
+      "legacy_manifest_compatibility": "old recovery manifests without compatibility fields remain accepted",
+      "historical_manifest_mutation": "none"
+    },
+    "official_guidance": [
+      "PostgreSQL 17 pg_restore actual restoration flags and ownership behavior",
+      "Alembic version-aware metadata comparison; database was compared at accepted revision 0026 without applying repository revision 0027",
+      "Airflow 3.4.0 metadata database backup guidance; historical Airflow stack was never started",
+      "Playwright locator guidance for accessible user-facing button interaction"
+    ],
+    "backup_gate": "A current-schema recovery set was not created. deploy/compose.ps1 backup requires writer quiescence; no approval to stop canonical writers was granted. Under the existing protected workflow, a controlled maintenance window is required.",
+    "canonical_health_after": "8/8 dataris-public-pilot services healthy",
+    "acceptance": "Historical restoration and upgrade are complete; current-schema recovery acceptance remains open pending an authorized current-schema recovery set, actual isolated restoration, and verification of records originally created under that schema."
   }
 }

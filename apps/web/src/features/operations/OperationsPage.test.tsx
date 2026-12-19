@@ -88,7 +88,7 @@ describe('operation detail and actions', () => {
   })
 
   it('posts retry and recover to their accepted routes and refreshes persisted state', async () => {
-    for (const [action, fields] of [['retry', { status: 'failed', status_label: 'Failed', available_actions: ['retry'] }], ['recover', { status: 'running', status_label: 'Running', recovery_eligible: true }]] as [string, Partial<Operation>][]) {
+    for (const [action, fields] of [['retry', { status: 'failed', status_label: 'Failed', available_actions: ['retry'] }], ['recover', { status: 'failed', status_label: 'Failed', failure: { category: 'airflow_attempt_terminated' }, recovery_eligible: true }]] as [string, Partial<Operation>][]) {
       const operation = makeOperation(fields)
       const fetch = vi.fn().mockResolvedValueOnce(jsonResponse(detailBody(operation))).mockResolvedValueOnce(jsonResponse({ operation_id: operationId, status: 'queued', attempt: 2 })).mockResolvedValue(jsonResponse(detailBody(makeOperation({ status: 'queued', status_label: 'Queued', attempt: 2, available_actions: ['cancel'] }))))
       vi.stubGlobal('fetch', fetch)

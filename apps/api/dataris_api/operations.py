@@ -994,7 +994,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
                 .where(
                     application_operations.c.id == operation_id,
                     application_operations.c.project_id == project_id,
-                    application_operations.c.status.in_(("queued", "running")),
+                    application_operations.c.status.in_(("queued", "running", "failed")),
                 )
                 .with_for_update()
             )
@@ -1003,6 +1003,11 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         )
         if operation is None:
             raise HTTPException(409, "Operation is not awaiting reconciliation")
+        if (
+            operation["status"] == "failed"
+            and operation["failure"].get("category") != "airflow_attempt_terminated"
+        ):
+            raise HTTPException(409, "Failed operation is not eligible for recovery")
         attempt = int(operation["attempt"]) + (1 if operation["status"] == "queued" else 0)
         attempt = max(attempt, 1)
         run_id = _attempt_dag_run_id(operation_id, attempt)
@@ -1049,7 +1054,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
                 .where(
                     application_operations.c.id == operation_id,
                     application_operations.c.project_id == project_id,
-                    application_operations.c.status.in_(("queued", "running")),
+                    application_operations.c.status.in_(("queued", "running", "failed")),
                 )
                 .with_for_update()
             )
@@ -1060,6 +1065,20 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         if current is None or int(current["attempt"]) != expected_attempt:
             raise HTTPException(409, "Operation ownership changed during reconciliation")
         process_state = _process_owner_state(connection, current)
+        if current["status"] == "failed":
+            if (
+                current["failure"].get("category") != "airflow_attempt_terminated"
+                or process_state != "confirmed_terminated"
+            ):
+                raise HTTPException(409, "Failed operation is not eligible for recovery")
+            checkpoint = _latest_checkpoint(connection, operation_id)
+            return {
+                "operation_id": str(operation_id),
+                "state": "recoverable",
+                "terminated_attempt": attempt,
+                "airflow_run_id": run_id,
+                "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
+            }
         if current["status"] == "running" and _has_completed_processing(connection, operation_id):
             process_state = "completed_unsettled"
         if current["cancellation_requested_at"] is not None and current["status"] == "running":

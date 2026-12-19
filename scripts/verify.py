@@ -1193,7 +1193,12 @@ def browser_acceptance(
     npm = shutil.which("npm")
     if npm is None:
         raise RuntimeError("npm is required to run the isolated Playwright journey")
-    npm_command = [npm, "run", "verify:operations"]
+    npm_script = (
+        "verify:recover"
+        if os.environ.get("DATARIS_VERIFY_RECOVER_ONLY") == "1"
+        else "verify:operations"
+    )
+    npm_command = [npm, "run", npm_script]
     if npm.lower().endswith((".cmd", ".bat")):
         node = shutil.which("node")
         npm_cli = Path(npm).resolve().parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
@@ -1201,7 +1206,7 @@ def browser_acceptance(
             raise RuntimeError(
                 "Node.js and npm-cli.js are required for Windows browser verification"
             )
-        npm_command = [node, str(npm_cli), "run", "verify:operations"]
+        npm_command = [node, str(npm_cli), "run", npm_script]
     try:
         result = subprocess.run(
             npm_command,
@@ -3455,12 +3460,21 @@ def main() -> int:
         help="select an Airflow scenario (repeatable); default runs the comprehensive suite",
     )
     parser.add_argument(
+        "--recover-only",
+        action="store_true",
+        help="run only the authenticated browser Recover action (browser mode)",
+    )
+    parser.add_argument(
         "pytest_args",
         nargs=argparse.REMAINDER,
         help="optional pytest selection and options after --",
     )
     arguments = parser.parse_args()
     mode = arguments.mode
+    if arguments.recover_only and mode != "browser":
+        parser.error("--recover-only is valid only with browser mode")
+    if arguments.recover_only:
+        os.environ["DATARIS_VERIFY_RECOVER_ONLY"] = "1"
     if arguments.scenario:
         try:
             parse_airflow_scenarios(arguments.scenario)
@@ -3471,6 +3485,8 @@ def main() -> int:
     if mode == "recover":
         return recover_abandoned_resources()
     pytest_args = arguments.pytest_args
+    if "--recover-only" in pytest_args:
+        parser.error("place --recover-only before the browser mode")
     if pytest_args[:1] == ["--"]:
         pytest_args = pytest_args[1:]
     try:
