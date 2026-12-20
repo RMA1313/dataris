@@ -572,6 +572,8 @@ Continuation checkpoint: R04-C1, R04-C2-A, and R04-C2-B are complete within thei
 
 **Definition of Done:** Source/file bytes are preserved without overwrite, all operations are scoped and auditable, unsafe inputs fail closed, and acquisition provenance resolves through existing engine records.
 
+**M16-04 implementation status (2026-12-20):** Not accepted. Restored a fail-closed production crawl gate (`DATARIS_WEB_CRAWL_SECURITY_ACCEPTED=true` is required) and retained the DNS-pinned Scrapy HTTP handler. Fixed header conversion and async handler integration; focused tests cover response types/encoding, relative links, redirects, robots requests and public destination pinning. Added a project/source-authorized, CSRF-protected crawl submission boundary that returns a clear unavailable response while the gate is closed, plus bilingual configuration fields. M16-04B is incomplete: configurations, runs, candidates and provenance are not persisted; there is no Airflow crawl DAG dispatch, cancellation/retry/progress/quota lifecycle, searchable candidate selection, acquisition handoff or results/operations interface. PostgreSQL crawl integration is therefore not available. Combined authenticated browser acceptance remains deferred to M16-05.
+
 ### M17 — Engineering Studio
 
 **Objective:** Configure and submit repeatable Bronze/Silver/Gold workflows and inspect inputs, outputs and run evidence.

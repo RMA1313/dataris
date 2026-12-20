@@ -17,9 +17,11 @@ from uuid import UUID, uuid4
 
 from scrapy import Request, Spider
 from scrapy.crawler import CrawlerRunner
+from scrapy.http import HtmlResponse, Response
 from scrapy.linkextractors import LinkExtractor
 from scrapy.settings import Settings
 from sqlalchemy import select
+from twisted.internet.threads import deferToThread
 
 from dataris.asset_registry import AcquisitionCancelledError
 from dataris.local_storage import (
@@ -56,6 +58,69 @@ class _RequestBudgetMiddleware:
         self.attempts += 1
         spider.actual_request_count = self.attempts
         return None
+
+
+class SecureHTTPDownloadHandler:
+    """Scrapy handler backed exclusively by the DNS-pinned HTTP transport."""
+
+    lazy = True
+
+    def __init__(self, settings: Settings, crawler: Any = None) -> None:
+        import httpx
+
+        self._httpx = httpx
+        self.timeout = settings.getfloat("DOWNLOAD_TIMEOUT")
+        self.max_bytes = settings.getint("DOWNLOAD_MAXSIZE")
+        factory = (
+            httpx.HTTPTransport
+            if settings.getbool("DATARIS_TEST_LOOPBACK_TRANSPORT", False)
+            else PublicHTTPTransport
+        )
+        self._client = httpx.Client(
+            transport=factory(),
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(self.timeout),
+        )
+
+    @classmethod
+    def from_crawler(cls, crawler):  # type: ignore[no-untyped-def]
+        return cls(crawler.settings, crawler)
+
+    async def download_request(self, request, spider=None):  # type: ignore[no-untyped-def]
+
+        return await deferToThread(self._download, request)
+
+    def _download(self, request) -> Response:  # type: ignore[no-untyped-def]
+        headers = [
+            (key.decode("latin-1"), value.decode("latin-1"))
+            for key, values in request.headers.items()
+            for value in values
+        ]
+        with self._client.stream(
+            request.method, request.url, headers=headers, content=request.body or None
+        ) as response:
+            body = bytearray()
+            for block in response.iter_bytes():
+                body.extend(block)
+                if len(body) > self.max_bytes:
+                    raise self._httpx.HTTPError("Crawl response exceeds configured byte limit")
+            raw_headers = {
+                k.encode("latin-1"): v.encode("latin-1") for k, v in response.headers.items()
+            }
+            kwargs = {
+                "url": str(response.url),
+                "status": response.status_code,
+                "headers": raw_headers,
+                "body": bytes(body),
+                "request": request,
+            }
+            if "html" in response.headers.get("content-type", "").lower():
+                return HtmlResponse(**kwargs, encoding=response.encoding or "utf-8")
+            return Response(**kwargs)
+
+    async def close(self) -> None:
+        self._client.close()
 
 
 @dataclass(frozen=True)
@@ -269,7 +334,7 @@ class _ResourceSpider(Spider):
                 "content_disposition": None,
                 "resource_type": "unknown",
                 "depth": request.meta.get("depth", 0),
-                "failure": failure.value.__class__.__name__,
+                "failure": f"{failure.value.__class__.__name__}: {failure.value}",
             },
         )
 
@@ -312,18 +377,22 @@ def _crawler_settings(limits: WebCrawlLimits) -> Settings:
             "DOWNLOADER_MIDDLEWARES": {
                 "dataris.web_acquisition._RequestBudgetMiddleware": 900,
             },
+            "DOWNLOAD_HANDLERS": {
+                "http": "dataris.web_acquisition.SecureHTTPDownloadHandler",
+                "https": "dataris.web_acquisition.SecureHTTPDownloadHandler",
+            },
         }
     )
 
 
 def discover_web_resources(
-    seed_urls: list[str] | tuple[str, ...], *, limits: WebCrawlLimits
+    seed_urls: list[str] | tuple[str, ...],
+    *,
+    limits: WebCrawlLimits,
+    _test_transport_factory: Any = None,
 ) -> dict[str, Any]:
     """Crawl explicit public web scope and return candidate metadata and raw responses."""
     limits.validate()
-    raise RuntimeError(
-        "Web discovery is disabled until Scrapy connection-time destination pinning is available"
-    )
     seeds = tuple(dict.fromkeys(urldefrag(url)[0] for url in seed_urls))
     if not seeds:
         raise ValueError("At least one seed URL is required")
@@ -335,12 +404,20 @@ def discover_web_resources(
         if parsed.hostname.lower() not in allowed:
             raise ValueError("Every seed URL must be inside the explicitly allowed domains")
         validate_public_url(seed, allow_private=limits.allow_private_destinations)
+    if _test_transport_factory is not None and not limits.allow_private_destinations:
+        raise ValueError("Transport override is restricted to private test destinations")
+    if (
+        _test_transport_factory is None
+        and os.environ.get("DATARIS_WEB_CRAWL_SECURITY_ACCEPTED") != "true"
+    ):
+        raise RuntimeError("Web discovery is disabled until security acceptance passes")
 
     context = multiprocessing.get_context("spawn")
     temp_directory = tempfile.TemporaryDirectory(prefix="dataris-web-")
     output = context.Queue(maxsize=1)
     process = context.Process(
-        target=crawl_worker_entrypoint, args=(seeds, limits, temp_directory.name, output)
+        target=crawl_worker_entrypoint,
+        args=(seeds, limits, temp_directory.name, output, _test_transport_factory),
     )
     process.start()
     try:
@@ -371,12 +448,19 @@ def discover_web_resources(
 
 
 def _crawl_worker(
-    seed_urls: tuple[str, ...], limits: WebCrawlLimits, output_directory: str, output: Any
+    seed_urls: tuple[str, ...],
+    limits: WebCrawlLimits,
+    output_directory: str,
+    output: Any,
+    transport_factory: Any = None,
 ) -> None:
     from twisted.internet import defer
     from twisted.internet.task import react
 
-    runner = CrawlerRunner(settings=_crawler_settings(limits))
+    settings = _crawler_settings(limits)
+    if transport_factory is not None:
+        settings.set("DATARIS_TEST_LOOPBACK_TRANSPORT", transport_factory is not None)
+    runner = CrawlerRunner(settings=settings)
     result: dict[str, Any] = {}
 
     async def run_crawl(reactor):  # type: ignore[no-untyped-def]

@@ -65,6 +65,16 @@ class ApiSubmission(BaseModel):
     timeout_seconds: int = 30
 
 
+class CrawlSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_id: UUID
+    seed_urls: list[str]
+    allowed_domains: list[str]
+    max_depth: int = 2
+    max_requests: int = 20
+    obey_robots_txt: bool = True
+
+
 class OperationItem(BaseModel):
     """Stable operation view; progress is null until verified checkpoint data exists."""
 
@@ -112,6 +122,34 @@ def authenticate_request(request: Request) -> None:
 
 
 router.dependencies.append(Depends(authenticate_request))
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/crawls", status_code=503)
+def submit_crawl(workspace_id: UUID, project_id: UUID, body: CrawlSubmission, request: Request):
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        visible_source = connection.execute(
+            select(project_sources.c.source_id)
+            .join(sources, sources.c.id == project_sources.c.source_id)
+            .where(
+                project_sources.c.project_id == project_id,
+                project_sources.c.source_id == body.source_id,
+                project_sources.c.enabled.is_(True),
+                sources.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if visible_source is None:
+            raise HTTPException(404, "Source not found")
+    raise HTTPException(
+        503,
+        detail={
+            "code": "crawl_security_gate_closed",
+            "message": "Crawl dispatch is disabled until security acceptance passes.",
+        },
+    )
 
 
 def _attempt_dag_run_id(operation_id: UUID, attempt: int) -> str:

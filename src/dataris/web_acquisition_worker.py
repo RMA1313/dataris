@@ -6,7 +6,11 @@ from typing import Any
 
 
 def crawl_worker_entrypoint(
-    seed_urls: tuple[str, ...], limits: Any, output_directory: str, output: Any
+    seed_urls: tuple[str, ...],
+    limits: Any,
+    output_directory: str,
+    output: Any,
+    transport_factory: Any = None,
 ) -> None:
     from scrapy.utils.reactor import install_reactor
 
@@ -14,4 +18,4 @@ def crawl_worker_entrypoint(
 
     from dataris.web_acquisition import _crawl_worker
 
-    _crawl_worker(seed_urls, limits, output_directory, output)
+    _crawl_worker(seed_urls, limits, output_directory, output, transport_factory)
