@@ -1,13 +1,13 @@
 {
-  "checkpoint": "R04-C1, R04-C2-A, and R04-C2-B01–B06",
-  "status": "R04-C1, R04-C2-A, and R04-C2-B01–B06 complete within tested boundaries; overall R04 remains in progress",
-  "captured_at_utc": "2026-12-19",
+  "checkpoint": "R04-C1, R04-C2-A/B, and R04-C3 complete within documented boundaries",
+  "status": "R04 product acceptance complete; current-schema recovery and FULL verification passed. Three execution-owned Windows scratch directories remain because host ACLs denied cleanup; canonical operational backup freshness remains separate.",
+  "captured_at_utc": "2026-12-20",
   "r04_c3_r2": {
     "concurrent_queued_cancellation": "Root cause was threading.Barrier(2) with three participants: two workers and the coordinator. The first generation released two participants and the third entered the next generation, timed out, and broke the barrier. Corrected to Barrier(3); this was test synchronization only and did not change production behavior. The focused PostgreSQL 17 test passed 10 consecutive times using one execution-owned database container with isolated schemas, then all 8 neighboring cancellation tests passed.",
     "linux_process_supervision": "Airflow 3.4.0 Linux image matched the current source identity. The suite initially exposed an orphan-zombie observation assumption; the test now temporarily makes itself a Linux child subreaper and explicitly reaps the child. All 10 tests passed in the Linux container. Windows run remains 1 passed and 9 Linux-only skips.",
-    "static": "Ruff and formatting passed for scripts/verify.py, apps/api/tests/test_acquisition_upload.py, and tests/test_airflow_process_supervision.py. Two embedded recovery fixture line-length findings were split without changing generated request semantics. Whole-project Pyright remains blocked by the existing scripts/verify.py airflow_stack complexity diagnostic. tests/test_verify.py has 2 unrelated failures (default scenario expectation and cooperative gate mock); 23 passed."
+    "static": "Resolved the scripts/verify.py airflow_stack Pyright complexity diagnostic by extracting cohesive recovery-scenario handling. Updated tests/test_verify.py to the current default-scenario contract and supplied expected gate persistence data; the module passed 25/25. FULL Ruff, formatting (122 files), and whole-project Pyright passed."
   },
-  "scope": "R04-C1 complete within tested local filesystem and RustFS/S3-compatible boundaries; C2-A01–A10 cancellation engine and C2-B01–B02 operation API accepted within tested operation, acquisition and supervised-process boundaries. Frontend operation management, restoration, FULL verification and deployment remain out of scope. SMB/NFS mounted storage guarantees and descendants escaping the supervised session remain unverified",
+  "scope": "R04 execution management, durable recovery, cancellation, authenticated operation management, historical and current-schema recovery acceptance, and FULL verification are complete within documented tested boundaries. Local filesystem and RustFS/S3-compatible storage are covered; SMB/NFS mount guarantees, arbitrary escaped descendants, and production deployment readiness are not claimed.",
   "verification_environment": {
     "operating_system": "Windows",
     "python": "CPython 3.12.13",
@@ -29,9 +29,9 @@
     "limitations": [
       "Local filesystem and S3-compatible RustFS fencing were verified. SMB/NFS mount guarantees remain unverified, including hard-link behavior under reply loss, stable-storage and directory durability, cross-client cache visibility, and bounded syscall timeouts during disconnection.",
       "HTTP/API acquisition recovery claims only confirmed terminated local owners; source consistency remains provider-defined and separate from byte-integrity verification.",
-      "Registered Bronze termination and retry passed in an execution-owned isolated Airflow LocalExecutor profile on Windows; canonical services were not changed or redeployed.",
+      "Registered Bronze termination and retry passed in execution-owned isolated Airflow LocalExecutor profiles on Windows; canonical services were not changed or redeployed.",
       "The isolated Airflow profile uses a shared PID namespace between its API and scheduler only so the verifier can independently confirm exact process death; this does not establish a production multi-container recovery envelope.",
-      "Cancellation states, worker interruption, API controls, and operation UI controls are incomplete."
+      "Arbitrary descendants that escape the supervised session and immediate interruption of blocked remote SDK calls are not guaranteed."
     ],
     "c1_a03_crash_consistency": "Local publication uses exclusive same-filesystem os.link, so existing paths are never overwritten. A crash or uncertain registry commit after link creation leaves matching final and execution-ID staging hard links, no assumption of acceptance, and a processing execution still running with empty evidence refs; explicit reconciliation is required. File fsync is used on Windows and Linux; parent-directory durability is not claimed uniformly. Network-mounted storage was not tested.",
     "c1_a04_s3_finalization": "Real PostgreSQL 17 plus execution-owned RustFS test passed. Attempt-specific keys use bronze/{operation}/attempt-{n}/{processing-execution}.json. Ownership transferred while the stale attempt's remote finalization call was deliberately delayed; its verified remote object remained unregistered, with no checkpoint or quota settlement. A simulated lost response after remote create left a safely identifiable unregistered object and active reservation. Valid attempt registered exactly one finalized asset/location; remote GET SHA-256 and size matched independent local calculations. Conditional PUT and COPY create behavior was probed on the endpoint; conditional overwrite was rejected and accepted bytes remained unchanged. The reservation was committed exactly once for the single accepted asset. S3 request timeouts are bounded by connect=3s/read=5s and one total SDK attempt. RustFS: rustfs/rustfs:1.0.1-preview.17-glibc; execution-owned container cleaned. Focused integration: 7 passed across Bronze PostgreSQL and S3 storage lifecycle.",
@@ -279,17 +279,17 @@
     }
   },
   "verification": {
-    "ruff": "passed for changed Python files",
-    "format": "passed for changed Python files",
-    "pyright": "passed with 0 diagnostics for Bronze operations, execution owner, and execution owner tests",
+    "ruff": "FULL passed across the repository.",
+    "format": "FULL passed; 122 Python files already formatted.",
+    "pyright": "FULL whole-project Pyright passed with 0 errors, warnings, or informational diagnostics.",
     "dispatch_tests": "8 passed",
     "postgresql_quota_and_migration": "3 passed",
-    "postgresql_bronze_http_api_acquisition": "Bronze persistence node passed in integration run; full run pending after Windows TLS failure and packaging test error",
+    "postgresql_bronze_http_api_acquisition": "FULL PostgreSQL integration completed successfully: 100 passed, 1 supported Windows symlink skip. TLS, migrations, runtime packaging, Bronze, acquisition, cancellation, quota, upload, authorization, and recovery selections passed.",
     "frontend_typecheck": "passed",
     "frontend_lint": "passed",
     "authenticated_browser": "passed persisted identity/workspace and synthetic storage replication/relocation journey",
     "canonical_health": "8 of 8 services running and healthy before and after the browser journey",
-    "unrelated_tls_node": "failed on Windows with PermissionError reading a certificate generated by a Docker container; not counted as acceptance",
+    "unrelated_tls_node": "The previously observed Windows TLS certificate-copy failure was resolved using the established verification TLS workflow; the FULL trusted/invalid certificate PostgreSQL test passed.",
     "bronze_stale_attempt_postgresql": "passed: 1 focused PostgreSQL 17 regression; deterministic threading events; execution-owned disposable container cleaned",
     "bronze_lock_contention_postgresql": "passed: deterministic delayed local publication; captured PostgreSQL blocker/wait event, transaction ages, 2s lock and 3s statement timeouts; unrelated operation and quota writes plus status read completed; execution-owned disposable container cleaned",
     "bronze_existing_postgresql": "passed: 1 existing Bronze PostgreSQL persistence regression",
@@ -307,7 +307,7 @@
     "r04_c1_c07_storage_orphan_reconciliation": "Implemented reconciliation over existing processing execution, application operation attempt, asset location and owner evidence; no separate registry. A processing execution now persists its application operation UUID and attempt in migration 0024, while its operation attempt is atomically fenced when created. Local physical identities are .dataris-staging/{execution UUID} and bronze/{execution UUID}.json; S3 final identity is bronze/{operation UUID}/attempt-{n}/{execution UUID}.json. Local PostgreSQL injected registration failure produced matching staged/final hard links with SHA-256 and size independently checked; exact execution link was reported unknown without owner proof and preserved, and superseded attempts remain preserved. A RustFS plus PostgreSQL ambiguous-write test reported the exact attempt-2 key with independent GET/head size and SHA-256, preserved it on dry run, then explicitly removed it only with terminal failed operation and confirmed-terminated owner; repeat reconciliation found no key. The accepted registered output remained present with its independent SHA-256/size unchanged. Orphan cleanup did not alter the active logical quota reservation or settlement; physical temporary bytes remain separate from logical quota. Storage backend unit suite: 10 passed; local PostgreSQL orphan integration: 1 passed; RustFS/PostgreSQL stale and ambiguous output integration: 1 passed; Ruff, format and focused Pyright passed. Owned database and RustFS containers were removed. Unavailable local roots are reported inaccessible and preserved. No SMB/NFS mount acceptance is claimed.",
     "r04_c1_c10_acceptance_review": "Reused previously recorded acceptance for transactional attempt fencing, durable process identity and actual Bronze/HTTP/API child-process termination recovery; active/unknown owner preservation; recovery concurrency (one recoverable request and one conflict); cross-project 404 authorization; stale checkpoint/output/settlement rejection; duplicate dispatch protection; and idempotent quota settlement. Added execution-to-operation-attempt persistence and tested local and RustFS orphan decisions. Registered accepted output integrity remained unchanged and quota settlement remained exactly once. C1 acceptance is complete within supported local filesystem and tested RustFS/S3-compatible boundaries. Network-mounted SMB/NFS guarantees remain unverified and are excluded from the accepted envelope.",
     "http_api_orphan_recovery_attempt": "Not accepted. Multiple owned PostgreSQL 17 Windows runs executed actual subprocess termination. HTTP reached the pause gate with a verified committed offset; assertion then exposed a missing http_checkpoint in the selected running row. API process termination was exercised, but recovery subprocess exceeded its 60 second bound. Focused implementation Ruff, formatting, and Pyright passed; selected test modules still fail and require correction before acceptance.",
-    "r04_c2_p2_2_cancellation_regressions": "Executed 2026-12-18 on Windows/CPython 3.12.13 with four focused PostgreSQL 17.12 integration tests passing (4 passed, 0 skipped): two real concurrent transactions synchronized on operation-row locks established completion-first (operation succeeded, exact output registered, verified output preserved, reservation committed once, cancellation returned 409) and cancellation-intent-first (worker settlement rejected, operation remained running pending owner termination, reservation remained active); active and unknown owner reconciliation both returned preserved with active reservation; confirmed termination settled cancelled/released; repeat reconcile and retry dispatch were rejected; a previously finalized registered asset retained state and SHA-256. Existing durable queued/running cancellation regressions were rerun in the same selection. Ruff check, format check and focused Pyright passed with zero diagnostics. PostgreSQL verifier-owned container cleanup succeeded. No implementation defect was found. C2-A04–A06 remain open pending P2.3 forced-cancellation acceptance.",
+    "r04_c2_p2_2_cancellation_regressions": "Executed 2026-12-18 on Windows/CPython 3.12.13 with four focused PostgreSQL 17.12 integration tests passing (4 passed, 0 skipped): two real concurrent transactions synchronized on operation-row locks established completion-first (operation succeeded, exact output registered, verified output preserved, reservation committed once, cancellation returned 409) and cancellation-intent-first (worker settlement rejected, operation remained running pending owner termination, reservation remained active); active and unknown owner reconciliation both returned preserved with active reservation; confirmed termination settled cancelled/released; repeat reconcile and retry dispatch were rejected; a previously finalized registered asset retained state and SHA-256. Existing durable queued/running cancellation regressions were rerun in the same selection. Ruff check, format check and focused Pyright passed with zero diagnostics. PostgreSQL verifier-owned container cleanup succeeded. No implementation defect was found. At this 2026-12-18 checkpoint, C2-A04–A06 were pending P2.3; later forced-cancellation acceptance passed and is recorded in the R04 closeout.",
     "r04_c2_p2_3_linux_supervision": {
       "recovery": "Ownership-aware verify recovery removed two confirmed abandoned verifier PostgreSQL containers. No resources bearing the prior dataris-verify-108c56b625da name or execution label remained. Canonical services, volumes, credentials, and data were preserved.",
       "linux_regressions": "9 passed in the existing Linux Airflow image; the leader-exits-first resistant-descendant case passed 10 consecutive executions. Coverage also confirmed a descendant that creates a separate process group remains within the original session boundary and is terminated.",
@@ -392,7 +392,15 @@
       "canonical_health": "8/8 dataris-public-pilot services healthy",
       "checks": "Matching/stale source identity tests: 2 passed; migration-chain PostgreSQL integration: 1 passed; Ruff and formatting passed; Airflow 3.4.0 DAG static analysis: 0 errors and 8 existing unused-expression warnings.",
       "limitations": "No claim for descendants escaping the supervised session; no deploy, HTTP/API cancellation, unrelated Airflow scenarios, FULL verification, or commit."
-    }
+    },
+    "offline_tests": "FULL: 334 passed, 10 supported Windows skips, 105 deselected. Nine skips are Linux procfs supervision cases with 10/10 accepted Linux runs; one skip is unavailable Windows symlink support.",
+    "postgresql_integration": "FULL: 100 passed, 1 supported Windows symlink skip, 348 deselected, on owned PostgreSQL 17.12. Migration, TLS, packaging/runtime, persistence, quota, cancellation, upload, authorization, and recovery cases passed.",
+    "coverage": "FULL first-party coverage report: 69.2% statements and 60.0% branches.",
+    "s3_integration": "RustFS/S3-compatible profile passed 4/4; owned resources cleaned.",
+    "frontend": "Frontend typecheck, lint, production build, and Vitest passed (3 files, 10 tests). Authenticated operations browser journey passed OIDC, listing/detail, retry and refresh persistence, cancellation request/confirmation, project scoping, and unauthorized identity denial.",
+    "packaging_runtime": "Locked source and wheel builds and installed-wheel CLI import smoke passed.",
+    "airflow": "Airflow DAG static analysis passed with 0 errors and 8 existing unused-expression warnings. Isolated cooperative cancellation, forced cancellation, orphan recovery, current-schema recovery fixture, and authenticated browser gates passed. Linux process supervision passed 10/10; the accepted Windows run was 1 passed with 9 exact Linux-only skips.",
+    "current_schema_backup_restore": "Passed against dynamically discovered registry head 0027_acquisition_cancellation and Airflow revision b4f1a7d2c903. Actual recovery set verified; both PostgreSQL archives and managed storage restored independently. Backup elapsed 6.232 s; restore procedure elapsed 4.615 s including owned isolated container readiness, copy, and both pg_restore operations."
   },
   "browser_synthetic_evidence": {
     "workspace_id": "4c0e7d33-10c4-4161-b790-3fdca852f9a0",
@@ -462,7 +470,7 @@
     "c1_c09_recovery_authorization_accepted": true,
     "c1_c10_final_recovery_acceptance_accepted": true,
     "r04_c2": true,
-    "overall_r04": false,
+    "overall_r04": true,
     "c2_a01": true,
     "c2_a02": true,
     "c2_a03": true,
@@ -473,10 +481,16 @@
     "c2_a08": true,
     "c2_a09": true,
     "c2_a10": true,
-    "c2_a_cancellation_engine": true
+    "c2_a_cancellation_engine": true,
+    "c3_historical_restoration": true,
+    "c3_current_schema_backup_restore": true,
+    "c3_04_product_recovery_capability": true,
+    "c3_05_recovery_acceptance": true,
+    "r04_full_verification": true,
+    "fresh_canonical_backup": false
   },
   "r04_c3_package1": {
-    "status": "historical restore and upgrade passed; current-schema recovery acceptance remains open",
+    "status": "historical restoration and upgrade, current-schema backup and independent restoration, and R04 FULL verification passed; canonical operational backup freshness remains separate",
     "captured_at_utc": "2026-12-19",
     "browser_evidence_confirmation": {
       "journeys": 12,
@@ -604,7 +618,7 @@
       "keycloak": "26.5.5",
       "registry_migration_head": "0026_processing_cancellation"
     },
-    "backup_gate": "A current-schema recovery set was not created. Canonical services remained running. deploy/compose.ps1 now accepts an explicit verification project, execution ID, scratch root, and independent recovery destination and verifies exact per-container ownership before requiring only that isolated application's and Airflow's writers be stopped. Canonical backup invocation retains its writer-quiescence gate. No recovery set was captured because a complete owned current-schema fixture stack with accepted records was not retained for backup/independent restore.",
+    "backup_gate": "Verification-targeted backup support retains exact execution ownership checks and isolated writer quiescence. It was used to create and verify the current-schema synthetic recovery set documented under current_schema_acceptance; canonical backup safeguards remain active.",
     "official_guidance": [
       "PostgreSQL 17 pg_restore actual restoration flags and ownership behavior",
       "Alembic version-aware metadata comparison; database was compared at accepted revision 0026 without applying repository revision 0027",
@@ -638,20 +652,81 @@
       "verification_target_support": "Added explicit isolated Compose project/execution/root/destination parameters, exact execution-label validation, per-project database/network targeting, and isolated writer quiescence check; canonical guards remain in place.",
       "browser_lint": "Removed unused dirname import from apps/web/scripts/verify-operations-browser.mjs.",
       "regressions": "5 recovery manifest tests passed; 4 focused verifier scenario/cleanup tests passed; Ruff, formatting, focused Pyright (0 diagnostics), and frontend ESLint passed.",
-      "airflow_attempt": "The first isolated run used the default broad Airflow scenarios, successfully executed a LocalExecutor probe and a cooperative-cancellation case, then failed because the cooperative-cancellation fixture did not reach a confirmed terminal state. Its exact labeled stack was removed. It did not create a recovery set or establish accepted backup evidence.",
-      "backup_restore_acceptance": "No current-schema recovery set was created or independently restored. No record-count comparison, 0026 restored-schema drift check, restored application/engine reads, or current-schema asset integrity acceptance was completed.",
+      "airflow_attempt": "At the 2026-12-19 checkpoint, an initial isolated Airflow attempt ran a LocalExecutor probe and then failed because its cooperative-cancellation fixture did not reach a confirmed terminal state; that owned stack was cleaned and no backup was then created. The fixture issue was corrected in the later execution, which passed cancellation, recovery fixture, backup, and independent restoration gates documented under current_schema_acceptance.",
+      "backup_restore_acceptance": "At the 2026-12-19 checkpoint, current-schema restore acceptance had not yet been run. This historical status was superseded by the passing current_schema_acceptance result recorded at the parent checkpoint.",
       "durations": "Focused checks completed under 8 seconds combined; initial broad Airflow verification ran approximately 3 minutes before owned-stack cleanup. No backup or restoration duration exists.",
       "canonical_health": "8/8 dataris-public-pilot services healthy after execution.",
-      "completion": {
+      "completion_at_2026_12_19_checkpoint": {
         "historical_restore": true,
         "historical_upgrade_to_0026": true,
         "current_schema_backup_restore": false,
         "fresh_canonical_backup": false,
         "c3_04_product_capability": false,
         "c3_05_product_capability": false
-      }
+      },
+      "superseded_by_current_schema_acceptance": true
     },
     "canonical_health_after": "8/8 dataris-public-pilot services healthy",
-    "acceptance": "Historical restoration and historical upgrade are complete. Current-schema backup and independent restoration remain unverified. Fresh canonical backup remains a separate maintenance requirement; no synthetic verification result is represented as a canonical recovery point. C3-04 and C3-05 remain open pending actual current-schema restore evidence."
+    "acceptance": "COMPLETE: Historical restoration and upgrade passed. Current-schema backup and independent restoration passed at registry head 0027_acquisition_cancellation and Airflow revision b4f1a7d2c903, with no unexplained schema drift and all pre-backup manifest comparisons matching. A fresh canonical operational backup remains separate and was not performed.",
+    "maintenance_issue": {
+      "status": "open; separate from R04 product acceptance",
+      "inaccessible_scratch_directories": [
+        ".cache/verify/run-b38btv_7",
+        ".cache/verify/run-uq_bij17",
+        ".cache/verify/run-a60w8wpa"
+      ],
+      "cause": "Host ACLs denied access to Airflow log and Bronze storage subdirectories even after the existing ACL reset.",
+      "handling": "Cleanup was not retried. No further ACL modifications or deletion were performed. Their containers and services are gone.",
+      "residual_security_limitation": "The inaccessible contents remain on disk; their contents and secure removal are unconfirmed."
+    },
+    "current_schema_acceptance": {
+      "status": "passed; synthetic verification recovery set only, not a canonical operational backup",
+      "backup_set": "Dataris-Recovery-20261220T142300Z",
+      "registry_revision": "0027_acquisition_cancellation",
+      "airflow_revision": "b4f1a7d2c903",
+      "schema_drift": "No unexplained drift. The five additional application_permissions, application_role_permissions, application_roles, application_security_audit, and application_sessions tables are defined identity/authorization infrastructure from maintained migrations; restored revision matched current runtime. Alembic reported no new upgrade operations.",
+      "pre_backup_manifest": {
+        "project_id": "a587d7e4-a5d1-47cd-85aa-2e0ec8f4367d",
+        "persisted_identity_id": "a5ddb68c-9f02-4542-9fc6-ee5910c9d59a",
+        "representative_counts": {
+          "operations": 2,
+          "checkpoints": 1,
+          "processing_executions": 2,
+          "quota_reservations": 3,
+          "uploads": 1,
+          "assets": 2,
+          "asset_locations": 2,
+          "role_assignments": 1,
+          "workspace_project_memberships": 1
+        },
+        "cancelled_operation_id": "10f8937c-69bd-4b60-8a60-dbe0380852b9",
+        "successful_operation_id": "8b334450-2912-4e5d-94e4-86d3dd71cf02",
+        "successful_execution_id": "fe9ccb76-1d8c-4324-9bc3-0d66de12a477",
+        "checkpoint_id": "9e8cecdb-1997-40f2-bf3c-944b50dbe0c9",
+        "input_asset": {
+          "id": "ddd17cd4-dfcc-4e45-a333-612e8c5aa203",
+          "size": 37,
+          "sha256": "b6cab6b7fad7539e91afc2b173c32caddbf5aa1dea2f5a38e40d401deccf9d8a"
+        },
+        "output_asset": {
+          "id": "5b407172-1976-41de-acd7-e700e4db6ec7",
+          "size": 6864,
+          "sha256": "a6bc0f36e03d7780efd1bfb064b13d290123517a914550f5c5bfc933d05917f7"
+        },
+        "quota_bytes": {
+          "active_upload": 27,
+          "released_cancelled_operation": 500000,
+          "committed_successful_operation": 6864
+        },
+        "upload_session_id": "0b69ac41-53fd-455b-8945-0d97d0208dff",
+        "airflow_history": {
+          "dag_runs": 3,
+          "task_instances": 3
+        }
+      },
+      "independent_restore_comparison": "Both database archives and managed storage restored into isolated execution-owned destinations. Exact operation and execution states, checkpoint, upload state, quota active/committed/released byte values, identity, project membership, role assignment, and actual scoped project permission read matched the pre-backup manifest. The input and output storage content were independently re-read and matched byte sizes and SHA-256. All three Airflow DAG run and task-instance identities/states matched. Historical representative Airflow execution history remains documented separately.",
+      "fresh_canonical_backup": "Not performed or authorized by R04; synthetic verification recovery does not establish canonical backup freshness.",
+      "cleanup": "Execution-owned Compose stacks, restore containers, and external synthetic backup/restore destinations were removed. Three Windows bind-mounted scratch directories remain as a separate maintenance issue due to host denial; see maintenance_issue for preserved paths and residual security limitation."
+    }
   }
 }

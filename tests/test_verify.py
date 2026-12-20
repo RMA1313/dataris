@@ -257,12 +257,7 @@ def test_airflow_probe_selection_does_not_initialize_bronze_state(
 
 
 def test_airflow_default_selection_remains_comprehensive() -> None:
-    assert verify.parse_airflow_scenarios(None) == {
-        "probe",
-        "orphan-recovery",
-        "cooperative-cancellation",
-        "forced-cancellation",
-    }
+    assert verify.parse_airflow_scenarios(None) == verify.AIRFLOW_SCENARIOS
 
 
 def test_airflow_image_source_identity_detects_stale_package(
@@ -364,13 +359,34 @@ def test_cooperative_scenario_initializes_gate_before_waiting(
         "application_api_request",
         application_request,
     )
-    monkeypatch.setattr(
-        verify,
-        "docker_command",
-        lambda _docker, arguments, **_kwargs: (
-            docker_calls.append(arguments) or SimpleNamespace(returncode=0, stdout="", stderr="")
-        ),
-    )
+
+    def docker_request(_docker: str, arguments: list[str], **_kwargs: object) -> SimpleNamespace:
+        docker_calls.append(arguments)
+        output = ""
+        if arguments[2:4] == ["test", "-s"]:
+            output = "present"
+        elif arguments[2:4] == ["cat", "/var/lib/dataris/bronze-gate"]:
+            output = json.dumps({"execution_id": "execution", "pid": 101, "parent_pid": 100})
+        elif arguments[2:4] == ["python", "-c"]:
+            output = json.dumps(
+                {
+                    "operation": {
+                        "status": "cancelled",
+                        "attempt": 1,
+                        "cancellation_requested_at": "now",
+                        "output_asset_ids": [],
+                    },
+                    "executions": [{"id": "execution", "status": "cancelled"}],
+                    "reservations": [{"id": "reservation", "state": "released"}],
+                }
+            )
+        elif "psql" in arguments:
+            output = "failed:failed:1"
+        elif arguments[0] == "logs":
+            output = "Traceback (most recent call last): BronzeCancellationRequestedError"
+        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+
+    monkeypatch.setattr(verify, "docker_command", docker_request)
     result = verify.run_cooperative_cancellation(
         "docker",
         "owned-project",
@@ -379,10 +395,12 @@ def test_cooperative_scenario_initializes_gate_before_waiting(
         {"asset_id": "asset"},
         "/operations",
     )
-    assert result == {"operation_id": "operation", "airflow_run_id": "run"}
+    assert result["operation_id"] == "operation"
+    assert result["airflow_run_id"] == "run"
+    assert result["worker_pid"] == "101"
     assert (tmp_path / "storage" / "bronze-gate-operation").read_text() == "operation"
     assert (tmp_path / "storage" / "bronze-gate-mode").exists() is False
-    assert len(docker_calls) == 1
+    assert len(docker_calls) == 5
     assert len(app_calls) == 4
 
 

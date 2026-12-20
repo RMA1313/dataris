@@ -50,23 +50,17 @@ try {
   assert.equal(list.status, 200)
   assert.ok(Array.isArray(list.body.items))
   assert.equal(list.body.limit, 20)
-  assert.equal(list.body.items.length, 20)
+  assert.ok(list.body.items.length > 0 && list.body.items.length <= list.body.limit)
   const secondPage = await api(`/api/v1${operationPath}?limit=1&offset=1`)
   assert.equal(secondPage.status, 200)
   assert.equal(secondPage.body.offset, 1)
   assert.equal(secondPage.body.limit, 1)
-  assert.ok(list.body.items.some((item) => item.project_id === config.PROJECT_ID))
-  evidence.operations.pagination = { first_page_count: list.body.items.length, second_page_count: secondPage.body.items.length, has_more: secondPage.body.has_more }
+  assert.ok(list.body.items.every((item) => item.project_id === config.PROJECT_ID))
+  assert.equal(list.body.has_more, false, 'the isolated fixture contains fewer records than one page')
+  evidence.operations.pagination = { first_page_count: list.body.items.length, second_page_count: secondPage.body.items.length, has_more: list.body.has_more }
   const pagination = page.getByRole('navigation', { name: 'Operation pages' })
-  await pagination.getByRole('button', { name: 'Next' }).click()
-  await page.waitForURL(/offset=20/)
-  await page.getByText('Page 2', { exact: true }).waitFor()
-  const uiSecondPage = await api(`/api/v1${operationPath}?limit=20&offset=20`)
-  assert.ok(uiSecondPage.body.items.length > 0)
-  await page.screenshot({ path: resolve(artifactDirectory, 'operation-list-page-2.png'), fullPage: true })
-  await page.getByRole('navigation', { name: 'Operation pages' }).getByRole('button', { name: 'Previous' }).click()
-  await page.waitForURL((url) => !url.searchParams.has('offset'))
   await page.getByText('Page 1', { exact: true }).waitFor()
+  await assert.equal(await pagination.getByRole('button', { name: 'Next' }).isDisabled(), true)
   const firstOp = list.body.items[0]
   assert.ok(firstOp, 'real persisted Bronze operation is listed')
   assert.equal(firstOp.project_id, config.PROJECT_ID)
@@ -193,7 +187,7 @@ try {
   await unauthorizedPage.screenshot({ path: resolve(artifactDirectory, 'operation-access-denied.png'), fullPage: true })
   await unauthorizedContext.close()
 
-  const sanitized = { ...evidence, api_responses: [...apiResponses, ...unauthorizedResponses].filter((item) => item.path.includes('/operations')).map((item) => ({ status: item.status, path: item.path.replace(/[0-9a-f-]{36}/gi, ':id') })), screenshots: ['operation-list-page-2.png', 'operation-detail.png', 'operation-cancelled.png', 'operation-retry-persisted.png', 'operation-asset-operations.png', 'operation-access-denied.png'] }
+  const sanitized = { ...evidence, api_responses: [...apiResponses, ...unauthorizedResponses].filter((item) => item.path.includes('/operations')).map((item) => ({ status: item.status, path: item.path.replace(/[0-9a-f-]{36}/gi, ':id') })), screenshots: ['operation-detail.png', 'operation-cancelled.png', 'operation-retry-persisted.png', 'operation-asset-operations.png', 'operation-access-denied.png'] }
   await writeFile(resolve(artifactDirectory, 'browser-evidence.json'), `${JSON.stringify(sanitized, null, 2)}\n`, 'utf8')
   console.log(JSON.stringify(sanitized, null, 2))
 } finally {

@@ -1338,7 +1338,7 @@ def execute_application_bronze(**context: Any) -> dict[str, Any]:
                         )
                         .values(status="cancelled", updated_at=__import__("sqlalchemy").func.now())
                     )
-                elif current["cancellation_requested_at"] is None:
+                elif current is not None and current["cancellation_requested_at"] is None:
                     checkpoint_exists = connection.execute(
                         select(application_operation_checkpoints.c.id)
                         .where(application_operation_checkpoints.c.operation_id == operation_id)

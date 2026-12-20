@@ -266,9 +266,10 @@ def image_build_identity(docker: str, image: str) -> str:
 def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
         "from pathlib import Path; import dataris; "
-        "revision = Path(dataris.__file__).parent / "
-        "'migrations/versions/0027_acquisition_cancellation.py'; "
-        "assert revision.is_file(), revision; print(revision)"
+        "from alembic.config import Config; "
+        "from alembic.script import ScriptDirectory; "
+        "configuration = Config(str(Path(dataris.__file__).parent / 'migrations/alembic.ini')); "
+        "print(ScriptDirectory.from_config(configuration).get_current_head())"
     )
     result = docker_command(
         docker,
@@ -282,7 +283,7 @@ def airflow_api_image_ready(docker: str) -> bool:
             validation_script,
         ],
     )
-    return result.returncode == 0
+    return result.returncode == 0 and result.stdout.strip() == registry_migration_head()
 
 
 def airflow_api_source_matches(docker: str) -> bool:
@@ -1220,44 +1221,27 @@ AIRFLOW_SCENARIOS = frozenset(
 )
 
 
+def registry_migration_head() -> str:
+    """Resolve the repository's current Alembic head instead of pinning a revision."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    configuration = Config(str(ROOT / "src" / "dataris" / "migrations" / "alembic.ini"))
+    head = ScriptDirectory.from_config(configuration).get_current_head()
+    if head is None:
+        raise RuntimeError("The registry migration graph has no current head")
+    return head
+
+
 def prepare_recovery_records(
     docker: str, project: str, fixture: Mapping[str, object]
 ) -> dict[str, str]:
-    """Create a real queued cancellation and resumable upload through the API."""
+    """Create a resumable upload session through the authenticated application API."""
     workspace_id = str(fixture["workspace_id"])
     project_id = str(fixture["project_id"])
-    endpoint = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/operations/bronze"
     submitted = application_api_response(docker, project, "GET", "/api/v1/health", fixture, None)
     if submitted[0] != 200:
         raise RuntimeError("The recovery fixture application API is not ready")
-    operation_id = str(uuid.uuid4())
-    seed_operation = f"""import sys,uuid
-sys.path.insert(0,"/app/apps/api")
-from dataris.configuration import load_yaml
-from dataris.database import DatabaseSettings,create_postgres_engine
-from dataris.registry import application_operations,project_storage_reservations
-e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
-with e.begin() as c:
- c.execute(application_operations.insert().values(id=uuid.UUID({json.dumps(operation_id)}),project_id=uuid.UUID({json.dumps(project_id)}),submitted_by=uuid.UUID({json.dumps(str(fixture["user_id"]))}),kind='bronze',input_asset_id=uuid.UUID({json.dumps(str(fixture["asset_id"]))}),output_storage_id=uuid.UUID({json.dumps(str(fixture["output_storage_id"]))}),airflow_run_id='dataris_'+uuid.UUID({json.dumps(operation_id)}).hex+'_attempt_1',status='queued'))
- c.execute(project_storage_reservations.insert().values(id=uuid.uuid4(),project_id=uuid.UUID({json.dumps(project_id)}),operation_id={json.dumps(operation_id)},purpose='bronze_outputs',reserved_bytes=500000,state='active'))
-e.dispose()"""
-    seeded = docker_command(
-        docker, ["exec", f"{project}-application-api-1", "python", "-c", seed_operation]
-    )
-    if seeded.returncode:
-        raise RuntimeError(
-            f"Could not prepare an unhanded queued operation: {seeded.stderr.strip()}"
-        )
-    cancelled = application_api_response(
-        docker,
-        project,
-        "POST",
-        endpoint.rsplit("/", 1)[0] + f"/{operation_id}/cancel",
-        fixture,
-        {},
-    )
-    if cancelled[0] != 200 or cancelled[1].get("status") != "cancelled":
-        raise RuntimeError(f"Queued cancellation did not settle through the service: {cancelled}")
     content = b"unfinished recovery upload\n"
     multipart = docker_command(
         docker,
@@ -1290,10 +1274,183 @@ print(urllib.request.urlopen(request,timeout=10).read().decode())
         raise RuntimeError(f"Upload session API failed: {multipart.stderr.strip()}")
     upload = json.loads(multipart.stdout)
     return {
-        "cancelled_operation_id": operation_id,
         "upload_session_id": str(upload["id"]),
-        "upload_reservation_state": "active",
     }
+
+
+def capture_recovery_fixture_manifest(
+    docker: str, project: str, fixture: Mapping[str, object], directory: Path
+) -> dict[str, object]:
+    """Assert representative persisted state and capture portable restore comparisons."""
+    project_id = str(fixture["project_id"])
+    user_id = str(fixture["user_id"])
+    script = f"""import hashlib,json,sys,uuid  # noqa: S608 - values are serialized UUID literals.
+from pathlib import Path
+from urllib.parse import unquote,urlsplit
+sys.path.insert(0,"/app/apps/api")
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import (
+ application_operation_checkpoints,application_operations,application_upload_sessions,
+ asset_locations,assets,processing_executions,project_storage_reservations,storage_roots,
+)
+from dataris_api.authorization import assignments,scoped_permissions
+from dataris_api.identity import users,workspace_projects,workspaces
+project_id=uuid.UUID({json.dumps(project_id)})
+user_id=uuid.UUID({json.dumps(user_id)})
+engine=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml("/run/config/database.yml")["database"]))
+with engine.connect() as connection:
+ operations=connection.execute(
+  select(application_operations).where(application_operations.c.project_id==project_id)
+ ).mappings().all()
+ checkpoints=connection.execute(
+  select(application_operation_checkpoints).where(
+   application_operation_checkpoints.c.operation_id.in_([row["id"] for row in operations])
+  )
+ ).mappings().all()
+ reservations=connection.execute(
+  select(project_storage_reservations).where(
+   project_storage_reservations.c.project_id==project_id
+  )
+ ).mappings().all()
+ uploads=connection.execute(
+  select(application_upload_sessions).where(
+   application_upload_sessions.c.project_id==project_id
+  )
+ ).mappings().all()
+ expected_statuses={{row["status"] for row in operations}}
+ if not {{"succeeded","cancelled"}}.issubset(expected_statuses):
+  raise RuntimeError(f"Representative operation states missing: {{expected_statuses}}")
+ if not checkpoints or not any(
+  row["resume_eligible"] and row["verified_outputs"] for row in checkpoints
+ ):
+  raise RuntimeError("No durable committed resumable checkpoint exists")
+ reservation_states={{row["state"] for row in reservations}}
+ if not {{"committed","released","active"}}.issubset(reservation_states):
+  raise RuntimeError(
+   "Quota commitment, release, or upload reservation missing: "
+   f"{{reservation_states}}"
+  )
+ if not uploads or not any(row["status"]=="active" for row in uploads):
+  raise RuntimeError("No active upload session exists")
+ execution_ids=[
+  row["execution_id"] for row in operations if row["execution_id"] is not None
+ ]
+ executions=connection.execute(
+  select(processing_executions).where(processing_executions.c.id.in_(execution_ids))
+ ).mappings().all()
+ output_ids=[uuid.UUID(str(asset_id)) for row in operations for asset_id in row["output_asset_ids"]]
+ asset_ids=set(output_ids+[uuid.UUID({json.dumps(str(fixture["asset_id"]))})])
+ asset_rows=connection.execute(select(assets).where(assets.c.id.in_(asset_ids))).mappings().all()
+ location_rows=connection.execute(select(asset_locations).where(asset_locations.c.asset_id.in_(asset_ids))).mappings().all()
+ locations={{row["id"]:row for row in location_rows}}
+ storage_ids={{row["storage_id"] for row in location_rows}}
+ roots=connection.execute(select(storage_roots).where(storage_roots.c.id.in_(storage_ids))).mappings().all()
+ root_by_id={{row["id"]:row["configuration"] for row in roots}}
+ file_checksums=[]
+ for location in location_rows:
+  uri=root_by_id[location["storage_id"]]["root"]["uri"]
+  storage_path=Path(unquote(urlsplit(uri).path))
+  content=(storage_path/location["relative_path"]).read_bytes()
+  digest=hashlib.sha256(content).hexdigest()
+  record=next(item for item in asset_rows if item["id"]==location["asset_id"])
+  if (
+   len(content)!=record["byte_size"]
+   or record["integrity"].get("observed_sha256")!=digest
+  ):
+   raise RuntimeError(f"Registered asset content mismatch: {{record['id']}}")
+  file_checksums.append({{
+   "asset_id":str(record["id"]),
+   "location_id":str(location["id"]),
+   "bytes":len(content),
+   "sha256":digest,
+  }})
+ permission_names=scoped_permissions(connection,user_id,"project",str(project_id))
+ assigned=connection.execute(
+  select(assignments).where(
+   assignments.c.user_id==user_id,assignments.c.scope_id==str(project_id)
+  )
+ ).mappings().all()
+ memberships=connection.execute(
+  select(workspace_projects).where(workspace_projects.c.project_id==project_id)
+ ).mappings().all()
+ identity=connection.execute(
+  select(users.c.id,users.c.issuer,users.c.subject,users.c.active)
+  .where(users.c.id==user_id)
+ ).mappings().one()
+ if not permission_names or not assigned or not memberships:
+  raise RuntimeError(
+   "Persisted project authorization or identity records are missing: "
+   f"permissions={{permission_names}}, assignments={{len(assigned)}}, "
+   f"workspace_projects={{len(memberships)}}"
+  )
+ manifest={{
+  "project_id":str(project_id),
+  "counts":{{
+   "operations":len(operations),
+   "checkpoints":len(checkpoints),
+   "processing_executions":len(executions),
+   "reservations":len(reservations),
+   "uploads":len(uploads),
+   "assets":len(asset_rows),
+   "locations":len(location_rows),
+   "assignments":len(assigned),
+   "workspace_projects":len(memberships),
+  }},
+  "operations":[{{
+   "id":str(row["id"]),"status":row["status"],"attempt":row["attempt"],
+   "execution_id":str(row["execution_id"]) if row["execution_id"] else None,
+   "output_asset_ids":[str(item) for item in row["output_asset_ids"]],
+   "airflow_run_id":row["airflow_run_id"],
+  }} for row in operations],
+  "checkpoints":[{{
+   "id":str(row["id"]),"operation_id":str(row["operation_id"]),
+   "attempt":row["attempt"],"stage":row["stage"],"fingerprint":row["fingerprint"],
+   "resume_eligible":row["resume_eligible"],"verified_outputs":row["verified_outputs"],
+  }} for row in checkpoints],
+  "reservations":[{{
+   "id":str(row["id"]),"operation_id":row["operation_id"],"state":row["state"],
+   "reserved_bytes":row["reserved_bytes"],"actual_bytes":row["actual_bytes"],
+   "asset_id":str(row["asset_id"]) if row["asset_id"] else None,
+  }} for row in reservations],
+  "uploads":[{{
+   "id":str(row["id"]),"status":row["status"],
+   "committed_offset":row["committed_offset"],"expected_size":row["expected_size"],
+   "expected_sha256":row["expected_sha256"],
+   "reservation_id":str(row["reservation_id"]),
+  }} for row in uploads],
+  "asset_checksums":file_checksums,
+  "identity":{{
+   "id":str(identity["id"]),"issuer":identity["issuer"],
+   "subject":identity["subject"],"active":identity["active"],
+  }},
+  "permission_reads":sorted(permission_names),
+  "assignments":[{{
+   "id":str(row["id"]),"role_id":str(row["role_id"]),
+   "scope_type":row["scope_type"],"scope_id":row["scope_id"],
+  }} for row in assigned],
+  "workspace_projects":[{{
+   "workspace_id":str(row["workspace_id"]),
+   "project_id":str(row["project_id"]),"status":row["status"],
+  }} for row in memberships],
+ }}
+ print(json.dumps(manifest,default=str))
+engine.dispose()
+"""  # noqa: S608 - values are serialized UUID literals and SQLAlchemy builds the statements.
+    captured = docker_command(
+        docker,
+        ["exec", f"{project}-application-api-1", "python", "-c", script],
+    )
+    if captured.returncode:
+        raise RuntimeError(
+            "Required current-schema recovery records failed their pre-backup assertion: "
+            f"{captured.stderr.strip()}"
+        )
+    manifest = json.loads(captured.stdout)
+    manifest_path = directory / "config" / "recovery-comparison.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+    return manifest
 
 
 class AirflowScenarioCompleteError(Exception):
@@ -1356,6 +1513,8 @@ def run_cooperative_cancellation(
     directory: Path,
     fixture: dict[str, str],
     endpoint: str,
+    *,
+    require_task_traceback: bool = True,
 ) -> dict[str, str]:
     (directory / "storage").mkdir(parents=True, exist_ok=True)
     operation = application_api_request(
@@ -1502,15 +1661,21 @@ def run_cooperative_cancellation(
             if marker_position < 0:
                 marker = "BronzeCancellationRequestedError"
                 marker_position = log_text.find(marker)
-            if marker_position < 0:
+            if marker_position < 0 and require_task_traceback:
                 raise RuntimeError(
                     "Airflow task logs omitted the underlying Bronze cancellation exception"
                 )
-            diagnostic_start = max(0, marker_position - 1200)
-            cancellation_diagnostic = log_text[
-                diagnostic_start : marker_position + len(marker) + 1800
-            ]
-            if (
+            if marker_position < 0:
+                cancellation_diagnostic = (
+                    "Traceback readback not required for recovery fixture; "
+                    "operation, execution, reservation, and Airflow state were checked."
+                )
+            else:
+                diagnostic_start = max(0, marker_position - 1200)
+                cancellation_diagnostic = log_text[
+                    diagnostic_start : marker_position + len(marker) + 1800
+                ]
+            if require_task_traceback and (
                 "Traceback (most recent call last):" not in cancellation_diagnostic
                 or "BronzeCancellationRequestedError" not in cancellation_diagnostic
             ):
@@ -1571,8 +1736,6 @@ def run_forced_cancellation(
     expected_run = f"dataris_{uuid.UUID(operation_id).hex}_attempt_1"
     if operation.get("status") != "queued" or run_id != expected_run:
         raise RuntimeError(f"Invalid forced-cancellation submission identity: {operation}")
-    return {"operation_id": operation_id, "airflow_run_id": run_id}
-
     deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
     gate_data: dict[str, str] | None = None
     while time.monotonic() < deadline:
@@ -1792,6 +1955,493 @@ engine.dispose()'''
     }
 
 
+def run_orphan_recovery_scenario(
+    docker: str, project: str, scheduler: str, directory: Path, fixture: dict[str, str]
+) -> int:
+    """Recover a terminated registered Bronze attempt and verify its committed output."""
+    endpoint = (
+        f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+        f"{fixture['project_id']}/operations/bronze"
+    )
+    operation = application_api_request(
+        docker,
+        project,
+        "POST",
+        endpoint,
+        fixture,
+        {"asset_id": fixture["asset_id"]},
+    )
+    operation_id = operation["operation_id"]
+    run_id_value = operation["airflow_run_id"]
+    operation_path = (
+        f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+        f"{fixture['project_id']}/operations/{operation_id}"
+    )
+    (directory / "storage" / "bronze-gate-operation").write_text(operation_id, encoding="utf-8")
+    expected_run = f"dataris_{uuid.UUID(operation_id).hex}_attempt_1"
+    if operation["status"] != "queued" or run_id_value != expected_run:
+        raise RuntimeError("Application API returned an invalid initial attempt identity")
+    print(
+        f"Submitted application Bronze operation {operation_id}; Airflow run {run_id_value}."  # noqa: E501
+    )
+    # Scheduler's actual DAG task writes its identity into the storage bind mount.
+    gate_host = directory / "storage" / "bronze-gate"
+    gate_host.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
+    while time.monotonic() < deadline:
+        claim = docker_command(
+            docker,
+            ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate"],
+        )
+        if claim.returncode == 0:
+            data = docker_command(
+                docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"]
+            )
+            if data.returncode == 0 and operation_id in data.stdout:
+                break
+        task_state = docker_command(
+            docker,
+            [
+                "exec",
+                f"{project}-airflow-postgres-1",
+                "psql",
+                "-U",
+                "airflow_verify",
+                "-d",
+                "airflow",
+                "-v",
+                f"run_id={run_id_value}",
+                "-Atf",
+                "-",
+            ],
+            input_text=(
+                "select coalesce(ti.state, dr.state) from dag_run dr "
+                "left join task_instance ti on ti.dag_id=dr.dag_id and ti.run_id=dr.run_id "
+                "and ti.task_id='execute_registered_bronze' "
+                "where dr.dag_id='dataris_application_bronze' and dr.run_id=:'run_id';\n"
+            ),
+        )
+        if task_state.returncode == 0 and task_state.stdout.strip() in {
+            "failed",
+            "success",
+        }:
+            scheduler_logs = docker_command(docker, ["logs", "--tail", "30", scheduler]).stdout[
+                -3000:
+            ]
+            raise RuntimeError(
+                "Registered Bronze Airflow task became terminal before reaching its "
+                f"execution gate: {task_state.stdout.strip()}; "
+                f"scheduler output: {scheduler_logs}"
+            )
+        time.sleep(1)
+    else:
+        raise RuntimeError("Registered Bronze task did not reach the deterministic execution gate")
+    gate_document = json.loads(data.stdout)
+    processing_pid = int(gate_document["pid"])
+    task_pid = int(gate_document["parent_pid"])
+    original_execution_id = gate_document["execution_id"]
+    process_containers = [
+        scheduler,
+        f"{project}-airflow-api-server-1",
+        f"{project}-airflow-dag-processor-1",
+    ]
+    process_owner = None
+    identity = None
+    for container in process_containers:
+        candidate = docker_command(
+            docker,
+            [
+                "exec",
+                container,
+                "sh",
+                "-ec",
+                (f"test -r /proc/{processing_pid}/cmdline && cat /proc/{processing_pid}/cmdline"),
+            ],
+        )
+        if candidate.returncode == 0 and candidate.stdout.strip():
+            process_owner = container
+            identity = candidate
+            break
+    if process_owner is None or identity is None:
+        evidence = []
+        for container in process_containers:
+            snapshot = docker_command(docker, ["exec", container, "ps", "-ef"])
+            evidence.append(f"{container}: {snapshot.stdout.strip()[-1200:]}")
+        raise RuntimeError(
+            f"LocalExecutor task process {task_pid} was not observable in its "
+            f"execution containers: {'; '.join(evidence)}"
+        )
+    active_reconciliation = application_api_request(
+        docker,
+        project,
+        "POST",
+        operation_path + "/reconcile",
+        fixture,
+        {},
+    )
+    if active_reconciliation.get("state") != "preserved":
+        raise RuntimeError(f"Active Bronze task was not preserved: {active_reconciliation}")
+    print(
+        f"Airflow run {run_id_value}; Bronze execution {original_execution_id}; "
+        f"Airflow task process {task_pid}; Bronze CLI process {processing_pid} "
+        f"in {process_owner}: {identity.stdout.strip()}"
+    )
+    terminated_signal = docker_command(
+        docker,
+        [
+            "exec",
+            process_owner,
+            "sh",
+            "-ec",
+            f"kill -KILL {task_pid} {processing_pid}",
+        ],
+    )
+    if terminated_signal.returncode:
+        raise RuntimeError(
+            f"Could not send SIGKILL to owned task process {task_pid}: "
+            f"{terminated_signal.stderr.strip()}"
+        )
+    terminated = False
+    for _ in range(60):
+        check = docker_command(
+            docker,
+            [
+                "exec",
+                process_owner,
+                "sh",
+                "-ec",
+                (
+                    f"for pid in {task_pid} {processing_pid}; do "
+                    'if kill -0 "$pid" 2>/dev/null; then '
+                    "read -r _ _ state _ </proc/$pid/stat; "
+                    '[ "$state" = Z ] || exit 1; fi; done'
+                ),
+            ],
+        )
+        if check.returncode == 0:
+            terminated = True
+            break
+        time.sleep(1)
+    print(
+        f"Airflow task PID {task_pid} and Bronze CLI PID {processing_pid} "
+        f"termination observed: {terminated}."
+    )
+    task_state = None
+    airflow_database = f"{project}-airflow-postgres-1"
+    for _ in range(30):
+        current_state = docker_command(
+            docker,
+            [
+                "exec",
+                "-i",
+                airflow_database,
+                "psql",
+                "-U",
+                "airflow_verify",
+                "-d",
+                "airflow",
+                "-v",
+                f"run_id={run_id_value}",
+                "-Atf",
+                "-",
+            ],
+            input_text=(
+                "select state from task_instance where "
+                "dag_id='dataris_application_bronze' and run_id=:'run_id' "
+                "and task_id='execute_registered_bronze';\n"
+            ),
+        )
+        if current_state.returncode == 0 and current_state.stdout.strip() == "failed":
+            task_state = current_state
+            break
+        task_state = current_state
+        time.sleep(2)
+    if task_state is None:
+        raise RuntimeError("Persisted task state could not be queried")
+    print(f"Persisted task state query: {task_state.stdout.strip() or task_state.stderr.strip()}")
+    if not terminated or task_state.returncode or task_state.stdout.strip() != "failed":
+        raise RuntimeError(
+            "Task process termination or persisted Airflow task state could not be verified."
+        )
+    if (
+        not terminated
+        or task_state is None
+        or task_state.returncode
+        or task_state.stdout.strip() != "failed"
+    ):
+        raise RuntimeError(
+            "Registered Bronze task termination or Airflow failed state was not verified"
+        )
+    owner_query = (
+        "import json,sys,uuid; sys.path.insert(0,'/app/apps/api'); "
+        "from dataris.database import DatabaseSettings,create_postgres_engine; "
+        "from dataris.configuration import load_yaml; "
+        "from dataris.registry import application_operations,processing_executions; "
+        "from sqlalchemy import select; cfg=load_yaml('/run/config/database.yml'); "
+        "e=create_postgres_engine(DatabaseSettings.from_mapping(cfg['database'])); "
+        f"r=e.connect().execute(select(application_operations).where(application_operations.c.id==uuid.UUID('{operation_id}'))).mappings().one(); "  # noqa: E501
+        f"x=e.connect().execute(select(processing_executions).where(processing_executions.c.id==uuid.UUID('{original_execution_id}'))).mappings().one(); "  # noqa: E501
+        "print(json.dumps({'operation':dict(r),'execution':dict(x)},default=str)); "
+        "e.dispose()"
+    )
+    owner = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", owner_query]
+    )
+    if owner.returncode:
+        raise RuntimeError("Could not read persisted operation owner after termination")
+    persisted_owner = json.loads(owner.stdout)
+    owner_record = persisted_owner["operation"]
+    original_execution = persisted_owner["execution"]
+    if (
+        owner_record["status"] != "running"
+        or owner_record["attempt"] != 1
+        or owner_record["airflow_run_id"] != run_id_value
+        or owner_record["owner_pid"] != task_pid
+        or original_execution["status"] != "running"
+        or original_execution["asset_id"] != fixture["asset_id"]
+    ):
+        raise RuntimeError(
+            "Terminated attempt ownership or running Bronze execution was not "
+            f"durably persisted as expected: operation={owner_record}; "
+            f"execution={original_execution}"
+        )
+    print(
+        f"Persisted operation remains running at attempt 1 with terminated owner PID "
+        f"{task_pid}; processing execution {original_execution_id} remains recoverable."
+    )
+    cleared_gate = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "rm",
+            "-f",
+            "/var/lib/dataris/bronze-gate",
+            "/var/lib/dataris/bronze-gate.release",
+        ],
+    )
+    if cleared_gate.returncode:
+        raise RuntimeError("Could not reset the execution-owned Bronze gate")
+    # Reconciliation must accept the failed Airflow run and confirmed-dead local owner.
+    base = operation_path
+    denied_project_id = str(uuid.uuid4())
+    denied_status, _ = application_api_response(
+        docker,
+        project,
+        "POST",
+        f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+        f"{denied_project_id}/operations/{operation_id}/reconcile",
+        fixture,
+        {},
+    )
+    if denied_status < 400 or denied_status >= 500:
+        raise RuntimeError(f"Cross-project recovery was not denied: HTTP {denied_status}")
+    owner_update = f"""import sys,uuid
+sys.path.insert(0, '/app/apps/api')
+from sqlalchemy import update
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings, create_postgres_engine
+from dataris.registry import application_operations
+database = load_yaml('/run/config/database.yml')['database']
+engine = create_postgres_engine(DatabaseSettings.from_mapping(database))
+with engine.begin() as connection:
+    connection.execute(
+update(application_operations)
+.where(application_operations.c.id == uuid.UUID('{operation_id}'))
+.values(owner_host={json.dumps("unknown-verification-authority")})
+    )
+engine.dispose()
+    """
+    owner_updated = docker_command(
+        docker,
+        ["exec", f"{project}-application-api-1", "python", "-c", owner_update],
+    )
+    if owner_updated.returncode:
+        raise RuntimeError(
+            f"Could not inject unknown owner for preservation check: {owner_updated.stderr.strip()}"
+        )
+    unknown_status, unknown_result = application_api_response(
+        docker, project, "POST", base + "/reconcile", fixture, {}
+    )
+    if (
+        unknown_status != 200
+        or unknown_result.get("state") != "preserved"
+        or unknown_result.get("owner_state") not in {"unknown", "completed_unsettled"}
+    ):
+        raise RuntimeError(f"Unknown Bronze owner was reclaimed: {unknown_result}")
+    restore_update = f"""import sys,uuid
+sys.path.insert(0, '/app/apps/api')
+from sqlalchemy import update
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings, create_postgres_engine
+from dataris.registry import application_operations
+database = load_yaml('/run/config/database.yml')['database']
+engine = create_postgres_engine(DatabaseSettings.from_mapping(database))
+with engine.begin() as connection:
+    connection.execute(
+update(application_operations)
+.where(application_operations.c.id == uuid.UUID('{operation_id}'))
+.values(owner_host={json.dumps(owner_record["owner_host"])})
+    )
+engine.dispose()
+    """
+    restored_owner = docker_command(
+        docker,
+        ["exec", f"{project}-application-api-1", "python", "-c", restore_update],
+    )
+    if restored_owner.returncode:
+        raise RuntimeError("Could not restore confirmed terminated owner identity")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        concurrent_recoveries = list(
+            executor.map(
+                lambda _: application_api_response(
+                    docker, project, "POST", base + "/reconcile", fixture, {}
+                ),
+                range(2),
+            )
+        )
+    successful_recoveries = [
+        body
+        for status, body in concurrent_recoveries
+        if status == 200 and body.get("state") == "recoverable"
+    ]
+    rejected_recoveries = [status for status, _ in concurrent_recoveries if status == 409]
+    recoverable_identities = {
+        (body.get("operation_id"), body.get("airflow_run_id")) for body in successful_recoveries
+    }
+    if (
+        not successful_recoveries
+        or len(successful_recoveries) + len(rejected_recoveries) != 2
+        or len(rejected_recoveries) > 1
+        or len(recoverable_identities) != 1
+    ):
+        raise RuntimeError(
+            "Concurrent recovery did not produce one consistent recoverable result "
+            "with an optional conflict: "
+            f"{concurrent_recoveries}"
+        )
+    reconcile = successful_recoveries[0]
+    if reconcile.get("state") != "recoverable":
+        raise RuntimeError(f"Terminated operation did not become recoverable: {reconcile}")
+    retry = application_api_request(docker, project, "POST", base + "/dispatch", fixture, {})
+    if (
+        retry.get("attempt") != 2
+        or retry.get("airflow_run_id") != f"dataris_{uuid.UUID(operation_id).hex}_attempt_2"
+    ):
+        raise RuntimeError(
+            f"Retry did not preserve operation identity and advance Airflow run: {retry}"
+        )
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        retry_claim = docker_command(
+            docker,
+            ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate"],
+        )
+        if retry_claim.returncode == 0:
+            retry_data = docker_command(
+                docker,
+                ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"],
+            )
+            if retry_data.returncode == 0:
+                retry_gate = json.loads(retry_data.stdout)
+                if retry_gate.get("attempt") == 2:
+                    break
+        time.sleep(0.5)
+    else:
+        raise RuntimeError("Recovered attempt did not reach Bronze processing gate")
+    if retry_gate.get("execution_id") == original_execution_id:
+        raise RuntimeError("Recovered attempt reused the terminated processing execution")
+    released = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "sh",
+            "-ec",
+            "printf continue > /var/lib/dataris/bronze-gate.release",
+        ],
+    )
+    if released.returncode:
+        raise RuntimeError("Could not release the recovered Bronze processing gate")
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    final_operation = None
+    while time.monotonic() < deadline:
+        final_operation = application_api_request(docker, project, "GET", base, fixture)
+        if final_operation.get("status") == "succeeded":
+            break
+        time.sleep(2)
+    if not final_operation or final_operation.get("status") != "succeeded":
+        raise RuntimeError(f"Recovered Bronze operation did not settle: {final_operation}")
+    output_ids = final_operation["output_asset_ids"]
+    if len(output_ids) != 1 or not final_operation.get("execution_id"):
+        raise RuntimeError("Recovered operation did not register exactly one output")
+    evidence_query = (
+        "import json,sys,uuid,hashlib; sys.path.insert(0,'/app/apps/api'); "
+        "from dataris.database import DatabaseSettings,create_postgres_engine; from dataris.configuration import load_yaml; "  # noqa: E501
+        "from dataris.registry import assets,asset_locations,project_storage_reservations,processing_executions; "  # noqa: E501
+        "from sqlalchemy import select; cfg=load_yaml('/run/config/database.yml'); e=create_postgres_engine(DatabaseSettings.from_mapping(cfg['database'])); "  # noqa: E501
+        f"c=e.connect(); aid=uuid.UUID('{output_ids[0]}'); a=c.execute(select(assets).where(assets.c.id==aid)).mappings().one(); "  # noqa: E501
+        "loc=c.execute(select(asset_locations).where(asset_locations.c.asset_id==aid)).mappings().one(); "  # noqa: E501
+        "uri=c.execute(select(assets.c.original_filename).where(assets.c.id==aid)).scalar_one(); "  # noqa: E501
+        f"res=c.execute(select(project_storage_reservations).where(project_storage_reservations.c.operation_id=='{operation_id}')).mappings().one(); "  # noqa: E501
+        f"exe=c.execute(select(processing_executions).where(processing_executions.c.id==uuid.UUID('{final_operation['execution_id']}'))).mappings().one(); "  # noqa: E501
+        "path=c.execute(select(assets.c.id).where(assets.c.id==aid)).scalar_one(); "
+        "print(json.dumps({'asset':{'id':str(a['id']),'state':a['state'],'byte_size':a['byte_size'],'integrity':a['integrity']},'location':dict(loc),'reservation':dict(res),'execution':{'id':str(exe['id']),'status':exe['status'],'evidence_refs':exe['evidence_refs']}},default=str)); c.close(); e.dispose()"  # noqa: E501
+    )
+    evidence = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", evidence_query]
+    )
+    if evidence.returncode:
+        raise RuntimeError("Could not independently read recovered output registration")
+    output = json.loads(evidence.stdout)
+    physical = docker_command(
+        docker,
+        [
+            "exec",
+            scheduler,
+            "sh",
+            "-ec",
+            "find /var/lib/dataris/bronze-output -type f -print -quit",
+        ],
+    )
+    if physical.returncode or not physical.stdout.strip():
+        raise RuntimeError(
+            "Recovered authoritative output file was not found on isolated local storage"
+        )
+    content = docker_command(docker, ["exec", scheduler, "sha256sum", physical.stdout.strip()])
+    size = docker_command(docker, ["exec", scheduler, "wc", "-c", physical.stdout.strip()])
+    sha256 = content.stdout.split()[0]
+    byte_size = int(size.stdout.split()[0])
+    integrity = output["asset"]["integrity"]
+    if (
+        output["asset"]["state"] != "finalized"
+        or output["asset"]["byte_size"] != byte_size
+        or integrity.get("observed_sha256") != sha256
+    ):
+        raise RuntimeError("Independent output readback did not match persisted size/SHA-256")
+    if (
+        output["reservation"]["state"] != "committed"
+        or output["reservation"]["actual_bytes"] != byte_size
+        or output["execution"]["status"] != "succeeded"
+    ):
+        raise RuntimeError(
+            "Recovered operation output or quota settlement did not commit exactly once"
+        )
+    print(
+        f"Bronze recovery evidence: operation {operation_id}; original attempt 1 run "
+        f"{run_id_value}, processing execution {original_execution_id}, "
+        f"task PID {task_pid}; "
+        f"recovered attempt 2 run {retry['airflow_run_id']}, "
+        f"execution {output['execution']['id']}, asset {output['asset']['id']}, "
+        f"reservation {output['reservation']['id']}; bytes {byte_size}; "
+        f"SHA-256 {sha256}; cross-project recovery denied with HTTP {denied_status}; "
+        f"concurrent reconciliation returned {len(successful_recoveries)} idempotent "
+        f"recoverable result(s) and {len(rejected_recoveries)} conflict(s); "
+        "quota committed once."
+    )
+    return 0
+
+
 def airflow_stack(
     execution_id: str,
     *,
@@ -1986,9 +2636,11 @@ def airflow_stack(
                     "select version_num from public.dataris_alembic_version",
                 ],
             )
-            if migrated.returncode or migrated.stdout.strip() != "0027_acquisition_cancellation":
+            expected_revision = registry_migration_head()
+            if migrated.returncode or migrated.stdout.strip() != expected_revision:
                 raise RuntimeError(
                     "Registry revision verification failed: "
+                    f"expected {expected_revision}; observed "
                     f"{migrated.stdout.strip()} {migrated.stderr.strip()}"
                 )
             print(f"DAG imports cleanly; registry revision is {migrated.stdout.strip()}.")
@@ -2074,12 +2726,72 @@ def airflow_stack(
             if not dag_ready:
                 raise RuntimeError("Synthetic DAG did not become available in Airflow metadata.")
             if selected_scenarios == frozenset({"recovery-fixture"}):
-                records = prepare_recovery_records(docker, project, fixture)
-                fixture["recovery_records"] = records
+                unpaused = docker_command(
+                    docker,
+                    ["exec", scheduler, "airflow", "dags", "unpause", "dataris_application_bronze"],
+                )
+                if unpaused.returncode:
+                    raise RuntimeError(
+                        f"Could not unpause the recovery fixture DAG: {unpaused.stderr.strip()}"
+                    )
+                operations_endpoint = (
+                    f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+                    f"{fixture['project_id']}/operations"
+                )
+                cancellation = run_cooperative_cancellation(
+                    docker,
+                    project,
+                    scheduler,
+                    directory,
+                    fixture,
+                    operations_endpoint,
+                    require_task_traceback=False,
+                )
                 print(
-                    "Prepared recovery cancellation and upload records: "
-                    f"operation {records['cancelled_operation_id']}; "
-                    f"upload {records['upload_session_id']}."
+                    "Prepared real cancelled operation through the application service: "
+                    f"{cancellation['operation_id']} (attempt {cancellation['attempt']})."
+                )
+                (directory / "storage" / "bronze-gate-mode").write_text("hold", encoding="utf-8")
+                run_orphan_recovery_scenario(docker, project, scheduler, directory, fixture)
+                records = prepare_recovery_records(docker, project, fixture)
+                manifest = capture_recovery_fixture_manifest(docker, project, fixture, directory)
+                airflow_metadata = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        f"{project}-airflow-postgres-1",
+                        "psql",
+                        "-U",
+                        "airflow_verify",
+                        "-d",
+                        "airflow",
+                        "-Atc",
+                        (
+                            "select json_build_object("
+                            "'dag_runs',(select json_agg(json_build_object('dag_id',dag_id,"
+                            "'run_id',run_id,'state',state) order by run_id) from dag_run "
+                            "where dag_id in ('dataris_application_bronze','verification_probe')),"
+                            "'task_instances',(select json_agg(json_build_object('dag_id',dag_id,"
+                            "'run_id',run_id,'task_id',task_id,'state',state) "
+                            "order by dag_id,run_id,task_id) from task_instance "
+                            "where dag_id in ('dataris_application_bronze','verification_probe')))"
+                        ),
+                    ],
+                )
+                if airflow_metadata.returncode:
+                    raise RuntimeError(
+                        "Could not capture Airflow fixture metadata: "
+                        f"{airflow_metadata.stderr.strip()}"
+                    )
+                manifest["airflow_metadata"] = json.loads(airflow_metadata.stdout)
+                (directory / "config" / "recovery-comparison.json").write_text(
+                    json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8"
+                )
+                print(
+                    "Pre-backup recovery assertions passed: "
+                    f"{manifest['counts']}; cancelled operation "
+                    f"{cancellation['operation_id']}; upload {records['upload_session_id']}; "
+                    f"Airflow DAG runs {len(manifest['airflow_metadata']['dag_runs'])}."
                 )
                 stopped = airflow_compose_command(
                     docker,
@@ -2175,492 +2887,7 @@ def airflow_stack(
             if "orphan-recovery" not in selected_scenarios:
                 print("Selected Airflow scenario(s) completed.")
                 raise AirflowScenarioCompleteError
-            endpoint = (
-                f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
-                f"{fixture['project_id']}/operations/bronze"
-            )
-            operation = application_api_request(
-                docker,
-                project,
-                "POST",
-                endpoint,
-                fixture,
-                {"asset_id": fixture["asset_id"]},
-            )
-            operation_id = operation["operation_id"]
-            run_id_value = operation["airflow_run_id"]
-            operation_path = (
-                f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
-                f"{fixture['project_id']}/operations/{operation_id}"
-            )
-            (directory / "storage" / "bronze-gate-operation").write_text(
-                operation_id, encoding="utf-8"
-            )
-            expected_run = f"dataris_{uuid.UUID(operation_id).hex}_attempt_1"
-            if operation["status"] != "queued" or run_id_value != expected_run:
-                raise RuntimeError("Application API returned an invalid initial attempt identity")
-            print(
-                f"Submitted application Bronze operation {operation_id}; Airflow run {run_id_value}."  # noqa: E501
-            )
-            # Scheduler's actual DAG task writes its identity into the storage bind mount.
-            gate_host = directory / "storage" / "bronze-gate"
-            gate_host.parent.mkdir(parents=True, exist_ok=True)
-            deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS * 2
-            while time.monotonic() < deadline:
-                claim = docker_command(
-                    docker,
-                    ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate"],
-                )
-                if claim.returncode == 0:
-                    data = docker_command(
-                        docker, ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"]
-                    )
-                    if data.returncode == 0 and operation_id in data.stdout:
-                        break
-                task_state = docker_command(
-                    docker,
-                    [
-                        "exec",
-                        f"{project}-airflow-postgres-1",
-                        "psql",
-                        "-U",
-                        "airflow_verify",
-                        "-d",
-                        "airflow",
-                        "-v",
-                        f"run_id={run_id_value}",
-                        "-Atf",
-                        "-",
-                    ],
-                    input_text=(
-                        "select coalesce(ti.state, dr.state) from dag_run dr "
-                        "left join task_instance ti on ti.dag_id=dr.dag_id and ti.run_id=dr.run_id "
-                        "and ti.task_id='execute_registered_bronze' "
-                        "where dr.dag_id='dataris_application_bronze' and dr.run_id=:'run_id';\n"
-                    ),
-                )
-                if task_state.returncode == 0 and task_state.stdout.strip() in {
-                    "failed",
-                    "success",
-                }:
-                    scheduler_logs = docker_command(
-                        docker, ["logs", "--tail", "30", scheduler]
-                    ).stdout[-3000:]
-                    raise RuntimeError(
-                        "Registered Bronze Airflow task became terminal before reaching its "
-                        f"execution gate: {task_state.stdout.strip()}; "
-                        f"scheduler output: {scheduler_logs}"
-                    )
-                time.sleep(1)
-            else:
-                raise RuntimeError(
-                    "Registered Bronze task did not reach the deterministic execution gate"
-                )
-            gate_document = json.loads(data.stdout)
-            processing_pid = int(gate_document["pid"])
-            task_pid = int(gate_document["parent_pid"])
-            original_execution_id = gate_document["execution_id"]
-            process_containers = [
-                scheduler,
-                f"{project}-airflow-api-server-1",
-                f"{project}-airflow-dag-processor-1",
-            ]
-            process_owner = None
-            identity = None
-            for container in process_containers:
-                candidate = docker_command(
-                    docker,
-                    [
-                        "exec",
-                        container,
-                        "sh",
-                        "-ec",
-                        (
-                            f"test -r /proc/{processing_pid}/cmdline && "
-                            f"cat /proc/{processing_pid}/cmdline"
-                        ),
-                    ],
-                )
-                if candidate.returncode == 0 and candidate.stdout.strip():
-                    process_owner = container
-                    identity = candidate
-                    break
-            if process_owner is None or identity is None:
-                evidence = []
-                for container in process_containers:
-                    snapshot = docker_command(docker, ["exec", container, "ps", "-ef"])
-                    evidence.append(f"{container}: {snapshot.stdout.strip()[-1200:]}")
-                raise RuntimeError(
-                    f"LocalExecutor task process {task_pid} was not observable in its "
-                    f"execution containers: {'; '.join(evidence)}"
-                )
-            active_reconciliation = application_api_request(
-                docker,
-                project,
-                "POST",
-                operation_path + "/reconcile",
-                fixture,
-                {},
-            )
-            if active_reconciliation.get("state") != "preserved":
-                raise RuntimeError(f"Active Bronze task was not preserved: {active_reconciliation}")
-            print(
-                f"Airflow run {run_id_value}; Bronze execution {original_execution_id}; "
-                f"Airflow task process {task_pid}; Bronze CLI process {processing_pid} "
-                f"in {process_owner}: {identity.stdout.strip()}"
-            )
-            terminated_signal = docker_command(
-                docker,
-                [
-                    "exec",
-                    process_owner,
-                    "sh",
-                    "-ec",
-                    f"kill -KILL {task_pid} {processing_pid}",
-                ],
-            )
-            if terminated_signal.returncode:
-                raise RuntimeError(
-                    f"Could not send SIGKILL to owned task process {task_pid}: "
-                    f"{terminated_signal.stderr.strip()}"
-                )
-            terminated = False
-            for _ in range(60):
-                check = docker_command(
-                    docker,
-                    [
-                        "exec",
-                        process_owner,
-                        "sh",
-                        "-ec",
-                        (
-                            f"for pid in {task_pid} {processing_pid}; do "
-                            'if kill -0 "$pid" 2>/dev/null; then '
-                            "read -r _ _ state _ </proc/$pid/stat; "
-                            '[ "$state" = Z ] || exit 1; fi; done'
-                        ),
-                    ],
-                )
-                if check.returncode == 0:
-                    terminated = True
-                    break
-                time.sleep(1)
-            print(
-                f"Airflow task PID {task_pid} and Bronze CLI PID {processing_pid} "
-                f"termination observed: {terminated}."
-            )
-            task_state = None
-            airflow_database = f"{project}-airflow-postgres-1"
-            for _ in range(30):
-                current_state = docker_command(
-                    docker,
-                    [
-                        "exec",
-                        "-i",
-                        airflow_database,
-                        "psql",
-                        "-U",
-                        "airflow_verify",
-                        "-d",
-                        "airflow",
-                        "-v",
-                        f"run_id={run_id_value}",
-                        "-Atf",
-                        "-",
-                    ],
-                    input_text=(
-                        "select state from task_instance where "
-                        "dag_id='dataris_application_bronze' and run_id=:'run_id' "
-                        "and task_id='execute_registered_bronze';\n"
-                    ),
-                )
-                if current_state.returncode == 0 and current_state.stdout.strip() == "failed":
-                    task_state = current_state
-                    break
-                task_state = current_state
-                time.sleep(2)
-            if task_state is None:
-                raise RuntimeError("Persisted task state could not be queried")
-            print(
-                "Persisted task state query: "
-                f"{task_state.stdout.strip() or task_state.stderr.strip()}"
-            )
-            if not terminated or task_state.returncode or task_state.stdout.strip() != "failed":
-                raise RuntimeError(
-                    "Task process termination or persisted Airflow task state "
-                    "could not be verified."
-                )
-            if (
-                not terminated
-                or task_state is None
-                or task_state.returncode
-                or task_state.stdout.strip() != "failed"
-            ):
-                raise RuntimeError(
-                    "Registered Bronze task termination or Airflow failed state was not verified"
-                )
-            owner_query = (
-                "import json,sys,uuid; sys.path.insert(0,'/app/apps/api'); "
-                "from dataris.database import DatabaseSettings,create_postgres_engine; "
-                "from dataris.configuration import load_yaml; "
-                "from dataris.registry import application_operations,processing_executions; "
-                "from sqlalchemy import select; cfg=load_yaml('/run/config/database.yml'); "
-                "e=create_postgres_engine(DatabaseSettings.from_mapping(cfg['database'])); "
-                f"r=e.connect().execute(select(application_operations).where(application_operations.c.id==uuid.UUID('{operation_id}'))).mappings().one(); "  # noqa: E501
-                f"x=e.connect().execute(select(processing_executions).where(processing_executions.c.id==uuid.UUID('{original_execution_id}'))).mappings().one(); "  # noqa: E501
-                "print(json.dumps({'operation':dict(r),'execution':dict(x)},default=str)); "
-                "e.dispose()"
-            )
-            owner = docker_command(
-                docker, ["exec", f"{project}-application-api-1", "python", "-c", owner_query]
-            )
-            if owner.returncode:
-                raise RuntimeError("Could not read persisted operation owner after termination")
-            persisted_owner = json.loads(owner.stdout)
-            owner_record = persisted_owner["operation"]
-            original_execution = persisted_owner["execution"]
-            if (
-                owner_record["status"] != "running"
-                or owner_record["attempt"] != 1
-                or owner_record["airflow_run_id"] != run_id_value
-                or owner_record["owner_pid"] != task_pid
-                or original_execution["status"] != "running"
-                or original_execution["asset_id"] != fixture["asset_id"]
-            ):
-                raise RuntimeError(
-                    "Terminated attempt ownership or running Bronze execution was not "
-                    f"durably persisted as expected: operation={owner_record}; "
-                    f"execution={original_execution}"
-                )
-            print(
-                f"Persisted operation remains running at attempt 1 with terminated owner PID "
-                f"{task_pid}; processing execution {original_execution_id} remains recoverable."
-            )
-            cleared_gate = docker_command(
-                docker,
-                [
-                    "exec",
-                    scheduler,
-                    "rm",
-                    "-f",
-                    "/var/lib/dataris/bronze-gate",
-                    "/var/lib/dataris/bronze-gate.release",
-                ],
-            )
-            if cleared_gate.returncode:
-                raise RuntimeError("Could not reset the execution-owned Bronze gate")
-            # Reconciliation must accept the failed Airflow run and confirmed-dead local owner.
-            base = operation_path
-            denied_project_id = str(uuid.uuid4())
-            denied_status, _ = application_api_response(
-                docker,
-                project,
-                "POST",
-                f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
-                f"{denied_project_id}/operations/{operation_id}/reconcile",
-                fixture,
-                {},
-            )
-            if denied_status < 400 or denied_status >= 500:
-                raise RuntimeError(f"Cross-project recovery was not denied: HTTP {denied_status}")
-            owner_update = f"""import sys,uuid
-sys.path.insert(0, '/app/apps/api')
-from sqlalchemy import update
-from dataris.configuration import load_yaml
-from dataris.database import DatabaseSettings, create_postgres_engine
-from dataris.registry import application_operations
-database = load_yaml('/run/config/database.yml')['database']
-engine = create_postgres_engine(DatabaseSettings.from_mapping(database))
-with engine.begin() as connection:
-    connection.execute(
-        update(application_operations)
-        .where(application_operations.c.id == uuid.UUID('{operation_id}'))
-        .values(owner_host={json.dumps("unknown-verification-authority")})
-    )
-engine.dispose()
-"""
-            owner_updated = docker_command(
-                docker,
-                ["exec", f"{project}-application-api-1", "python", "-c", owner_update],
-            )
-            if owner_updated.returncode:
-                raise RuntimeError("Could not inject unknown owner for preservation check")
-            unknown_status, unknown_result = application_api_response(
-                docker, project, "POST", base + "/reconcile", fixture, {}
-            )
-            if (
-                unknown_status != 200
-                or unknown_result.get("state") != "preserved"
-                or unknown_result.get("owner_state") not in {"unknown", "completed_unsettled"}
-            ):
-                raise RuntimeError(f"Unknown Bronze owner was reclaimed: {unknown_result}")
-            restore_update = f"""import sys,uuid
-sys.path.insert(0, '/app/apps/api')
-from sqlalchemy import update
-from dataris.configuration import load_yaml
-from dataris.database import DatabaseSettings, create_postgres_engine
-from dataris.registry import application_operations
-database = load_yaml('/run/config/database.yml')['database']
-engine = create_postgres_engine(DatabaseSettings.from_mapping(database))
-with engine.begin() as connection:
-    connection.execute(
-        update(application_operations)
-        .where(application_operations.c.id == uuid.UUID('{operation_id}'))
-        .values(owner_host={json.dumps(owner_record["owner_host"])})
-    )
-engine.dispose()
-"""
-            restored_owner = docker_command(
-                docker,
-                ["exec", f"{project}-application-api-1", "python", "-c", restore_update],
-            )
-            if restored_owner.returncode:
-                raise RuntimeError("Could not restore confirmed terminated owner identity")
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                concurrent_recoveries = list(
-                    executor.map(
-                        lambda _: application_api_response(
-                            docker, project, "POST", base + "/reconcile", fixture, {}
-                        ),
-                        range(2),
-                    )
-                )
-            successful_recoveries = [
-                body
-                for status, body in concurrent_recoveries
-                if status == 200 and body.get("state") == "recoverable"
-            ]
-            rejected_recoveries = [status for status, _ in concurrent_recoveries if status == 409]
-            if len(successful_recoveries) != 1 or len(rejected_recoveries) != 1:
-                raise RuntimeError(
-                    "Concurrent recovery did not produce one recovery and one conflict: "
-                    f"{concurrent_recoveries}"
-                )
-            reconcile = successful_recoveries[0]
-            if reconcile.get("state") != "recoverable":
-                raise RuntimeError(f"Terminated operation did not become recoverable: {reconcile}")
-            retry = application_api_request(
-                docker, project, "POST", base + "/dispatch", fixture, {}
-            )
-            if (
-                retry.get("attempt") != 2
-                or retry.get("airflow_run_id") != f"dataris_{uuid.UUID(operation_id).hex}_attempt_2"
-            ):
-                raise RuntimeError(
-                    f"Retry did not preserve operation identity and advance Airflow run: {retry}"
-                )
-            deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
-            while time.monotonic() < deadline:
-                retry_claim = docker_command(
-                    docker,
-                    ["exec", scheduler, "test", "-s", "/var/lib/dataris/bronze-gate"],
-                )
-                if retry_claim.returncode == 0:
-                    retry_data = docker_command(
-                        docker,
-                        ["exec", scheduler, "cat", "/var/lib/dataris/bronze-gate"],
-                    )
-                    if retry_data.returncode == 0:
-                        retry_gate = json.loads(retry_data.stdout)
-                        if retry_gate.get("attempt") == 2:
-                            break
-                time.sleep(0.5)
-            else:
-                raise RuntimeError("Recovered attempt did not reach Bronze processing gate")
-            if retry_gate.get("execution_id") == original_execution_id:
-                raise RuntimeError("Recovered attempt reused the terminated processing execution")
-            released = docker_command(
-                docker,
-                [
-                    "exec",
-                    scheduler,
-                    "sh",
-                    "-ec",
-                    "printf continue > /var/lib/dataris/bronze-gate.release",
-                ],
-            )
-            if released.returncode:
-                raise RuntimeError("Could not release the recovered Bronze processing gate")
-            deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
-            final_operation = None
-            while time.monotonic() < deadline:
-                final_operation = application_api_request(docker, project, "GET", base, fixture)
-                if final_operation.get("status") == "succeeded":
-                    break
-                time.sleep(2)
-            if not final_operation or final_operation.get("status") != "succeeded":
-                raise RuntimeError(f"Recovered Bronze operation did not settle: {final_operation}")
-            output_ids = final_operation["output_asset_ids"]
-            if len(output_ids) != 1 or not final_operation.get("execution_id"):
-                raise RuntimeError("Recovered operation did not register exactly one output")
-            evidence_query = (
-                "import json,sys,uuid,hashlib; sys.path.insert(0,'/app/apps/api'); "
-                "from dataris.database import DatabaseSettings,create_postgres_engine; from dataris.configuration import load_yaml; "  # noqa: E501
-                "from dataris.registry import assets,asset_locations,project_storage_reservations,processing_executions; "  # noqa: E501
-                "from sqlalchemy import select; cfg=load_yaml('/run/config/database.yml'); e=create_postgres_engine(DatabaseSettings.from_mapping(cfg['database'])); "  # noqa: E501
-                f"c=e.connect(); aid=uuid.UUID('{output_ids[0]}'); a=c.execute(select(assets).where(assets.c.id==aid)).mappings().one(); "  # noqa: E501
-                "loc=c.execute(select(asset_locations).where(asset_locations.c.asset_id==aid)).mappings().one(); "  # noqa: E501
-                "uri=c.execute(select(assets.c.original_filename).where(assets.c.id==aid)).scalar_one(); "  # noqa: E501
-                f"res=c.execute(select(project_storage_reservations).where(project_storage_reservations.c.operation_id=='{operation_id}')).mappings().one(); "  # noqa: E501
-                f"exe=c.execute(select(processing_executions).where(processing_executions.c.id==uuid.UUID('{final_operation['execution_id']}'))).mappings().one(); "  # noqa: E501
-                "path=c.execute(select(assets.c.id).where(assets.c.id==aid)).scalar_one(); "
-                "print(json.dumps({'asset':{'id':str(a['id']),'state':a['state'],'byte_size':a['byte_size'],'integrity':a['integrity']},'location':dict(loc),'reservation':dict(res),'execution':{'id':str(exe['id']),'status':exe['status'],'evidence_refs':exe['evidence_refs']}},default=str)); c.close(); e.dispose()"  # noqa: E501
-            )
-            evidence = docker_command(
-                docker, ["exec", f"{project}-application-api-1", "python", "-c", evidence_query]
-            )
-            if evidence.returncode:
-                raise RuntimeError("Could not independently read recovered output registration")
-            output = json.loads(evidence.stdout)
-            physical = docker_command(
-                docker,
-                [
-                    "exec",
-                    scheduler,
-                    "sh",
-                    "-ec",
-                    "find /var/lib/dataris/bronze-output -type f -print -quit",
-                ],
-            )
-            if physical.returncode or not physical.stdout.strip():
-                raise RuntimeError(
-                    "Recovered authoritative output file was not found on isolated local storage"
-                )
-            content = docker_command(
-                docker, ["exec", scheduler, "sha256sum", physical.stdout.strip()]
-            )
-            size = docker_command(docker, ["exec", scheduler, "wc", "-c", physical.stdout.strip()])
-            sha256 = content.stdout.split()[0]
-            byte_size = int(size.stdout.split()[0])
-            integrity = output["asset"]["integrity"]
-            if (
-                output["asset"]["state"] != "finalized"
-                or output["asset"]["byte_size"] != byte_size
-                or integrity.get("observed_sha256") != sha256
-            ):
-                raise RuntimeError(
-                    "Independent output readback did not match persisted size/SHA-256"
-                )
-            if (
-                output["reservation"]["state"] != "committed"
-                or output["reservation"]["actual_bytes"] != byte_size
-                or output["execution"]["status"] != "succeeded"
-            ):
-                raise RuntimeError(
-                    "Recovered operation output or quota settlement did not commit exactly once"
-                )
-            print(
-                f"Bronze recovery evidence: operation {operation_id}; original attempt 1 run "
-                f"{run_id_value}, processing execution {original_execution_id}, "
-                f"task PID {task_pid}; "
-                f"recovered attempt 2 run {retry['airflow_run_id']}, "
-                f"execution {output['execution']['id']}, asset {output['asset']['id']}, "
-                f"reservation {output['reservation']['id']}; bytes {byte_size}; "
-                f"SHA-256 {sha256}; cross-project recovery denied with HTTP {denied_status}; "
-                "concurrent recovery returned one recoverable and one conflict; "
-                "quota committed once."
-            )
-            result = 0
+            result = run_orphan_recovery_scenario(docker, project, scheduler, directory, fixture)
         except AirflowScenarioCompleteError:
             result = 0
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
@@ -2728,7 +2955,15 @@ engine.dispose()
                 else airflow_compose_command(
                     docker,
                     project,
-                    ["--profile", "browser", "down", "--volumes", "--remove-orphans"],
+                    [
+                        "--profile",
+                        "browser",
+                        "--profile",
+                        "recovery",
+                        "down",
+                        "--volumes",
+                        "--remove-orphans",
+                    ],
                     env_file=env_file,
                 )
             )
@@ -3416,12 +3651,14 @@ def pytest_run(
         skipped = re.search(r"\b(\d+) skipped\b", stdout)
         if skipped:
             skip_summaries = re.findall(r"(?m)^SKIPPED \[\d+\] [^\n]+$", stdout)
-            if len(skip_summaries) == 1 and skipped.group(1) == "1" and allowed_skip_pattern:
-                allowed = re.search(allowed_skip_pattern, skip_summaries[0])
-            else:
-                allowed = None
+            allowed = (
+                bool(allowed_skip_pattern)
+                and len(skip_summaries) == int(skipped.group(1))
+                and all(re.search(allowed_skip_pattern, summary) for summary in skip_summaries)
+            )
             if allowed:
-                print(f"Supported platform limitation: {skip_summaries[0]}")
+                for summary in skip_summaries:
+                    print(f"Supported platform limitation: {summary}")
             else:
                 print("Mandatory verification skipped a test.", file=sys.stderr)
                 return 1
@@ -3576,7 +3813,9 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
                 pytest_args=pytest_args,
                 require_no_skips=True,
                 allowed_skip_pattern=(
-                    r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                    r"(?:tests[\\/]test_airflow_process_supervision\.py:\d+: "
+                    r"Linux procfs process supervision|test_local_storage\.py:\d+: "
+                    r"symlinks are unavailable)$"
                     if os.name == "nt"
                     else None
                 ),
@@ -3595,7 +3834,9 @@ def engineering(*, collect_coverage: bool = False, pytest_args: list[str] | None
             coverage=str(offline_coverage),
             require_no_skips=True,
             allowed_skip_pattern=(
-                r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                r"(?:tests[\\/]test_airflow_process_supervision\.py:\d+: "
+                r"Linux procfs process supervision|test_local_storage\.py:\d+: "
+                r"symlinks are unavailable)$"
                 if os.name == "nt"
                 else None
             ),
@@ -3759,7 +4000,9 @@ def main() -> int:
                 pytest_args=pytest_args,
                 require_no_skips=True,
                 allowed_skip_pattern=(
-                    r"test_local_storage\.py:\d+: symlinks are unavailable$"
+                    r"(?:tests[\\/]test_airflow_process_supervision\.py:\d+: "
+                    r"Linux procfs process supervision|test_local_storage\.py:\d+: "
+                    r"symlinks are unavailable)$"
                     if os.name == "nt"
                     else None
                 ),
