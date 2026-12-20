@@ -1017,7 +1017,8 @@ def test_concurrent_cancellation_requests_release_one_queued_reservation(upload_
         f"/api/v1/workspaces/{journey['workspace']}/projects/{journey['project']}"
         f"/operations/{operation_id}/cancel"
     )
-    ready = threading.Barrier(2)
+    # Two request workers and this coordinator all rendezvous before requests start.
+    ready = threading.Barrier(3)
     release = threading.Event()
     responses: list[tuple[int, dict[str, Any]]] = []
 

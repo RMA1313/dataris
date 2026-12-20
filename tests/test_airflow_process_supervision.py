@@ -1,6 +1,7 @@
 # ruff: noqa: B023, N818, PT009, PT011, PT027, S102
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -302,17 +303,26 @@ class ProcessSupervisionTests(TestCase):
 
     def test_zombies_are_not_live_members(self):
         self.linux_only()
-        process, child, _, _ = spawn_tree("leader-first")
-        self.children.append(child)
-        os.kill(process.pid, signal.SIGTERM)
-        process.wait(timeout=3)
-        os.kill(child, 9)
-        self.assertEqual(wait_for_state(child, {"Z", "X"})[3], "Z")
-        stopped, members = registered_dataset["_wait_for_process_group_exit"](
-            process.pid, process.pid, 1
-        )
-        self.assertTrue(stopped)
-        self.assertTrue(all(member[3] in {"Z", "X"} for member in members))
+        libc = ctypes.CDLL(None, use_errno=True)
+        self.assertEqual(libc.prctl(36, 1, 0, 0, 0), 0)
+        process = None
+        child = None
+        try:
+            process, child, _, _ = spawn_tree("leader-first")
+            os.kill(process.pid, signal.SIGTERM)
+            process.wait(timeout=3)
+            os.kill(child, 9)
+            self.assertEqual(wait_for_state(child, {"Z", "X"})[3], "Z")
+            stopped, members = registered_dataset["_wait_for_process_group_exit"](
+                process.pid, process.pid, 1
+            )
+            self.assertTrue(stopped)
+            self.assertTrue(all(member[3] in {"Z", "X"} for member in members))
+        finally:
+            if child is not None:
+                with suppress(ChildProcessError):
+                    os.waitpid(child, 0)
+            libc.prctl(36, 0, 0, 0, 0)
 
     def test_uncertain_session_scan_keeps_cancellation_pending(self):
         self.linux_only()

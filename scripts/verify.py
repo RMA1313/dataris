@@ -1269,8 +1269,18 @@ e.dispose()"""
             f"""import json,urllib.request,uuid,hashlib
 boundary="----dataris-recovery-boundary"
 fields={{"dataset_id":{json.dumps(str(fixture["dataset_id"]))},"filename":"pending.csv","expected_size":str({len(content)}),"expected_sha256":{json.dumps(hashlib.sha256(content).hexdigest())}}}
-body=b"".join((f"--{{boundary}}\\r\\nContent-Disposition: form-data; name=\\"{{key}}\\"\\r\\n\\r\\n{{value}}\\r\\n").encode() for key,value in fields.items())+f"--{{boundary}}--\\r\\n".encode()
-headers={{"Content-Type":f"multipart/form-data; boundary={{boundary}}","Cookie":{json.dumps(f"dataris_session={fixture['session']}; dataris_csrf={fixture['csrf']}")},"X-CSRF-Token":{json.dumps(str(fixture["csrf"]))}}}
+part_template=(
+    f"--{{boundary}}\\r\\n"
+    "Content-Disposition: form-data; name=\\\"{{key}}\\\"\\r\\n\\r\\n{{value}}\\r\\n"
+)
+body=b"".join(part_template.format(key=key,value=value).encode() for key,value in fields.items())
+body+=f"--{{boundary}}--\\r\\n".encode()
+cookie={json.dumps(f"dataris_session={fixture['session']}; dataris_csrf={fixture['csrf']}")}
+headers={{
+    "Content-Type":f"multipart/form-data; boundary={{boundary}}",
+    "Cookie":cookie,
+    "X-CSRF-Token":{json.dumps(str(fixture["csrf"]))},
+}}
 request=urllib.request.Request("http://127.0.0.1:8000/api/v1/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions",data=body,headers=headers,method="POST")
 print(urllib.request.urlopen(request,timeout=10).read().decode())
 """,
