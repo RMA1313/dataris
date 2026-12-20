@@ -827,13 +827,13 @@ application_operations = Table(
         "input_asset_id",
         Uuid(as_uuid=True),
         ForeignKey("assets.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     ),
     Column(
         "output_storage_id",
         Uuid(as_uuid=True),
         ForeignKey("storage_roots.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     ),
     Column("airflow_run_id", String(250), nullable=False, unique=True),
     Column("status", String(24), nullable=False),
@@ -865,6 +865,85 @@ application_operations = Table(
         name="ck_application_operations_cancellation_actor",
     ),
     Index("ix_application_operations_project_created", "project_id", "created_at"),
+)
+
+web_crawl_configurations = Table(
+    "web_crawl_configurations",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "source_id",
+        Uuid(as_uuid=True),
+        ForeignKey("sources.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("project_id", "name", name="uq_web_crawl_configurations_project_name"),
+)
+web_crawl_runs = Table(
+    "web_crawl_runs",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "configuration_id",
+        Uuid(as_uuid=True),
+        ForeignKey("web_crawl_configurations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "operation_id",
+        Uuid(as_uuid=True),
+        ForeignKey("application_operations.id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True,
+    ),
+    Column("status", String(24), nullable=False),
+    Column("started_at", DateTime(timezone=True)),
+    Column("completed_at", DateTime(timezone=True)),
+    Column("progress", JSONB, nullable=False, server_default="{}"),
+    Column("failure", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint(
+        "status IN ('queued','running','succeeded','failed','cancelled')",
+        name="ck_web_crawl_runs_status",
+    ),
+)
+web_crawl_candidates = Table(
+    "web_crawl_candidates",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "run_id",
+        Uuid(as_uuid=True),
+        ForeignKey("web_crawl_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("url", Text, nullable=False),
+    Column("url_sha256", String(64), nullable=False),
+    Column("resource_type", String(32), nullable=False),
+    Column("title", Text),
+    Column("content_type", String(255)),
+    Column("status_code", Integer),
+    Column("depth", Integer, nullable=False, server_default="0"),
+    Column("provenance", JSONB, nullable=False, server_default="{}"),
+    Column("selected_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("run_id", "url_sha256", name="uq_web_crawl_candidates_run_url"),
+)
+Index(
+    "ix_web_crawl_candidates_run_created",
+    web_crawl_candidates.c.run_id,
+    web_crawl_candidates.c.created_at,
 )
 application_operation_checkpoints = Table(
     "application_operation_checkpoints",

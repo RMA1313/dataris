@@ -1739,6 +1739,186 @@ with DAG(
 globals()["dataris_application_api"] = application_api_dag
 
 
+def execute_application_crawl(**context: Any) -> dict[str, Any]:
+    """Run one persisted controlled crawl and persist its discovered resources."""
+    import shutil
+    import sys
+    from pathlib import Path
+
+    from sqlalchemy import select, update
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.registry import application_operations, web_crawl_candidates, web_crawl_runs
+    from dataris.web_acquisition import discover_web_resources
+
+    cli = shutil.which("dataris")
+    if cli is None:
+        raise AirflowException("Dataris runtime CLI is unavailable")
+    sys.path.insert(0, str(Path(cli).resolve().parents[1] / "lib" / "python3.12" / "site-packages"))
+    conf = context["dag_run"].conf
+    operation_id, attempt = UUID(conf["operation_id"]), int(conf["attempt"])
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        with database.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if operation["kind"] != "crawl" or operation["status"] != "queued":
+                raise AirflowException("Crawl operation is unavailable")
+            configuration = dict(operation["request_configuration"])
+            run = (
+                connection.execute(
+                    select(web_crawl_runs)
+                    .where(web_crawl_runs.c.operation_id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="running",
+                    attempt=attempt,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(web_crawl_runs)
+                .where(web_crawl_runs.c.id == run["id"])
+                .values(status="running", started_at=__import__("sqlalchemy").func.now())
+            )
+
+        def cancellation_check() -> None:
+            with database.connect() as connection:
+                current = connection.execute(
+                    select(
+                        application_operations.c.status,
+                        application_operations.c.attempt,
+                        application_operations.c.cancellation_requested_at,
+                    ).where(application_operations.c.id == operation_id)
+                ).one_or_none()
+            if current is None or current.status != "running" or current.attempt != attempt:
+                raise AirflowException("Crawl operation ownership changed")
+            if current.cancellation_requested_at is not None:
+                raise AirflowException("Crawl cancellation was requested")
+
+        cancellation_check()
+        from dataris.web_acquisition import WebCrawlLimits
+
+        result = discover_web_resources(
+            tuple(configuration["seed_urls"]),
+            limits=WebCrawlLimits(
+                allowed_domains=tuple(configuration["allowed_domains"]),
+                max_depth=configuration["max_depth"],
+                max_requests=configuration["max_requests"],
+                obey_robots_txt=configuration["obey_robots_txt"],
+            ),
+        )
+        cancellation_check()
+        with database.begin() as connection:
+            for candidate in result.get("resources", []):
+                url = candidate.get("url")
+                if not isinstance(url, str):
+                    continue
+                import hashlib
+
+                connection.execute(
+                    pg_insert(web_crawl_candidates)
+                    .values(
+                        id=__import__("uuid").uuid4(),
+                        run_id=run["id"],
+                        url=url,
+                        url_sha256=hashlib.sha256(url.encode()).hexdigest(),
+                        resource_type=candidate.get("resource_type", "unknown"),
+                        title=None,
+                        content_type=candidate.get("content_type"),
+                        status_code=candidate.get("status"),
+                        depth=candidate.get("depth", 0),
+                        provenance={
+                            "operation_id": str(operation_id),
+                            "attempt": attempt,
+                            "source_id": str(operation["source_id"]),
+                        },
+                    )
+                    .on_conflict_do_nothing(index_elements=["run_id", "url_sha256"])
+                )
+            count = len(result.get("resources", []))
+            connection.execute(
+                update(web_crawl_runs)
+                .where(web_crawl_runs.c.id == run["id"])
+                .values(
+                    status="succeeded",
+                    completed_at=__import__("sqlalchemy").func.now(),
+                    progress={"discovered": count},
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(status="succeeded", updated_at=__import__("sqlalchemy").func.now())
+            )
+        return {"status": "succeeded", "discovered": len(result.get("resources", []))}
+    except Exception:
+        with database.begin() as connection:
+            connection.execute(
+                update(web_crawl_runs)
+                .where(web_crawl_runs.c.operation_id == operation_id)
+                .values(
+                    status="failed",
+                    completed_at=__import__("sqlalchemy").func.now(),
+                    failure={"category": "crawl_failed"},
+                )
+            )
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="failed",
+                    failure={"category": "crawl_failed"},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        raise AirflowException("Application crawl failed") from None
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_crawl",
+    description="Discover resources for an application crawl operation",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "discovery"],
+) as application_crawl_dag:
+    PythonOperator(
+        task_id="execute_registered_crawl",
+        python_callable=execute_application_crawl,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_crawl"] = application_crawl_dag
+
+
 def _build_dag(settings: dict[str, Any]) -> DAG:
     with DAG(
         dag_id=settings["dag_id"],

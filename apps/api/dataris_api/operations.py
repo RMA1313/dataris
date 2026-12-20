@@ -75,6 +75,15 @@ class CrawlSubmission(BaseModel):
     obey_robots_txt: bool = True
 
 
+class CandidateSelection(BaseModel):
+    candidate_ids: list[UUID]
+
+
+class CandidateAcquisition(BaseModel):
+    candidate_id: UUID
+    dataset_id: UUID
+
+
 class OperationItem(BaseModel):
     """Stable operation view; progress is null until verified checkpoint data exists."""
 
@@ -152,6 +161,230 @@ def submit_crawl(workspace_id: UUID, project_id: UUID, body: CrawlSubmission, re
     )
 
 
+def submit_crawl_for_test(
+    workspace_id: UUID, project_id: UUID, body: CrawlSubmission, request: Request
+):
+    """Test-only controlled dispatch entry point; never registered as an HTTP route."""
+    if not getattr(request.app.state, "test_crawl_execution", False):
+        raise HTTPException(503, "Controlled crawl execution is available only in isolated tests")
+    from dataris.registry import web_crawl_configurations, web_crawl_runs
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    operation_id, configuration_id, run_id = uuid4(), uuid4(), uuid4()
+    airflow_run_id = _attempt_dag_run_id(operation_id, 1)
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        visible_source = connection.execute(
+            select(project_sources.c.source_id).where(
+                project_sources.c.project_id == project_id,
+                project_sources.c.source_id == body.source_id,
+                project_sources.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if visible_source is None:
+            raise HTTPException(404, "Source not found")
+        connection.execute(
+            web_crawl_configurations.insert().values(
+                id=configuration_id,
+                project_id=project_id,
+                source_id=body.source_id,
+                name=f"crawl-{configuration_id.hex[:12]}",
+                configuration=body.model_dump(mode="json"),
+                created_by=actor,
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="crawl",
+                request_configuration=body.model_dump(mode="json"),
+                source_id=body.source_id,
+                input_asset_id=None,
+                output_storage_id=None,
+                airflow_run_id=airflow_run_id,
+                status="queued",
+            )
+        )
+        connection.execute(
+            web_crawl_runs.insert().values(
+                id=run_id,
+                configuration_id=configuration_id,
+                operation_id=operation_id,
+                status="queued",
+            )
+        )
+    dispatcher = getattr(request.app.state, "test_crawl_dispatch", None)
+    if dispatcher is None:
+        raise HTTPException(503, "Isolated crawl dispatcher is not configured")
+    dispatcher(operation_id=operation_id, run_id=run_id, configuration=body.model_dump())
+    return {"operation_id": str(operation_id), "run_id": str(run_id), "status": "queued"}
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/crawls/candidates")
+def list_crawl_candidates(
+    workspace_id: UUID,
+    project_id: UUID,
+    request: Request,
+    search: str | None = None,
+    status: str | None = None,
+    resource_type: str | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+):
+    from dataris.registry import web_crawl_candidates, web_crawl_runs
+
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        query = (
+            select(
+                web_crawl_candidates,
+                web_crawl_runs.c.status.label("run_status"),
+                web_crawl_runs.c.operation_id,
+            )
+            .join(web_crawl_runs, web_crawl_runs.c.id == web_crawl_candidates.c.run_id)
+            .join(
+                application_operations, application_operations.c.id == web_crawl_runs.c.operation_id
+            )
+            .where(application_operations.c.project_id == project_id)
+        )
+        if search:
+            query = query.where(web_crawl_candidates.c.url.ilike(f"%{search[:200]}%"))
+        if status:
+            query = query.where(web_crawl_runs.c.status == status)
+        if resource_type:
+            query = query.where(web_crawl_candidates.c.resource_type == resource_type)
+        rows = (
+            connection.execute(
+                query.order_by(web_crawl_candidates.c.created_at.desc(), web_crawl_candidates.c.id)
+                .limit(limit + 1)
+                .offset(offset)
+            )
+            .mappings()
+            .all()
+        )
+    return {
+        "items": [
+            {
+                **dict(row),
+                "id": str(row["id"]),
+                "run_id": str(row["run_id"]),
+                "operation_id": str(row["operation_id"]),
+                "selected": row["selected_at"] is not None,
+            }
+            for row in rows[:limit]
+        ],
+        "limit": limit,
+        "offset": offset,
+        "has_more": len(rows) > limit,
+    }
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/crawls/candidates/{candidate_id}")
+def get_crawl_candidate(workspace_id: UUID, project_id: UUID, candidate_id: UUID, request: Request):
+    from dataris.registry import web_crawl_candidates, web_crawl_runs
+
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        row = (
+            connection.execute(
+                select(web_crawl_candidates, web_crawl_runs.c.operation_id)
+                .join(web_crawl_runs, web_crawl_runs.c.id == web_crawl_candidates.c.run_id)
+                .join(
+                    application_operations,
+                    application_operations.c.id == web_crawl_runs.c.operation_id,
+                )
+                .where(
+                    application_operations.c.project_id == project_id,
+                    web_crawl_candidates.c.id == candidate_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        raise HTTPException(404, "Candidate not found")
+    return {
+        **dict(row),
+        "id": str(row["id"]),
+        "run_id": str(row["run_id"]),
+        "operation_id": str(row["operation_id"]),
+        "selected": row["selected_at"] is not None,
+    }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/crawls/candidates/select")
+def select_crawl_candidates(
+    workspace_id: UUID, project_id: UUID, body: CandidateSelection, request: Request
+):
+    from dataris.registry import web_crawl_candidates, web_crawl_runs
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        result = connection.execute(
+            update(web_crawl_candidates)
+            .where(
+                web_crawl_candidates.c.id.in_(body.candidate_ids),
+                web_crawl_candidates.c.run_id.in_(
+                    select(web_crawl_runs.c.id)
+                    .join(
+                        application_operations,
+                        application_operations.c.id == web_crawl_runs.c.operation_id,
+                    )
+                    .where(application_operations.c.project_id == project_id)
+                ),
+            )
+            .values(selected_at=func.now())
+        )
+        if result.rowcount != len(set(body.candidate_ids)):
+            raise HTTPException(404, "One or more candidates not found")
+    return {"selected": len(set(body.candidate_ids))}
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/crawls/candidates/acquire-url",
+    status_code=202,
+)
+def acquire_crawl_candidate_url(
+    workspace_id: UUID, project_id: UUID, body: CandidateAcquisition, request: Request
+):
+    from dataris.registry import web_crawl_candidates, web_crawl_runs
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        row = connection.execute(
+            select(web_crawl_candidates.c.url, application_operations.c.source_id)
+            .join(web_crawl_runs, web_crawl_runs.c.id == web_crawl_candidates.c.run_id)
+            .join(
+                application_operations, application_operations.c.id == web_crawl_runs.c.operation_id
+            )
+            .where(
+                application_operations.c.project_id == project_id,
+                web_crawl_candidates.c.id == body.candidate_id,
+                web_crawl_candidates.c.selected_at.is_not(None),
+            )
+        ).one_or_none()
+    if row is None or row.source_id is None:
+        raise HTTPException(404, "Selected candidate not found")
+    return submit_url(
+        workspace_id,
+        project_id,
+        UrlSubmission(dataset_id=body.dataset_id, source_id=row.source_id, url=row.url),
+        request,
+    )
+
+
 def _attempt_dag_run_id(operation_id: UUID, attempt: int) -> str:
     if attempt < 1:
         raise ValueError("Airflow attempt must be positive")
@@ -204,6 +437,15 @@ def _input(connection, project_id: UUID, asset_id: UUID):
 
 
 def _authorized_worker(connection, operation):
+    if operation["kind"] == "crawl":
+        from dataris.registry import web_crawl_runs
+
+        run = connection.execute(
+            select(web_crawl_runs.c.id).where(web_crawl_runs.c.operation_id == operation["id"])
+        ).scalar_one_or_none()
+        if run is None or not operation["request_configuration"]:
+            raise ValueError("crawl configuration is unavailable")
+        return
     output_id = connection.execute(
         select(project_storage_policies.c.storage_id)
         .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
@@ -231,7 +473,7 @@ def _airflow_submit(
         raise ValueError("Airflow run identity does not match the application attempt")
     settings = request.app.state.settings
     dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_bronze"
+        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
     )
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
@@ -302,7 +544,7 @@ def _airflow_run(
     """Read the exact attempt's authoritative Airflow state; errors remain uncertain."""
     settings = request.app.state.settings
     dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_bronze"
+        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
     )
     origin_parts = urlsplit(settings.airflow_api_origin)
     if (
@@ -370,7 +612,7 @@ def _airflow_task_states(
     if not isinstance(token, str) or not token:
         return None
     dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_bronze"
+        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
     )
     task_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
         f"{origin}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
@@ -988,15 +1230,16 @@ def request_operation_cancellation(
             )
             if changed.rowcount != 1:
                 raise HTTPException(409, "Operation dispatch state changed; retry cancellation")
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.project_id == project_id,
-                    project_storage_reservations.c.operation_id == str(operation_id),
-                    project_storage_reservations.c.state == "active",
+            if operation["kind"] != "crawl":
+                connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.project_id == project_id,
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(state="released", updated_at=now)
                 )
-                .values(state="released", updated_at=now)
-            )
         return {
             "operation_id": str(operation_id),
             "status": "cancelled" if confirmed else operation["status"],
@@ -1272,7 +1515,11 @@ def redispatch_operation(
     if was_queued:
         try:
             existing_run = _airflow_run(
-                request, attempt_run_id, operation_id, attempt, kind=operation["kind"]
+                request,
+                attempt_run_id,
+                operation_id,
+                attempt,
+                **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
             )
         except Exception as error:
             from urllib.error import HTTPError
@@ -1281,7 +1528,11 @@ def redispatch_operation(
                 raise HTTPException(503, "Airflow dispatch state is uncertain") from error
             try:
                 _airflow_submit(
-                    request, attempt_run_id, operation_id, attempt, kind=operation["kind"]
+                    request,
+                    attempt_run_id,
+                    operation_id,
+                    attempt,
+                    **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
                 )
             except Exception as submit_error:
                 raise HTTPException(
@@ -1382,7 +1633,13 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         if operation["airflow_run_id"] not in {run_id, f"dataris_{operation_id.hex}"}:
             raise HTTPException(409, "Persisted Airflow run identity is inconsistent")
     try:
-        run = _airflow_run(request, run_id, operation_id, attempt, kind=operation["kind"])
+        run = _airflow_run(
+            request,
+            run_id,
+            operation_id,
+            attempt,
+            **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
+        )
     except Exception as error:
         raise HTTPException(
             503, "Airflow attempt state is uncertain; operation preserved"
@@ -1391,7 +1648,11 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
     if state not in {"failed", "success"}:
         return {"operation_id": str(operation_id), "state": "preserved", "airflow_state": state}
     try:
-        task_states = _airflow_task_states(request, run_id, kind=operation["kind"])
+        task_states = _airflow_task_states(
+            request,
+            run_id,
+            **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
+        )
     except Exception as error:
         raise HTTPException(503, "Airflow task state is uncertain; operation preserved") from error
     terminal_task_states = {"failed", "success", "skipped", "removed"}
@@ -1458,30 +1719,33 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
                     "owner_state": process_state,
                     "cancellation_pending": True,
                 }
-            reservation = connection.execute(
-                select(project_storage_reservations.c.state).where(
-                    project_storage_reservations.c.project_id == project_id,
-                    project_storage_reservations.c.operation_id == str(operation_id),
-                    project_storage_reservations.c.purpose == "bronze_outputs",
+            if current["kind"] != "crawl":
+                reservation = connection.execute(
+                    select(project_storage_reservations.c.state).where(
+                        project_storage_reservations.c.project_id == project_id,
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "bronze_outputs",
+                    )
+                ).scalar_one_or_none()
+                if reservation != "active":
+                    raise HTTPException(
+                        409, "Quota reservation is not active; cancellation preserved"
+                    )
+                connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.project_id == project_id,
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "bronze_outputs",
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(
+                        state="released",
+                        actual_bytes=None,
+                        asset_id=None,
+                        updated_at=datetime.now(UTC),
+                    )
                 )
-            ).scalar_one_or_none()
-            if reservation != "active":
-                raise HTTPException(409, "Quota reservation is not active; cancellation preserved")
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.project_id == project_id,
-                    project_storage_reservations.c.operation_id == str(operation_id),
-                    project_storage_reservations.c.purpose == "bronze_outputs",
-                    project_storage_reservations.c.state == "active",
-                )
-                .values(
-                    state="released",
-                    actual_bytes=None,
-                    asset_id=None,
-                    updated_at=datetime.now(UTC),
-                )
-            )
             connection.execute(
                 update(application_operations)
                 .where(
@@ -1496,7 +1760,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
                 "operation_id": str(operation_id),
                 "state": "cancelled",
                 "owner_state": process_state,
-                "quota_reservation": "released",
+                "quota_reservation": "not_applicable" if current["kind"] == "crawl" else "released",
             }
         if current["status"] == "running" and process_state != "confirmed_terminated":
             return {
@@ -1520,14 +1784,18 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
                     409, "Completed Bronze evidence could not be safely settled"
                 ) from error
         checkpoint = _latest_checkpoint(connection, operation_id)
-        reservation = connection.execute(
-            select(project_storage_reservations.c.state).where(
-                project_storage_reservations.c.project_id == project_id,
-                project_storage_reservations.c.operation_id == str(operation_id),
-                project_storage_reservations.c.purpose == "bronze_outputs",
-            )
-        ).scalar_one_or_none()
-        if reservation != "active":
+        reservation = (
+            None
+            if current["kind"] == "crawl"
+            else connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.project_id == project_id,
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                )
+            ).scalar_one_or_none()
+        )
+        if current["kind"] != "crawl" and reservation != "active":
             raise HTTPException(409, "Quota reservation is not active; operation preserved")
         connection.execute(
             update(application_operations)
