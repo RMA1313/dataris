@@ -204,7 +204,25 @@ def airflow_image_available() -> bool:
 
 
 def airflow_image_matches_source(docker: str) -> bool:
-    """Require the image's packaged Bronze application to match current source."""
+    """Require the image's packaged application and DAG inputs to match source."""
+    expected = airflow_build_identity()
+    result = docker_command(
+        docker,
+        [
+            "image",
+            "inspect",
+            "--format",
+            '{{ index .Config.Labels "org.dataris.airflow-source" }}',
+            "dataris-airflow:3.4.0",
+        ],
+    )
+    if result.returncode == 0 and result.stdout.strip() == expected:
+        return True
+    return _airflow_image_package_matches(docker)
+
+
+def _airflow_image_package_matches(docker: str) -> bool:
+    """Check legacy images that predate the full source identity label."""
     package_root = ROOT / "src" / "dataris"
     source_files = sorted(package_root.rglob("*.py"))
     source_identity = hashlib.sha256()
@@ -245,6 +263,22 @@ def airflow_image_matches_source(docker: str) -> bool:
     return result.returncode == 0 and result.stdout.strip() == expected
 
 
+def airflow_build_identity() -> str:
+    """Hash every maintained input copied into or executed by the Airflow image."""
+    digest = hashlib.sha256()
+    for relative in ("src/dataris", "airflow/Dockerfile", "pyproject.toml", "uv.lock"):
+        path = ROOT / relative
+        paths = sorted(path.rglob("*") if path.is_dir() else [path])
+        for item in paths:
+            if not item.is_file():
+                continue
+            digest.update(item.relative_to(ROOT).as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(item.read_bytes())
+            digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def airflow_source_identity() -> str:
     package_root = ROOT / "src" / "dataris"
     digest = hashlib.sha256()
@@ -261,6 +295,54 @@ def image_build_identity(docker: str, image: str) -> str:
     if result.returncode:
         return "missing"
     return result.stdout.strip()
+
+
+def build_airflow_image(docker: str) -> subprocess.CompletedProcess[str]:
+    """Build from current inputs with a source label and bounded diagnostic tail."""
+    command = [
+        docker,
+        "build",
+        "--progress",
+        "plain",
+        "--build-arg",
+        f"DATARIS_AIRFLOW_SOURCE_IDENTITY={airflow_build_identity()}",
+        "--file",
+        "airflow/Dockerfile",
+        "--tag",
+        "dataris-airflow:3.4.0",
+        ".",
+    ]
+    try:
+        built = subprocess.run(
+            command,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        stdout = (
+            error.stdout.decode(errors="replace")
+            if isinstance(error.stdout, bytes)
+            else (error.stdout or "")
+        )
+        stderr = (
+            error.stderr.decode(errors="replace")
+            if isinstance(error.stderr, bytes)
+            else (error.stderr or "")
+        )
+        diagnostics = (stdout + "\n" + stderr).splitlines()
+        return subprocess.CompletedProcess(
+            command,
+            124,
+            "",
+            "\n".join(diagnostics[-80:]) or "Docker build timed out without diagnostics",
+        )
+    if built.returncode:
+        diagnostics = (built.stdout + "\n" + built.stderr).splitlines()
+        built.stderr = "\n".join(diagnostics[-80:])
+    return built
 
 
 def airflow_api_image_ready(docker: str) -> bool:
@@ -1074,20 +1156,7 @@ def browser_acceptance(
     )
     if not airflow_image_matches_source(docker):
         print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
-        built = docker_command(
-            docker,
-            [
-                "build",
-                "--progress",
-                "plain",
-                "--file",
-                "airflow/Dockerfile",
-                "--tag",
-                "dataris-airflow:3.4.0",
-                ".",
-            ],
-            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
-        )
+        built = build_airflow_image(docker)
         if built.returncode or not airflow_image_matches_source(docker):
             raise RuntimeError(
                 f"Airflow image rebuild failed source identity: {built.stderr.strip()}"
@@ -2476,20 +2545,7 @@ def airflow_stack(
         return 2
     if not airflow_image_matches_source(docker):
         print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
-        built = docker_command(
-            docker,
-            [
-                "build",
-                "--progress",
-                "plain",
-                "--file",
-                "airflow/Dockerfile",
-                "--tag",
-                "dataris-airflow:3.4.0",
-                ".",
-            ],
-            timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
-        )
+        built = build_airflow_image(docker)
         if built.returncode or not airflow_image_matches_source(docker):
             print(f"Airflow image rebuild failed: {built.stderr.strip()}", file=sys.stderr)
             return 2

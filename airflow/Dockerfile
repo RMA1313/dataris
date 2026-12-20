@@ -6,6 +6,8 @@ RUN test "$TARGETARCH" = amd64 \
 FROM apache/airflow:3.4.0-python3.12@sha256:818f94affc5bd7ce0be0cc04f2ace09aa8382e65190a73a08881229ff32700cb
 ARG AIRFLOW_VERSION=3.4.0
 ARG PYTHON_VERSION=3.12
+ARG DATARIS_AIRFLOW_SOURCE_IDENTITY=unknown
+LABEL org.dataris.airflow-source=${DATARIS_AIRFLOW_SOURCE_IDENTITY}
 COPY --chown=airflow:root pyproject.toml uv.lock README.md /home/airflow/dataris-src/
 COPY --chown=airflow:root src /home/airflow/dataris-src/src
 COPY --chown=airflow:root src/dataris /home/airflow/.local/lib/python3.12/site-packages/dataris
