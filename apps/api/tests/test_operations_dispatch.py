@@ -58,6 +58,123 @@ def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
         operations._attempt_dag_run_id(operation_id, 0)
 
 
+def test_acquisition_fingerprint_is_canonical_and_changes_with_configuration() -> None:
+    source_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
+    dataset_id = UUID("1327ab6b-53b7-4299-b885-26f537ec644b")
+    first = operations._acquisition_configuration_fingerprint(
+        "api",
+        "https://example.test/api",
+        source_id,
+        dataset_id,
+        {"credential_reference": "env://A", "params": {"b": 2, "a": 1}},
+    )
+    reordered = operations._acquisition_configuration_fingerprint(
+        "api",
+        "https://example.test/api",
+        source_id,
+        dataset_id,
+        {"params": {"a": 1, "b": 2}, "credential_reference": "env://A"},
+    )
+    changed = operations._acquisition_configuration_fingerprint(
+        "api",
+        "https://example.test/api",
+        source_id,
+        dataset_id,
+        {"credential_reference": "env://B", "params": {"b": 2, "a": 1}},
+    )
+    assert first == reordered
+    assert first != changed
+
+
+@pytest.mark.parametrize("kind", ["url", "api"])
+def test_http_acquisition_handlers_share_submission_service(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    actor = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
+    project_id = UUID("1327ab6b-53b7-4299-b885-26f537ec644b")
+    observed: list[tuple[UUID, UUID, str, dict[str, object]]] = []
+
+    def service(engine, submitted_by, selected_project, selected_kind, configuration, dispatch):
+        observed.append((submitted_by, selected_project, selected_kind, configuration))
+        return {"status": "queued"}
+
+    monkeypatch.setattr(operations, "submit_acquisition_service", service)
+    monkeypatch.setattr(operations, "_authorized_project", lambda *args: None)
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    class Engine:
+        def begin(self):
+            return Connection()
+
+    request = cast(
+        "FastAPIRequest",
+        SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(engine=Engine(), csrf_valid=lambda *_: True)),
+            state=SimpleNamespace(session={"user_id": actor}),
+        ),
+    )
+    payload = (
+        operations.UrlSubmission(
+            dataset_id=project_id, source_id=actor, url="https://example.test/data"
+        )
+        if kind == "url"
+        else operations.ApiSubmission(
+            dataset_id=project_id, source_id=actor, endpoint="https://example.test/api"
+        )
+    )
+    handler = operations.submit_url if kind == "url" else operations.submit_api
+
+    assert handler(UUID(int=1), project_id, payload, request) == {"status": "queued"}
+    assert observed[0][:3] == (actor, project_id, kind)
+
+
+@pytest.mark.parametrize("kind", ["url", "api"])
+def test_http_acquisition_rejects_mismatched_workspace(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    actor = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
+    project_id = UUID("1327ab6b-53b7-4299-b885-26f537ec644b")
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    class Engine:
+        def begin(self):
+            return Connection()
+
+    monkeypatch.setattr(
+        operations,
+        "_authorized_project",
+        lambda *args: (_ for _ in ()).throw(operations.HTTPException(404, "Resource not found")),
+    )
+    request = cast(
+        "FastAPIRequest",
+        SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(engine=Engine(), csrf_valid=lambda *_: True)),
+            state=SimpleNamespace(session={"user_id": actor}),
+        ),
+    )
+    payload = (
+        operations.UrlSubmission(dataset_id=project_id, source_id=actor, url="https://example.test/data")
+        if kind == "url"
+        else operations.ApiSubmission(dataset_id=project_id, source_id=actor, endpoint="https://example.test/api")
+    )
+    handler = operations.submit_url if kind == "url" else operations.submit_api
+    with pytest.raises(operations.HTTPException) as error:
+        handler(UUID(int=1), project_id, payload, request)
+    assert error.value.status_code == 404
+
+
 def test_recovered_queued_attempt_keeps_its_advanced_identity() -> None:
     operation_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
     operation = {

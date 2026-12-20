@@ -821,6 +821,7 @@ application_operations = Table(
     Column("kind", String(32), nullable=False),
     Column("requested_url", Text),
     Column("request_configuration", JSONB),
+    Column("request_fingerprint", String(64)),
     Column("source_id", Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT")),
     Column("dataset_id", Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT")),
     Column(
@@ -952,6 +953,7 @@ acquisition_schedules = Table(
         nullable=False,
     ),
     Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("execution_principal_id", Uuid(as_uuid=True), nullable=False),
     Column("name", String(255), nullable=False),
     Column("kind", String(16), nullable=False),
     Column("configuration", JSONB, nullable=False),
@@ -987,6 +989,7 @@ acquisition_schedule_runs = Table(
     ),
     Column("status", String(16), nullable=False),
     Column("claimed_at", DateTime(timezone=True)),
+    Column("claim_token", Uuid(as_uuid=True)),
     Column("failure", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("schedule_id", "scheduled_for", name="uq_acquisition_schedule_runs_tick"),

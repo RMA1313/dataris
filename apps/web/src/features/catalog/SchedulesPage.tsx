@@ -39,6 +39,6 @@ export function SchedulesPage() {
 
 function ScheduleHistory({ prefix, scheduleId }: { prefix: string; scheduleId: string }) {
   const { t } = useTranslation()
-  const history = useQuery({ queryKey: ['schedule-history', scheduleId], queryFn: async () => { const response = await fetch(`/api/v1${prefix}/schedules/${scheduleId}/history`, { credentials: 'same-origin' }); if (!response.ok) throw new Error(t('common.requestFailed')); return response.json() as Promise<{ items: { id: string; status: string; operation_id: string | null }[] }> } })
-  return <div><h3>{t('schedules.history')}</h3>{history.data?.items.map((run) => <p key={run.id}>{run.status} {run.operation_id && <Link to={`${prefix}/operations/${run.operation_id}`}>{t('schedules.operation')}</Link>}</p>)}</div>
+  const history = useQuery({ queryKey: ['schedule-history', scheduleId], queryFn: async () => { const response = await fetch(`/api/v1${prefix}/schedules/${scheduleId}/history`, { credentials: 'same-origin' }); if (!response.ok) throw new Error(t('common.requestFailed')); return response.json() as Promise<{ items: { id: string; status: string; operation_status: string | null; scheduled_for: string; operation_id: string | null }[] }> } })
+  return <div><h3>{t('schedules.history')}</h3>{history.data?.items.map((run) => <p key={run.id}>{new Date(run.scheduled_for).toLocaleString()} · {run.status}{run.operation_status ? ` · ${run.operation_status}` : ''} {run.operation_id && <Link to={`${prefix}/operations/${run.operation_id}`}>{t('schedules.operation')}</Link>}</p>)}</div>
 }
