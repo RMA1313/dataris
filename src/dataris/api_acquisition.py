@@ -75,6 +75,7 @@ def acquire_api(
     retries: int = 2,
     resume_cancelled: bool = False,
     max_bytes: int = 100_000_000,
+    timeout_seconds: int = 60,
     client_factory: Any = httpx.Client,
     transport_factory: Any = PublicHTTPTransport,
     url_validator: Any = validate_public_url,
@@ -82,6 +83,12 @@ def acquire_api(
     """Acquire paginated API pages; set ``resume_cancelled`` to continue a cancelled checkpoint."""
     if not 1 <= max_pages <= 1000 or not 0 <= retries <= 5:
         raise ValueError("Page or retry limit is outside supported bounds")
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, int)
+        or not 1 <= timeout_seconds <= 120
+    ):
+        raise ValueError("API timeout is outside supported bounds")
     if (
         isinstance(max_bytes, bool)
         or not isinstance(max_bytes, int)
@@ -108,8 +115,10 @@ def acquire_api(
         "none",
         "offset",
         "next_link",
+        "page",
+        "cursor",
     }:
-        raise ValueError("Pagination must use none, offset, or next_link")
+        raise ValueError("Pagination type is unsupported")
     page_size = pagination.get("page_size", 100)
     if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 10000:
         raise ValueError("Page size must be between 1 and 10000")
@@ -120,6 +129,14 @@ def acquire_api(
         or not 0 <= start_offset <= 1_000_000_000
     ):
         raise ValueError("Pagination start offset must be a bounded nonnegative integer")
+    page_number = pagination.get("start_page", 1)
+    if (
+        isinstance(page_number, bool)
+        or not isinstance(page_number, int)
+        or not 1 <= page_number <= 1_000_000_000
+    ):
+        raise ValueError("Pagination start page must be a bounded positive integer")
+    cursor_value = pagination.get("start_cursor")
     cursor_rule = query.get("cursor")
     strategy = query.get("strategy", "snapshot")
     if strategy not in {"snapshot", "incremental"} or (
@@ -275,7 +292,7 @@ def acquire_api(
     )
     try:
         with client_factory(
-            timeout=httpx.Timeout(60, connect=10),
+            timeout=httpx.Timeout(timeout_seconds, connect=min(timeout_seconds, 10)),
             follow_redirects=False,
             trust_env=False,
             headers=secret_headers,
@@ -292,6 +309,11 @@ def acquire_api(
                 if pagination["type"] == "offset":
                     request_params[pagination.get("offset_parameter", "offset")] = page_offset
                     request_params[pagination.get("limit_parameter", "limit")] = page_size
+                elif pagination["type"] == "page":
+                    request_params[pagination.get("page_parameter", "page")] = page_number
+                    request_params[pagination.get("limit_parameter", "limit")] = page_size
+                elif pagination["type"] == "cursor" and cursor_value is not None:
+                    request_params[pagination.get("cursor_parameter", "cursor")] = cursor_value
                 request_key = str(
                     httpx.Request("GET", current_url, params=request_params or None).url
                 )
@@ -361,6 +383,7 @@ def acquire_api(
                                     retry_attempt = True
                                     break
                                 response.raise_for_status()
+                                content_type = response.headers.get("content-type", "").lower()
                                 content_length = response.headers.get("content-length")
                                 if content_length is not None and int(content_length) > (
                                     max_bytes - acquired_bytes
@@ -379,6 +402,12 @@ def acquire_api(
                                         )
                                     page_body.extend(block)
                                 body = bytes(page_body)
+                                if (
+                                    query.get("require_json")
+                                    and content_type
+                                    and "json" not in content_type
+                                ):
+                                    raise ValueError("API response must use a JSON content type")
                                 response_metadata = {
                                     "status": response.status_code,
                                     "headers": dict(response.headers),
@@ -395,6 +424,25 @@ def acquire_api(
                 if response_metadata is None:
                     raise RuntimeError("HTTP client returned no response")
                 acquired_bytes += len(body)
+                decoded: Any = None
+                if (
+                    query.get("require_json")
+                    or query.get("record_path")
+                    or pagination["type"] in {"page", "cursor"}
+                ):
+                    try:
+                        decoded = json.loads(body)
+                    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                        raise ValueError("API response is not valid JSON") from error
+                record_path = query.get("record_path")
+                if record_path:
+                    extracted: Any = decoded
+                    for part in str(record_path).split("."):
+                        if not isinstance(extracted, dict) or part not in extracted:
+                            raise ValueError("JSON record path was not found")
+                        extracted = extracted[part]
+                    if not isinstance(extracted, list):
+                        raise ValueError("JSON record path must select an array")
                 page_id = uuid4()
                 staging = create_staging_file(root, operation_id=page_id)
                 staging.path.write_bytes(body)
@@ -499,6 +547,24 @@ def acquire_api(
                     page_offset += page_size
                     if _page_is_empty(body):
                         should_stop = True
+                elif pagination["type"] == "page":
+                    page_number += 1
+                    if _page_is_empty(body):
+                        should_stop = True
+                elif pagination["type"] == "cursor":
+                    cursor_path = pagination.get("response_path")
+                    if not isinstance(cursor_path, str) or not cursor_path:
+                        raise ValueError("Cursor pagination requires a response path")
+                    cursor_response: Any = decoded
+                    for part in cursor_path.split("."):
+                        if not isinstance(cursor_response, dict) or part not in cursor_response:
+                            cursor_response = None
+                            break
+                        cursor_response = cursor_response[part]
+                    if cursor_response in (None, ""):
+                        should_stop = True
+                    else:
+                        cursor_value = cursor_response
                 elif pagination["type"] == "next_link":
                     link = response_metadata["links"].get("next", {}).get("url")
                     has_next_link = bool(link)

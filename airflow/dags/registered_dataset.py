@@ -1580,6 +1580,165 @@ with DAG(
 globals()["dataris_application_url"] = application_url_dag
 
 
+def execute_application_api(**context: Any) -> dict[str, Any]:
+    """Run one persisted API operation through the existing DNS-pinned engine."""
+    import os
+    import shutil
+    import sys
+    from pathlib import Path
+
+    from sqlalchemy import select, update
+
+    from dataris.api_acquisition import acquire_api
+    from dataris.asset_registry import AssetRegistry
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.registry import application_operations, project_storage_reservations
+
+    cli = shutil.which("dataris")
+    if cli is None:
+        raise AirflowException("Dataris runtime CLI is unavailable")
+    sys.path.insert(0, str(Path(cli).resolve().parents[1] / "lib" / "python3.12" / "site-packages"))
+    conf = context["dag_run"].conf
+    operation_id, attempt = UUID(conf["operation_id"]), int(conf["attempt"])
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        with database.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if operation["kind"] != "api" or operation["status"] != "queued":
+                raise AirflowException("API operation is unavailable")
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="running",
+                    attempt=attempt,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        config = dict(operation["request_configuration"])
+        reference = config.pop("credential_reference", None)
+        kind = config.pop("credential_kind", "bearer")
+        credential_header = config.pop("credential_header", "X-API-Key")
+        secret_headers = {}
+        if reference:
+            name = reference.removeprefix("env://")
+            if not name or reference == name or not os.environ.get(name):
+                raise AirflowException("API credential reference is unavailable")
+            if kind == "bearer":
+                secret_headers["Authorization"] = f"Bearer {os.environ[name]}"
+            else:
+                secret_headers[credential_header] = os.environ[name]
+        config["secret_headers"] = secret_headers
+        query = {
+            key: config.pop(key)
+            for key in ("endpoint", "params", "pagination", "record_path")
+            if key in config
+        }
+        query["secret_headers"] = secret_headers
+        query["require_json"] = True
+        result = acquire_api(
+            AssetRegistry(database),
+            database.connect,
+            source_id=operation["source_id"],
+            dataset_id=operation["dataset_id"],
+            storage_id=operation["output_storage_id"],
+            query=query,
+            max_pages=config.get("max_pages", 100),
+            retries=config.get("retries", 2),
+            max_bytes=config.get("max_bytes", 10_000_000),
+            timeout_seconds=config.get("timeout_seconds", 30),
+        )
+        with database.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(
+                    status="succeeded",
+                    output_asset_ids=[str(item["asset_id"]) for item in result.get("pages", [])],
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="settled",
+                    actual_bytes=result.get("byte_size", 0),
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        return {"status": "succeeded", "pages": result.get("page_count", 0)}
+    except Exception:
+        with database.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(
+                    status="failed",
+                    failure={"category": "api_acquisition_failed"},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="released",
+                    actual_bytes=None,
+                    asset_id=None,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        raise AirflowException("Application API acquisition failed") from None
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_api",
+    description="Acquire authenticated API pages for an application operation",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "acquisition"],
+) as application_api_dag:
+    PythonOperator(
+        task_id="execute_registered_api",
+        python_callable=execute_application_api,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_api"] = application_api_dag
+
+
 def _build_dag(settings: dict[str, Any]) -> DAG:
     with DAG(
         dag_id=settings["dag_id"],

@@ -48,6 +48,23 @@ class UrlSubmission(BaseModel):
     url: str
 
 
+class ApiSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: UUID
+    source_id: UUID
+    endpoint: str
+    params: dict[str, str | int | float | bool] = {}
+    record_path: str | None = None
+    pagination: dict = {"type": "none"}
+    credential_reference: str | None = None
+    credential_kind: str = "bearer"
+    credential_header: str = "X-API-Key"
+    max_pages: int = 100
+    retries: int = 2
+    max_bytes: int = 10_000_000
+    timeout_seconds: int = 30
+
+
 class OperationItem(BaseModel):
     """Stable operation view; progress is null until verified checkpoint data exists."""
 
@@ -175,7 +192,9 @@ def _airflow_submit(
     if dag_run_id != _attempt_dag_run_id(operation_id, attempt):
         raise ValueError("Airflow run identity does not match the application attempt")
     settings = request.app.state.settings
-    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
+    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
+        kind, "dataris_application_bronze"
+    )
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
     ):
@@ -244,7 +263,9 @@ def _airflow_run(
 ) -> dict:
     """Read the exact attempt's authoritative Airflow state; errors remain uncertain."""
     settings = request.app.state.settings
-    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
+    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
+        kind, "dataris_application_bronze"
+    )
     origin_parts = urlsplit(settings.airflow_api_origin)
     if (
         origin_parts.scheme != "http"
@@ -310,7 +331,9 @@ def _airflow_task_states(
         token = json.loads(response.read()).get("access_token")
     if not isinstance(token, str) or not token:
         return None
-    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
+    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
+        kind, "dataris_application_bronze"
+    )
     task_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
         f"{origin}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         headers={"Authorization": f"Bearer {token}"},
@@ -590,6 +613,145 @@ def submit_url(workspace_id: UUID, project_id: UUID, body: UrlSubmission, reques
         "status": "queued",
         "attempt": 0,
         "airflow_run_id": dag_run_id,
+    }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/api", status_code=202)
+def submit_api(workspace_id: UUID, project_id: UUID, body: ApiSubmission, request: Request):
+    from dataris.network_security import validate_public_url
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    try:
+        validate_public_url(body.endpoint)
+    except ValueError as error:
+        raise HTTPException(
+            422, "API endpoint must resolve exclusively to public HTTP(S) addresses"
+        ) from error
+    if body.credential_kind not in {"bearer", "api_key"}:
+        raise HTTPException(422, "Credential type is invalid")
+    if body.credential_reference is not None and not body.credential_reference.startswith("env://"):
+        raise HTTPException(422, "Credentials must use an environment reference")
+    if (
+        not 1 <= body.max_pages <= 1000
+        or not 0 <= body.retries <= 5
+        or not 1 <= body.max_bytes <= 100_000_000
+        or not 1 <= body.timeout_seconds <= 120
+    ):
+        raise HTTPException(422, "API request limits are outside supported bounds")
+    operation_id = uuid4()
+    run_id = _attempt_dag_run_id(operation_id, 1)
+    engine = request.app.state.engine
+    with engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        visible = connection.execute(
+            select(project_datasets.c.dataset_id).where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.dataset_id == body.dataset_id,
+                project_datasets.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if visible is None:
+            raise HTTPException(404, "Dataset not found")
+        source = connection.execute(
+            select(sources.c.id)
+            .join(project_sources, project_sources.c.source_id == sources.c.id)
+            .where(
+                project_sources.c.project_id == project_id,
+                project_sources.c.source_id == body.source_id,
+                project_sources.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if source is None:
+            raise HTTPException(404, "Source not found")
+        input_asset_id = connection.execute(
+            select(assets.c.id)
+            .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+            .where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.dataset_id == body.dataset_id,
+                assets.c.state == "finalized",
+                assets.c.role == "original",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if input_asset_id is None:
+            raise HTTPException(
+                409, "Dataset needs a finalized original asset before API acquisition"
+            )
+        connection.execute(text("LOCK TABLE application_operations IN SHARE ROW EXCLUSIVE MODE"))
+        if (
+            connection.execute(
+                select(func.count())
+                .select_from(application_operations)
+                .where(application_operations.c.status.in_(("queued", "running")))
+            ).scalar_one()
+            >= 4
+        ):
+            raise HTTPException(429, "Operation capacity is full")
+        storage_id = connection.execute(
+            select(project_storage_policies.c.storage_id)
+            .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
+            .join(
+                project_storage_locations,
+                (project_storage_locations.c.storage_id == project_storage_policies.c.storage_id)
+                & (project_storage_locations.c.project_id == project_storage_policies.c.project_id),
+            )
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == "bronze_outputs",
+                storage_roots.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        quota = connection.execute(
+            select(project_storage_quotas.c.operation_limit_bytes).where(
+                project_storage_quotas.c.project_id == project_id
+            )
+        ).scalar_one_or_none()
+        if storage_id is None or quota is None:
+            raise HTTPException(409, "Project acquisition storage or quota is not configured")
+        reserve(connection, project_id, str(operation_id), "bronze_outputs", quota)
+        configuration = {
+            "endpoint": body.endpoint,
+            "params": body.params,
+            "record_path": body.record_path,
+            "pagination": body.pagination,
+            "credential_reference": body.credential_reference,
+            "credential_kind": body.credential_kind,
+            "credential_header": body.credential_header,
+            "max_pages": body.max_pages,
+            "retries": body.retries,
+            "max_bytes": body.max_bytes,
+            "timeout_seconds": body.timeout_seconds,
+        }
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="api",
+                requested_url=body.endpoint,
+                source_id=body.source_id,
+                dataset_id=body.dataset_id,
+                input_asset_id=input_asset_id,
+                output_storage_id=storage_id,
+                request_configuration=configuration,
+                airflow_run_id=run_id,
+                status="queued",
+            )
+        )
+    try:
+        _airflow_submit(request, run_id, operation_id, 1, kind="api")
+    except Exception as error:
+        raise HTTPException(
+            503, "API operation is queued; retry dispatch from its operation record"
+        ) from error
+    return {
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": run_id,
     }
 
 

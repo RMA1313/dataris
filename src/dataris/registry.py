@@ -820,6 +820,7 @@ application_operations = Table(
     Column("submitted_by", Uuid(as_uuid=True), nullable=False),
     Column("kind", String(32), nullable=False),
     Column("requested_url", Text),
+    Column("request_configuration", JSONB),
     Column("source_id", Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT")),
     Column("dataset_id", Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT")),
     Column(
@@ -853,7 +854,7 @@ application_operations = Table(
     Column("failure", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("kind IN ('bronze','url')", name="ck_application_operations_kind"),
+    CheckConstraint("kind IN ('bronze','url','api')", name="ck_application_operations_kind"),
     CheckConstraint(
         "status IN ('queued','running','succeeded','failed','cancelled')",
         name="ck_application_operations_status",

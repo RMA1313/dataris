@@ -624,6 +624,8 @@ from dataris.registry import (
     projects,
     registry_identities,
     application_operations,
+    sources,
+    project_sources,
 )
 from dataris.asset_registry import AssetRegistry
 from dataris.local_storage import register_existing_file
@@ -685,6 +687,10 @@ with engine.begin() as connection:
     connection.execute(insert(registry_identities).values(id=project_id,kind='project'))
     connection.execute(insert(projects).values(id=project_id,name=project_config['name'],configuration=project_config))
     connection.execute(insert(project_datasets).values(project_id=project_id,dataset_id=dataset_id,enabled=True))
+    source_id = uuid.uuid4()
+    source_config = {'contract_version':'1.0','id':str(source_id),'kind':'source','name':'Synthetic API','access_method':'api','access_locations':['https://127.0.0.1:8765/api'],'enabled':True}
+    Registry().register(connection,'source',source_config)
+    connection.execute(insert(project_sources).values(project_id=project_id,source_id=source_id,enabled=True))
     connection.execute(insert(workspace_projects).values(workspace_id=workspace_id,project_id=project_id,created_at=now))
     registry = AssetRegistry()
     registry.register_storage_root(connection,root(input_id,base,'preserved_data','allowed'))
@@ -710,7 +716,7 @@ with engine.begin() as connection:
     csrf='verify-csrf-'+uuid.uuid4().hex
     connection.execute(insert(sessions).values(id=session_id,token_hash=digest(raw_session),user_id=user_id,csrf_hash=digest(csrf),created_at=now,expires_at=now+timedelta(hours=1),revoked_at=None))
 register_existing_file(registry,engine.connect,asset_id=asset_id,dataset_id=dataset_id,storage_id=input_id,source_path=input_path,relative_path='bronze-input.csv',provenance_ref='source-record://synthetic-airflow-recovery')
-print(json.dumps({'workspace_id':str(workspace_id),'project_id':str(project_id),'dataset_id':str(dataset_id),'asset_id':str(asset_id),'input_storage_id':str(input_id),'output_storage_id':str(output_id),'user_id':str(user_id),'session':raw_session,'csrf':csrf}))
+print(json.dumps({'workspace_id':str(workspace_id),'project_id':str(project_id),'dataset_id':str(dataset_id),'source_id':str(source_id),'asset_id':str(asset_id),'input_storage_id':str(input_id),'output_storage_id':str(output_id),'user_id':str(user_id),'session':raw_session,'csrf':csrf}))
 engine.dispose()
 """,
         encoding="utf-8",
@@ -1070,7 +1076,16 @@ def browser_acceptance(
         print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
         built = docker_command(
             docker,
-            ["build", "--file", "airflow/Dockerfile", "--tag", "dataris-airflow:3.4.0", "."],
+            [
+                "build",
+                "--progress",
+                "plain",
+                "--file",
+                "airflow/Dockerfile",
+                "--tag",
+                "dataris-airflow:3.4.0",
+                ".",
+            ],
             timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
         )
         if built.returncode or not airflow_image_matches_source(docker):
@@ -1165,6 +1180,8 @@ def browser_acceptance(
         DATARIS_VERIFY_SUBJECT_UNAUTHORIZED=credentials["unauthorized_subject"],
         DATARIS_VERIFY_WORKSPACE_ID=str(fixture["workspace_id"]),
         DATARIS_VERIFY_PROJECT_ID=str(fixture["project_id"]),
+        DATARIS_VERIFY_DATASET_ID=str(fixture["dataset_id"]),
+        DATARIS_VERIFY_SOURCE_ID=str(fixture["source_id"]),
         DATARIS_VERIFY_ASSET_ID=str(fixture["asset_id"]),
         DATARIS_VERIFY_ARTIFACTS=str(ROOT / "apps" / "web" / "artifacts" / "r04c2b"),
         DATARIS_VERIFY_OTHER_PROJECT_ID=str(fixture["other_project_id"]),
@@ -2461,7 +2478,16 @@ def airflow_stack(
         print("Rebuilding stale dataris-airflow:3.4.0 from airflow/Dockerfile.", flush=True)
         built = docker_command(
             docker,
-            ["build", "--file", "airflow/Dockerfile", "--tag", "dataris-airflow:3.4.0", "."],
+            [
+                "build",
+                "--progress",
+                "plain",
+                "--file",
+                "airflow/Dockerfile",
+                "--tag",
+                "dataris-airflow:3.4.0",
+                ".",
+            ],
             timeout=DOCKER_BUILD_TIMEOUT_SECONDS,
         )
         if built.returncode or not airflow_image_matches_source(docker):
