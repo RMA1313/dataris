@@ -36,6 +36,7 @@ from .identity import (
 )
 from .models import HealthResponse, SystemStatusResponse
 from .operations import router as operations_router
+from .schedules import router as schedules_router
 from .status import DatabaseReadiness, StatusService
 from .storage import router as storage_router
 from .workspaces import router as workspace_router
@@ -159,6 +160,7 @@ def create_app(
     application.include_router(acquisition_router)
     application.include_router(storage_router)
     application.include_router(operations_router)
+    application.include_router(schedules_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview", locale: str = "en"):

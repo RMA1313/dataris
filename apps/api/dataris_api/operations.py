@@ -63,6 +63,7 @@ class ApiSubmission(BaseModel):
     retries: int = 2
     max_bytes: int = 10_000_000
     timeout_seconds: int = 30
+    provenance: dict = {}
 
 
 class CrawlSubmission(BaseModel):
@@ -1004,6 +1005,7 @@ def submit_api(workspace_id: UUID, project_id: UUID, body: ApiSubmission, reques
             "retries": body.retries,
             "max_bytes": body.max_bytes,
             "timeout_seconds": body.timeout_seconds,
+            "provenance": body.provenance,
         }
         connection.execute(
             application_operations.insert().values(

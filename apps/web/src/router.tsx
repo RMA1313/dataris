@@ -8,6 +8,7 @@ import { AcquisitionPage } from './features/catalog/AcquisitionPage'
 import { ProjectStoragePage } from './features/projects/ProjectStoragePage'
 import { OperationsPage, OperationDetailPage } from './features/operations/OperationsPage'
 import { CrawlResultsPage } from './features/operations/CrawlResultsPage'
+import { SchedulesPage } from './features/catalog/SchedulesPage'
 
 export const router = createBrowserRouter([
   { path: '/sign-in', element: <SignInPage /> },
@@ -28,6 +29,7 @@ export const router = createBrowserRouter([
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/datasets/:datasetId', element: <DatasetPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/:kind/:entityId', element: <EntityPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/acquisitions', element: <AcquisitionPage /> },
+      { path: 'workspaces/:workspaceId/projects/:projectId/schedules', element: <SchedulesPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/storage', element: <ProjectStoragePage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/operations', element: <OperationsPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/operations/:operationId', element: <OperationDetailPage /> },

@@ -940,6 +940,57 @@ web_crawl_candidates = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("run_id", "url_sha256", name="uq_web_crawl_candidates_run_url"),
 )
+
+acquisition_schedules = Table(
+    "acquisition_schedules",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("name", String(255), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("schedule_type", String(16), nullable=False),
+    Column("schedule_value", String(255), nullable=False),
+    Column("timezone", String(64), nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default="true"),
+    Column("next_run_at", DateTime(timezone=True)),
+    Column("next_dispatch_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    CheckConstraint("kind IN ('url','api','crawl')", name="ck_acquisition_schedules_kind"),
+    CheckConstraint(
+        "schedule_type IN ('once','interval','cron')", name="ck_acquisition_schedules_type"
+    ),
+    UniqueConstraint("project_id", "name", name="uq_acquisition_schedules_project_name"),
+)
+acquisition_schedule_runs = Table(
+    "acquisition_schedule_runs",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "schedule_id",
+        Uuid(as_uuid=True),
+        ForeignKey("acquisition_schedules.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("scheduled_for", DateTime(timezone=True), nullable=False),
+    Column(
+        "operation_id",
+        Uuid(as_uuid=True),
+        ForeignKey("application_operations.id", ondelete="RESTRICT"),
+    ),
+    Column("status", String(16), nullable=False),
+    Column("claimed_at", DateTime(timezone=True)),
+    Column("failure", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("schedule_id", "scheduled_for", name="uq_acquisition_schedule_runs_tick"),
+)
 Index(
     "ix_web_crawl_candidates_run_created",
     web_crawl_candidates.c.run_id,

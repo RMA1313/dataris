@@ -20,6 +20,7 @@ dependencies = [
     "pint==0.25.2",
     "duckdb==1.4.3",
     "boto3==1.42.30",
+    "croniter==6.0.0",
 ]
 
 [project.scripts]
