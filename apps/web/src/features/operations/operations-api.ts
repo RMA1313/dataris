@@ -60,10 +60,10 @@ export async function operationApi<T>(path: string, init?: RequestInit): Promise
   })
   if (!response.ok) {
     const messages: Record<number, string> = {
-      401: 'Your session has expired. Sign in again to continue.',
-      403: 'You do not have permission for this operation action.',
-      404: 'This project or operation is unavailable.',
-      409: 'The operation changed while you were viewing it. Its current state has been refreshed.',
+      401: i18n.language.startsWith('fa') ? 'نشست شما منقضی شده است. برای ادامه دوباره وارد شوید.' : 'Your session has expired. Sign in again to continue.',
+      403: i18n.language.startsWith('fa') ? 'اجازه انجام این کنش عملیاتی را ندارید.' : 'You do not have permission for this operation action.',
+      404: i18n.language.startsWith('fa') ? 'این پروژه یا عملیات در دسترس نیست.' : 'This project or operation is unavailable.',
+      409: i18n.language.startsWith('fa') ? 'عملیات هنگام مشاهده شما تغییر کرده است. وضعیت فعلی دوباره بارگیری شد.' : 'The operation changed while you were viewing it. Its current state has been refreshed.',
     }
     throw new OperationApiError(response.status, messages[response.status] ?? 'The operation request could not be completed. Try again.')
   }
@@ -81,3 +81,4 @@ export function isActiveOperation(status: string) {
 export function actionPath(action: 'retry' | 'recover') {
   return action === 'retry' ? 'retry' : 'recover'
 }
+import i18n from '../../shared/i18n'

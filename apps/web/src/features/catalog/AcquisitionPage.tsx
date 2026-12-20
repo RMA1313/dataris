@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
 
 type Item = { id: string; name: string }
 type RecordPage = { items: Item[] }
@@ -31,6 +32,7 @@ function csrf() { return decodeURIComponent(document.cookie.split('; ').find((pa
 async function get<T>(path: string): Promise<T> { const response = await fetch(`/api/v1${path}`, { credentials: 'same-origin' }); if (!response.ok) throw new Error(response.status === 403 ? 'You do not have permission for this project.' : 'The project data could not be loaded.'); return response.json() as Promise<T> }
 
 export function AcquisitionPage() {
+  const { t, i18n } = useTranslation()
   const { workspaceId = '', projectId = '' } = useParams()
   const prefix = `/workspaces/${workspaceId}/projects/${projectId}`
   const datasets = useQuery({ queryKey: ['catalog', workspaceId, projectId, 'datasets'], queryFn: () => get<RecordPage>(`${prefix}/catalog/datasets?limit=100`) })
@@ -52,12 +54,12 @@ export function AcquisitionPage() {
       const call = async (path: string, init?: RequestInit) => {
         const response = await fetch(`/api/v1${prefix}${path}`, { credentials: 'same-origin', ...init, headers: { ...(init?.headers ?? {}), 'X-CSRF-Token': csrf() } })
         const result = await response.json().catch(() => ({})) as UploadSession & { asset_id?: string; sha256?: string; byte_size?: number; detail?: string | { message?: string } }
-        if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : result.detail?.message ?? 'Upload could not be completed.')
+        if (!response.ok) throw new Error(t(`apiErrors.${typeof result.detail === 'string' ? result.detail : result.detail?.message ?? 'upload_failed'}`, { defaultValue: t('acquisition.error') }))
         return result
       }
       let current = session
       const selectedSha256 = await fileSha256(file)
-      if (session && (file.name !== sessionStorage.getItem(`upload-name:${projectId}`) || file.size !== session.expected_size || selectedSha256 !== sessionStorage.getItem(`upload-sha256:${projectId}`))) { setMessage('The selected file does not match the saved upload.'); return }
+      if (session && (file.name !== sessionStorage.getItem(`upload-name:${projectId}`) || file.size !== session.expected_size || selectedSha256 !== sessionStorage.getItem(`upload-sha256:${projectId}`))) { setMessage(t('acquisition.mismatch')); return }
       if (!current) {
         const form = new FormData(); form.set('dataset_id', dataset); form.set('filename', file.name); form.set('expected_size', String(file.size)); form.set('expected_sha256', selectedSha256)
         const created = await call('/acquisitions/upload-sessions', { method: 'POST', body: form })
@@ -68,33 +70,33 @@ export function AcquisitionPage() {
         const end = Math.min(file.size, current.offset + CHUNK_BYTES)
         const response = await fetch(`/api/v1${prefix}/acquisitions/upload-sessions/${current.id}`, { method: 'PATCH', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf(), 'Upload-Offset': String(current.offset), 'Content-Length': String(end - current.offset) }, body: file.slice(current.offset, end) })
         const next = await response.json() as UploadSession & { detail?: string }
-        if (!response.ok) throw new Error(next.detail ?? 'Upload paused. Select the same file and resume.')
+        if (!response.ok) throw new Error(t(`apiErrors.${next.detail ?? 'upload_paused'}`, { defaultValue: t('acquisition.paused') }))
         current = next; setSession(current); setProgress(current.offset)
       }
       current = await call(`/acquisitions/upload-sessions/${current.id}`)
       const result = await call(`/acquisitions/upload-sessions/${current.id}/finalize`, { method: 'POST' })
-      setMessage(`Asset ${result.asset_id} finalized · ${result.byte_size?.toLocaleString()} bytes · SHA-256 ${result.sha256}`); setFile(null); setSession(null); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); sessionStorage.removeItem(`upload-sha256:${projectId}`)
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Upload failed.') } finally { setBusy(false) }
+      setMessage(i18n.language.startsWith('fa') ? `دارایی ${result.asset_id} ثبت شد · ${new Intl.NumberFormat(i18n.language).format(result.byte_size ?? 0)} بایت · SHA-256 ${result.sha256}` : `Asset ${result.asset_id} finalized · ${new Intl.NumberFormat(i18n.language).format(result.byte_size ?? 0)} bytes · SHA-256 ${result.sha256}`); setFile(null); setSession(null); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); sessionStorage.removeItem(`upload-sha256:${projectId}`)
+    } catch (error) { setMessage(error instanceof Error ? error.message : t('acquisition.failed')) } finally { setBusy(false) }
   }
   async function cancel() {
     if (!session) return
     setBusy(true)
-    try { const response = await fetch(`/api/v1${prefix}/acquisitions/upload-sessions/${session.id}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf() } }); if (!response.ok) throw new Error('Upload could not be cancelled.'); setSession(null); setProgress(0); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); setMessage('Upload cancelled; accepted temporary bytes were released.') }
-    catch (error) { setMessage(error instanceof Error ? error.message : 'Cancellation failed.') } finally { setBusy(false) }
+    try { const response = await fetch(`/api/v1${prefix}/acquisitions/upload-sessions/${session.id}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf() } }); if (!response.ok) throw new Error(t('acquisition.cancelError')); setSession(null); setProgress(0); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); setMessage(t('acquisition.canceled')) }
+    catch (error) { setMessage(error instanceof Error ? error.message : t('acquisition.cancelFailed')) } finally { setBusy(false) }
   }
   return <main className="page-stack">
-    <div className="breadcrumbs"><Link to={`${prefix}/catalog`}>Data catalog</Link> / <strong>Add data</strong></div>
-    <header className="overview-intro"><div><h1>Add data</h1><p>Upload an original file into managed project storage and register it with a dataset.</p></div></header>
-    <section className="catalog-section"><h2>Upload a file</h2><form className="project-form" onSubmit={(event) => void submit(event)}>
-      <label>Dataset<select required value={dataset} onChange={(event) => setDataset(event.target.value)}><option value="">Choose a dataset</option>{datasets.data?.items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      <label>Source (optional)<select value={source} onChange={(event) => setSource(event.target.value)}><option value="">No source association</option>{sources.data?.items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      <label>File<input required type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
-      <p>Maximum file size: 100 MB. Upload resumes from the server committed offset. After refresh, reselect the same file to continue.</p>
-      {session && <p>Session {session.id} · {session.status} · {progress.toLocaleString()} / {session.expected_size.toLocaleString()} bytes</p>}
-      <button className="ui-button ui-button-default" disabled={busy || !file || !dataset}>{busy ? `Uploading ${progress.toLocaleString()} bytes…` : session ? 'Resume upload' : 'Upload and register'}</button>
-      {session && <button type="button" className="ui-button ui-button-default" disabled={busy} onClick={() => void cancel()}>Cancel upload</button>}
+    <div className="breadcrumbs"><Link to={`${prefix}/catalog`}>{t('catalog.title')}</Link> / <strong>{t('acquisition.title')}</strong></div>
+    <header className="overview-intro"><div><h1>{t('acquisition.title')}</h1><p>{t('acquisition.intro')}</p></div></header>
+    <section className="catalog-section"><h2>{t('acquisition.upload')}</h2><form className="project-form" onSubmit={(event) => void submit(event)}>
+      <label>{t('acquisition.dataset')}<select required value={dataset} onChange={(event) => setDataset(event.target.value)}><option value="">{t('acquisition.chooseDataset')}</option>{datasets.data?.items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label>{t('acquisition.sourceOptional')}<select value={source} onChange={(event) => setSource(event.target.value)}><option value="">{t('acquisition.noSource')}</option>{sources.data?.items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <label>{t('acquisition.file')}<input required type="file" onChange={(event) => setFile(event.target.files?.[0] ?? null)} /></label>
+      <p>{t('acquisition.maxSize')}</p>
+      {session && <p>Session {session.id} · {session.status} · {new Intl.NumberFormat(i18n.language).format(progress)} / {new Intl.NumberFormat(i18n.language).format(session.expected_size)} {i18n.language.startsWith('fa') ? 'بایت' : 'bytes'}</p>}
+      <button className="ui-button ui-button-default" disabled={busy || !file || !dataset}>{busy ? t('acquisition.uploadBytes', { bytes: new Intl.NumberFormat(i18n.language).format(progress) }) : session ? t('acquisition.resume') : t('acquisition.uploadRegister')}</button>
+      {session && <button type="button" className="ui-button ui-button-default" disabled={busy} onClick={() => void cancel()}>{t('acquisition.cancel')}</button>}
       {message && <p role="status">{message}</p>}
     </form></section>
-    <section className="catalog-section"><h2>Network acquisitions</h2><p>URL, API and web discovery submissions are currently unavailable to ordinary users because the acquisition worker cannot guarantee DNS pinning and redirect destination revalidation. Registered source URLs remain usable by trusted operators through existing interfaces.</p></section>
+    <section className="catalog-section"><h2>{t('acquisition.network')}</h2><p>{t('acquisition.networkCopy')}</p></section>
   </main>
 }

@@ -44,55 +44,55 @@ export function AppShell() {
 
   return (
     <div className={`app-frame ${collapsed ? 'sidebar-collapsed' : ''}`}>
-      {mobileOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileOpen(false)} />}
-      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`} aria-label="Main navigation">
+      {mobileOpen && <button className="mobile-scrim" aria-label={t('navigation.close')} onClick={() => setMobileOpen(false)} />}
+      <aside className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`} aria-label={t('navigation.open')}>
         <div className="brand-row">
           <img src="/branding/icon.png" alt="" className="brand-icon" />
           <span className="brand-wordmark">Dataris</span>
-          <button className="mobile-close icon-button" aria-label="Close navigation" onClick={() => setMobileOpen(false)}><X size={18} /></button>
+          <button className="mobile-close icon-button" aria-label={t('navigation.close')} onClick={() => setMobileOpen(false)}><X size={18} /></button>
         </div>
-        <label className="workspace-switcher"><span className="workspace-avatar">D</span><span className="workspace-copy"><strong>Workspace</strong><small>Current context</small></span><select aria-label="Select workspace" value={workspaceId ?? ''} onChange={(event) => navigate(event.target.value ? `/workspaces/${event.target.value}` : '/workspaces')}><option value="">Select…</option>{workspaceQuery.data?.items.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
+        <label className="workspace-switcher"><span className="workspace-avatar">D</span><span className="workspace-copy"><strong>{t('common.workspace')}</strong><small>{t('navigation.currentContext')}</small></span><select aria-label={t('navigation.selectWorkspace')} value={workspaceId ?? ''} onChange={(event) => navigate(event.target.value ? `/workspaces/${event.target.value}` : '/workspaces')}><option value="">{t('common.select')}</option>{workspaceQuery.data?.items.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
         <div className="nav-section-label">WORKSPACE</div>
         <nav className="nav-list">
           <NavLink to="/overview" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.overview')}>
             <Activity size={17} /><span>{t('navigation.overview')}</span><span className="nav-active-mark" />
           </NavLink>
           <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.workspaces')}><Layers3 size={17} /><span>{t('navigation.workspaces')}</span></NavLink>
-          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.dataCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its catalog"><Database size={17} /><span>{t('navigation.dataCatalog')}</span><span className="nav-coming">Select project</span></div>}
-          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.operations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its operations"><ListChecks size={17} /><span>{t('navigation.operations')}</span><span className="nav-coming">Select project</span></div>}
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.dataCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title={t('navigation.selectProjectCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span><span className="nav-coming">{t('navigation.selectWorkspace')}</span></div>}
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.operations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title={t('navigation.selectProjectOperations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span><span className="nav-coming">{t('navigation.selectWorkspace')}</span></div>}
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
-              <Icon size={17} /><span>{label}</span><span className="nav-coming">Soon</span>
+              <Icon size={17} /><span>{label}</span><span className="nav-coming">{t('navigation.soon')}</span>
             </div>
           ))}
         </nav>
         <div className="sidebar-spacer" />
         <div className="sidebar-bottom">
-          <div className="nav-item disabled settings-item" aria-disabled="true"><Settings2 size={17} /><span>Settings</span><span className="nav-coming">Soon</span></div>
+          <div className="nav-item disabled settings-item" aria-disabled="true"><Settings2 size={17} /><span>{t('navigation.settings')}</span><span className="nav-coming">{t('navigation.soon')}</span></div>
           <div className="sidebar-version"><span className="version-indicator" />{apiStatus.data ? `Dataris ${apiStatus.data.application.version}` : 'Application foundation'}</div>
         </div>
-        <button className="collapse-button" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-          {collapsed ? <ChevronRight size={16} className="directional-icon" /> : <><ChevronLeft size={16} className="directional-icon" /><span>Collapse sidebar</span></>}
+        <button className="collapse-button" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? t('navigation.expand') : t('navigation.collapse')} title={collapsed ? t('navigation.expand') : t('navigation.collapse')}>
+          {collapsed ? <ChevronRight size={16} className="directional-icon" /> : <><ChevronLeft size={16} className="directional-icon" /><span>{t('navigation.collapse')}</span></>}
         </button>
       </aside>
       <div className="main-column">
         <header className="topbar">
-          <div className="topbar-left"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={19} /></button><span className="topbar-context">Engineering workbench</span></div>
+          <div className="topbar-left"><button className="mobile-menu icon-button" aria-label={t('navigation.open')} onClick={() => setMobileOpen(true)}><Menu size={19} /></button><span className="topbar-context">{t('navigation.topContext')}</span></div>
           <div className="topbar-actions">
             <label className="language-switcher"><span className="sr-only">{t('language.label')}</span><select aria-label={t('language.label')} value={i18n.language.startsWith('en') ? 'en' : 'fa'} onChange={(event) => { void i18n.changeLanguage(event.target.value) }}><option value="fa">{t('language.persian')}</option><option value="en">{t('language.english')}</option></select></label>
-            <div className={`connection-state ${apiStatus.isError ? 'connection-error' : ''}`} role="status" aria-live="polite"><span className="connection-dot" /><span>{apiStatus.isError ? (apiStatus.data ? 'Reconnecting' : 'API unavailable') : apiStatus.isPending ? 'Connecting' : 'API connected'}</span></div>
+            <div className={`connection-state ${apiStatus.isError ? 'connection-error' : ''}`} role="status" aria-live="polite"><span className="connection-dot" /><span>{apiStatus.isError ? (apiStatus.data ? t('navigation.reconnecting') : t('navigation.apiUnavailable')) : apiStatus.isPending ? t('navigation.connecting') : t('navigation.connected')}</span></div>
             <span className="topbar-divider" />
-            <button className="theme-button" onClick={nextTheme} aria-label={`Theme: ${theme}. Change theme`} title={`Theme: ${theme}`}><ThemeIcon size={16} /><span>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</span><span className="theme-chevron">⌄</span></button>
+            <button className="theme-button" onClick={nextTheme} aria-label={`${t('navigation.theme')}: ${t(`navigation.${theme}`)}. ${t('navigation.theme')}`} title={`${t('navigation.theme')}: ${t(`navigation.${theme}`)}`}><ThemeIcon size={16} /><span>{t(`navigation.${theme}`)}</span><span className="theme-chevron">⌄</span></button>
             <div className="profile-menu">
               <button className="profile-trigger" aria-expanded={profileOpen} aria-haspopup="menu" onClick={() => setProfileOpen(!profileOpen)}>
                 <span className="user-mark" aria-hidden="true">{identity.user?.display_name.slice(0, 1).toUpperCase()}</span><span className="profile-name">{identity.user?.display_name}</span>
               </button>
-              {profileOpen && <div className="profile-popover" role="menu"><strong>{identity.user?.display_name}</strong>{identity.user?.email && <span>{identity.user.email}</span>}<button role="menuitem" onClick={() => { void identity.signOut(); setProfileOpen(false) }}>Sign out</button></div>}
+              {profileOpen && <div className="profile-popover" role="menu"><strong>{identity.user?.display_name}</strong>{identity.user?.email && <span>{identity.user.email}</span>}<button role="menuitem" onClick={() => { void identity.signOut(); setProfileOpen(false) }}>{t('navigation.signOut')}</button></div>}
             </div>
           </div>
         </header>
         <main className="main-content"><Outlet /></main>
-        <footer className="app-footer"><span>Dataris</span><span>Engineering workbench</span><span>Local instance</span></footer>
+        <footer className="app-footer"><span>Dataris</span><span>{t('navigation.topContext')}</span><span>{i18n.language.startsWith('fa') ? 'نمونه محلی' : 'Local instance'}</span></footer>
       </div>
     </div>
   )

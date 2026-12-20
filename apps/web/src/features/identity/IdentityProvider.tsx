@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Navigate, useNavigate } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 
 import { IdentityContext, type IdentityContextValue, type User } from './identity-context'
 
@@ -16,6 +17,7 @@ function csrfToken(): string {
 }
 
 export function IdentityProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useTranslation()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const identity = useQuery({ queryKey: ['identity'], queryFn: fetchUser, retry: false, staleTime: 30_000 })
@@ -31,8 +33,8 @@ export function IdentityProvider({ children }: { children: React.ReactNode }) {
     },
   }), [identity.data, identity.error, identity.isPending, navigate, queryClient])
   if (identity.isError && identity.error?.message === 'unauthenticated') return <Navigate to={`/sign-in?next=${encodeURIComponent(window.location.pathname)}`} replace />
-  if (identity.isPending) return <main className="identity-page"><div className="loading-panel" role="status"><span className="spinner" /><strong>Loading your Dataris session…</strong></div></main>
-  if (identity.isError) return <main className="identity-page"><div className="identity-card" role="alert"><h1>Identity service unavailable</h1><p>We could not confirm your session. Refresh to retry.</p><button className="identity-signin" onClick={() => void identity.refetch()}>Try again</button></div></main>
+  if (identity.isPending) return <main className="identity-page"><div className="loading-panel" role="status"><span className="spinner" /><strong>{t('identity.sessionLoading')}</strong></div></main>
+  if (identity.isError) return <main className="identity-page"><div className="identity-card" role="alert"><h1>{t('identity.serviceUnavailable')}</h1><p>{t('identity.sessionFailed')}</p><button className="identity-signin" onClick={() => void identity.refetch()}>{t('common.retry')}</button></div></main>
   return <IdentityContext.Provider value={value}>{children}</IdentityContext.Provider>
 }
 
