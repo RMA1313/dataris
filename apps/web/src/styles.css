@@ -2,6 +2,8 @@
 @tailwind components;
 @tailwind utilities;
 
+.language-switcher select{padding:.35rem .5rem;border:1px solid var(--border);border-radius:var(--radius-control);background:var(--surface);color:var(--foreground);font:inherit}
+
 .catalog-tabs,.catalog-pagination,.catalog-pagination>div{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .catalog-tabs{border-bottom:1px solid var(--border);padding-bottom:.75rem}
 .catalog-search>div{display:flex;gap:.5rem;max-width:44rem}

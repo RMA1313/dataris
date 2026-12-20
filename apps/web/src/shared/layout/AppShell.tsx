@@ -6,6 +6,7 @@ import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 
 type Theme = 'light' | 'dark' | 'system'
 const futureItems = [
@@ -14,6 +15,7 @@ const futureItems = [
 ]
 
 export function AppShell() {
+  const { t, i18n } = useTranslation()
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('dataris-theme') as Theme) || 'system')
@@ -52,12 +54,12 @@ export function AppShell() {
         <label className="workspace-switcher"><span className="workspace-avatar">D</span><span className="workspace-copy"><strong>Workspace</strong><small>Current context</small></span><select aria-label="Select workspace" value={workspaceId ?? ''} onChange={(event) => navigate(event.target.value ? `/workspaces/${event.target.value}` : '/workspaces')}><option value="">Select…</option>{workspaceQuery.data?.items.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>
         <div className="nav-section-label">WORKSPACE</div>
         <nav className="nav-list">
-          <NavLink to="/overview" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Overview">
-            <Activity size={17} /><span>Overview</span><span className="nav-active-mark" />
+          <NavLink to="/overview" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.overview')}>
+            <Activity size={17} /><span>{t('navigation.overview')}</span><span className="nav-active-mark" />
           </NavLink>
-          <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Workspaces"><Layers3 size={17} /><span>Workspaces</span></NavLink>
-          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Data catalog"><Database size={17} /><span>Data catalog</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its catalog"><Database size={17} /><span>Data catalog</span><span className="nav-coming">Select project</span></div>}
-          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title="Operations"><ListChecks size={17} /><span>Operations</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its operations"><ListChecks size={17} /><span>Operations</span><span className="nav-coming">Select project</span></div>}
+          <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.workspaces')}><Layers3 size={17} /><span>{t('navigation.workspaces')}</span></NavLink>
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.dataCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its catalog"><Database size={17} /><span>{t('navigation.dataCatalog')}</span><span className="nav-coming">Select project</span></div>}
+          {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.operations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title="Select a project to open its operations"><ListChecks size={17} /><span>{t('navigation.operations')}</span><span className="nav-coming">Select project</span></div>}
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
               <Icon size={17} /><span>{label}</span><span className="nav-coming">Soon</span>
@@ -77,6 +79,7 @@ export function AppShell() {
         <header className="topbar">
           <div className="topbar-left"><button className="mobile-menu icon-button" aria-label="Open navigation" onClick={() => setMobileOpen(true)}><Menu size={19} /></button><span className="topbar-context">Engineering workbench</span></div>
           <div className="topbar-actions">
+            <label className="language-switcher"><span className="sr-only">{t('language.label')}</span><select aria-label={t('language.label')} value={i18n.language.startsWith('en') ? 'en' : 'fa'} onChange={(event) => { void i18n.changeLanguage(event.target.value) }}><option value="fa">{t('language.persian')}</option><option value="en">{t('language.english')}</option></select></label>
             <div className={`connection-state ${apiStatus.isError ? 'connection-error' : ''}`} role="status" aria-live="polite"><span className="connection-dot" /><span>{apiStatus.isError ? (apiStatus.data ? 'Reconnecting' : 'API unavailable') : apiStatus.isPending ? 'Connecting' : 'API connected'}</span></div>
             <span className="topbar-divider" />
             <button className="theme-button" onClick={nextTheme} aria-label={`Theme: ${theme}. Change theme`} title={`Theme: ${theme}`}><ThemeIcon size={16} /><span>{theme === 'system' ? 'System' : theme === 'light' ? 'Light' : 'Dark'}</span><span className="theme-chevron">⌄</span></button>
