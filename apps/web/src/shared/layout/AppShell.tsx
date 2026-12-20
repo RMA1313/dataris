@@ -72,7 +72,7 @@ export function AppShell() {
           <div className="sidebar-version"><span className="version-indicator" />{apiStatus.data ? `Dataris ${apiStatus.data.application.version}` : 'Application foundation'}</div>
         </div>
         <button className="collapse-button" onClick={() => setCollapsed(!collapsed)} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-          {collapsed ? <ChevronRight size={16} /> : <><ChevronLeft size={16} /><span>Collapse sidebar</span></>}
+          {collapsed ? <ChevronRight size={16} className="directional-icon" /> : <><ChevronLeft size={16} className="directional-icon" /><span>Collapse sidebar</span></>}
         </button>
       </aside>
       <div className="main-column">
