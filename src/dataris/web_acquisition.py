@@ -28,6 +28,7 @@ from dataris.local_storage import (
     finalize_staged_asset,
     stage_stream,
 )
+from dataris.network_security import PublicHTTPTransport, validate_public_url
 from dataris.registry import RegistryError, distributions, sources
 from dataris.web_acquisition_worker import crawl_worker_entrypoint
 
@@ -71,6 +72,7 @@ class WebCrawlLimits:
     retries: int = 2
     obey_robots_txt: bool = True
     max_response_bytes: int = 20_000_000
+    allow_private_destinations: bool = False
 
     def validate(self) -> None:
         if not self.allowed_domains or any(not domain.strip() for domain in self.allowed_domains):
@@ -114,6 +116,10 @@ class _ResourceSpider(Spider):
 
     def _request(self, url: str, *, depth: int):  # type: ignore[no-untyped-def]
         canonical = urldefrag(url)[0]
+        try:
+            validate_public_url(canonical, allow_private=self.limits.allow_private_destinations)
+        except ValueError:
+            return None
         if canonical in self.requested or len(self.requested) >= self.limits.max_requests:
             return None
         self.requested.add(canonical)
@@ -188,6 +194,12 @@ class _ResourceSpider(Spider):
             hops = response.meta.get("redirect_hops", 0)
             current_url = urlsplit(response.url)
             target = urldefrag(response.urljoin(redirect.decode("latin-1")))[0]
+            try:
+                validate_public_url(target, allow_private=self.limits.allow_private_destinations)
+            except ValueError:
+                self.resources[canonical]["failure"] = "unsafe_redirect_target"
+                self.resources[canonical]["resource_type"] = "blocked"
+                return
             target_url = urlsplit(target)
             target_host = target_url.hostname
             original_port = current_url.port or (443 if current_url.scheme == "https" else 80)
@@ -309,6 +321,9 @@ def discover_web_resources(
 ) -> dict[str, Any]:
     """Crawl explicit public web scope and return candidate metadata and raw responses."""
     limits.validate()
+    raise RuntimeError(
+        "Web discovery is disabled until Scrapy connection-time destination pinning is available"
+    )
     seeds = tuple(dict.fromkeys(urldefrag(url)[0] for url in seed_urls))
     if not seeds:
         raise ValueError("At least one seed URL is required")
@@ -319,6 +334,7 @@ def discover_web_resources(
             raise ValueError("Seed URLs must be absolute HTTP or HTTPS URLs")
         if parsed.hostname.lower() not in allowed:
             raise ValueError("Every seed URL must be inside the explicitly allowed domains")
+        validate_public_url(seed, allow_private=limits.allow_private_destinations)
 
     context = multiprocessing.get_context("spawn")
     temp_directory = tempfile.TemporaryDirectory(prefix="dataris-web-")
@@ -454,6 +470,7 @@ def acquire_selected_candidate(
         or parsed.password
     ):
         raise ValueError("Selected candidate must have a credential-free HTTP(S) URL")
+    validate_public_url(selected_url)
     if not isinstance(selected_url, str):
         raise ValueError("Selected candidate URL is required")
     if not 1 <= max_bytes <= 100_000_000 or not 0 <= retries <= 5 or timeout_seconds <= 0:
@@ -540,6 +557,7 @@ def acquire_selected_candidate(
                             follow_redirects=False,
                             trust_env=False,
                             headers={"Accept-Encoding": "identity"},
+                            transport=PublicHTTPTransport(),
                         ) as client,
                         client.stream("GET", current_url) as response,
                     ):
@@ -548,6 +566,7 @@ def acquire_selected_candidate(
                         raise ValueError("Selected resource exceeds HTTP request attempt limit")
                         if response.is_redirect:
                             resolved = response.url.join(response.headers["location"])
+                            validate_public_url(str(resolved))
                             target_host = resolved.host.lower() if resolved.host else ""
                             original_port = current_url.port or (
                                 443 if current_url.scheme == "https" else 80

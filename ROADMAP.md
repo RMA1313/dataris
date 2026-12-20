@@ -40,7 +40,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M13 | Operational Hardening | done |
 | M14 | Platform Foundation | in progress |
 | M15 | Data Catalog | done |
-| M16 | Data Acquisition | planned |
+| M16 | Data Acquisition | in progress |
 | M17 | Engineering Studio | planned |
 | M18 | Quality and Data Products | planned |
 | M19 | Data Intelligence and Lineage | planned |
@@ -733,7 +733,7 @@ The authoritative FULL workflow passed: lock integrity, Ruff, formatting, whole-
 
 **R04 acceptance is complete within its documented recovery, execution, cancellation, storage, and browser boundaries.** All eight canonical `dataris-public-pilot` services remained healthy; no canonical data was changed, no deployment or publication occurred, and no commit was made. Execution-owned Compose stacks, restore containers, and external synthetic backup/restore destinations were removed. Three Windows bind-mounted verifier scratch directories (`.cache/verify/run-b38btv_7`, `.cache/verify/run-uq_bij17`, `.cache/verify/run-a60w8wpa`) remain because host ACLs denied access to Airflow log and Bronze storage subdirectories even after the existing ACL reset; no containers or services remain for these runs. Product recovery capability does not establish freshness of a canonical operational backup; no new canonical backup was created.
 
-R04 product acceptance is **COMPLETE**. R05 localization and R06 performance engineering remain the next planned stages; they have not been deferred to M24. Managed-acquisition quota integration remains planned for M16, and production deployment readiness plus real SMB/NFS mount acceptance remain in M24. Arbitrary descendants escaping the supervised session and immediate interruption of blocked remote SDK calls remain outside accepted behavior. No R05, R06, or M16 functionality was added in this closeout.
+R04 product acceptance is **COMPLETE**. R05 localization remains planned. R06 performance engineering is deferred until after M22, with focused performance safeguards retained during development. Managed-acquisition quota integration remains planned for M16, and production deployment readiness plus real SMB/NFS mount acceptance remain in M24. Arbitrary descendants escaping the supervised session and immediate interruption of blocked remote SDK calls remain outside accepted behavior. No R05, R06, or M16 functionality was added in this closeout.
 
 **Separate maintenance issue — inaccessible Windows verifier scratch directories:** `.cache/verify/run-b38btv_7`, `.cache/verify/run-uq_bij17`, and `.cache/verify/run-a60w8wpa` remain because host ACLs denied access to Airflow log and Bronze storage subdirectories even after the existing ACL reset. Their containers and services are gone. Cleanup was not retried; ACL modifications and deletion remain unperformed. Residual limitation: inaccessible contents remain on disk, so their contents and secure removal are unconfirmed. This maintenance issue does not block R04 product acceptance.
 

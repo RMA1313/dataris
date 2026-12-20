@@ -26,6 +26,7 @@ from dataris.local_storage import (
     inspect_file,
     resolve_local_path,
 )
+from dataris.network_security import PublicHTTPTransport, validate_public_url
 from dataris.registry import RegistryError, acquisitions, distributions, sources
 
 if TYPE_CHECKING:
@@ -234,6 +235,7 @@ def acquire_distribution(
                     follow_redirects=False,
                     trust_env=False,
                     headers={"Accept-Encoding": "identity"},
+                    transport=PublicHTTPTransport(),
                 ) as client:
                     while True:
                         registry.check_acquisition_cancellation(connection_factory, acquisition_id)
@@ -257,6 +259,7 @@ def acquire_distribution(
                                 if not location:
                                     raise AcquisitionError("Redirect has no target")
                                 target = response.url.join(location)
+                                validate_public_url(str(target))
                                 original_port = parsed.port or (
                                     443 if parsed.scheme == "https" else 80
                                 )

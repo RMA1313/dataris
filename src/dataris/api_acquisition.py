@@ -14,6 +14,8 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import select
 
+from dataris.network_security import PublicHTTPTransport, validate_public_url
+
 if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry
 from dataris.asset_registry import AcquisitionCancelledError
@@ -275,6 +277,7 @@ def acquire_api(
             follow_redirects=False,
             trust_env=False,
             headers=secret_headers,
+            transport=PublicHTTPTransport(),
         ) as client:
             page_limit = (
                 len(pages)
@@ -318,6 +321,7 @@ def acquire_api(
                                     if not location:
                                         raise ValueError("API redirect has no target")
                                     target = response.url.join(location)
+                                    validate_public_url(str(target))
                                     if not _same_api_origin(str(target), parsed):
                                         raise ValueError(
                                             "API redirect leaves its configured origin"
