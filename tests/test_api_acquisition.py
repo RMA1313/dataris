@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -23,6 +24,7 @@ from sqlalchemy.engine import make_url
 from dataris.api_acquisition import acquire_api
 from dataris.asset_registry import AcquisitionCancelledError, AssetRegistry
 from dataris.execution_owner import ProcessOwner, classify_process_owner
+from dataris.network_security import PublicHTTPTransport, validate_public_url
 from dataris.registry import Registry, RegistryError, acquisitions, api_checkpoints
 
 pytestmark = pytest.mark.postgres
@@ -300,6 +302,18 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 retries=1,
                 max_bytes=max_bytes,
                 resume_cancelled=resume_cancelled,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda host, port: (
+                        ("127.0.0.1",)
+                        if host in {"127.0.0.1", "localhost"}
+                        else validate_public_url(f"http://{host}:{port}")
+                    )
+                ),
+                url_validator=lambda url: validate_public_url(
+                    url,
+                    allow_private=urlsplit(url).hostname in {"127.0.0.1", "localhost"}
+                    and urlsplit(url).port == int(base_url.rsplit(":", 1)[1]),
+                ),
             )
 
         single_body = b'{ "exact" : true }\n'
@@ -317,7 +331,7 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
         assert redirected["pages"][0]["byte_size"] == len(single_body)
         with pytest.raises(ValueError, match="byte limit"):
             run({"path": "/oversized"}, max_bytes=64)
-        with pytest.raises(ValueError, match="configured origin"):
+        with pytest.raises(ValueError, match="not publicly routable"):
             run({"path": "/external-redirect"})
         with pytest.raises(ValueError, match="between 1 and 100 MB"):
             run({"path": "/single"}, max_bytes=0)
@@ -388,6 +402,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 storage_id=storage_id,
                 query=resume_query,
                 retries=0,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda _host, _port: ("127.0.0.1",)
+                ),
+                url_validator=lambda url: validate_public_url(url, allow_private=True),
             )
         with engine.connect() as connection:
             interrupted_attempt = (
@@ -426,6 +444,8 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             "from uuid import UUID\n"
             "from sqlalchemy import create_engine\n"
             "from dataris.api_acquisition import acquire_api\n"
+            "from dataris.network_security import PublicHTTPTransport, validate_public_url\n"
+            "from urllib.parse import urlsplit\n"
             "from dataris.asset_registry import AssetRegistry\n"
             "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
@@ -450,11 +470,20 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             "  if identity_data is not None:\n"
             "   gate.write_text(json.dumps(identity_data))\n"
             "   time.sleep(120)\n"
+            "def fixture_validator(url):\n"
+            " parsed = urlsplit(url)\n"
+            " origin = urlsplit(json.loads(os.environ['RESUME_QUERY'])['endpoint'])\n"
+            " return validate_public_url(url, allow_private=parsed.hostname == origin.hostname "
+            "and parsed.port == origin.port)\n"
             "result = acquire_api(AssetRegistry(), connection_factory, "
             "source_id=UUID(os.environ['RESUME_SOURCE_ID']), "
             "dataset_id=UUID(os.environ['RESUME_DATASET_ID']), "
             "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), "
-            "query=json.loads(os.environ['RESUME_QUERY']), retries=0)\n"
+            "query=json.loads(os.environ['RESUME_QUERY']), retries=0, "
+            "transport_factory=lambda: PublicHTTPTransport(resolver=lambda host, port: "
+            "('127.0.0.1',) if host in {'127.0.0.1', 'localhost'} else "
+            "validate_public_url(f'http://{host}:{port}')), "
+            "url_validator=fixture_validator)\n"
             "print(json.dumps({'acquisition_id': str(result['acquisition_id']), "
             "'pages': result['pages']}, default=str))\n"
             "engine.dispose()\n"
@@ -571,6 +600,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
             storage_id=storage_id,
             query=changed_configuration,
             retries=0,
+            transport_factory=lambda: PublicHTTPTransport(
+                resolver=lambda _host, _port: ("127.0.0.1",)
+            ),
+            url_validator=lambda url: validate_public_url(url, allow_private=True),
         )
         assert resume_page_requests[-1] == 99
         assert len(changed_run["pages"]) == 1
@@ -589,6 +622,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 storage_id=storage_id,
                 query=expired_query,
                 retries=0,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda _host, _port: ("127.0.0.1",)
+                ),
+                url_validator=lambda url: validate_public_url(url, allow_private=True),
             )
         with pytest.raises(RegistryError, match="continuation expired"):
             acquire_api(
@@ -599,6 +636,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 storage_id=storage_id,
                 query=expired_query,
                 retries=0,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda _host, _port: ("127.0.0.1",)
+                ),
+                url_validator=lambda url: validate_public_url(url, allow_private=True),
             )
         assert expired_page_requests == [1, 2]
 
@@ -636,6 +677,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 storage_id=storage_id,
                 query=query,
                 retries=1,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda _host, _port: ("127.0.0.1",)
+                ),
+                url_validator=lambda url: validate_public_url(url, allow_private=True),
             )
         with engine.connect() as connection:
             assert (
@@ -659,6 +704,10 @@ def test_api_acquisition_persists_complete_byte_exact_pages_and_checkpoint(tmp_p
                 query=query,
                 retries=1,
                 max_pages=1,
+                transport_factory=lambda: PublicHTTPTransport(
+                    resolver=lambda _host, _port: ("127.0.0.1",)
+                ),
+                url_validator=lambda url: validate_public_url(url, allow_private=True),
             )
         with pytest.raises(ValueError, match="maximum"):
             run({"path": "/limited", "pagination": {"type": "next_link"}}, max_pages=1)

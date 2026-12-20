@@ -54,10 +54,11 @@ def acquire_distribution(
     retries: int = 2,
     resume_cancelled: bool = False,
     max_bytes: int = 100_000_000,
+    execution_timeout: float = 900,
     client_factory: Any = httpx.Client,
 ) -> dict[str, Any]:
     """Acquire a registered distribution; cancelled checkpoints resume only by explicit opt-in."""
-    if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0:
+    if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0 or execution_timeout <= 0:
         raise ValueError("Timeouts and retry limit are outside supported bounds")
     with connection_factory() as connection:
         distribution = (
@@ -224,6 +225,7 @@ def acquire_distribution(
     digest = hashlib.sha256()
     request_attempts = 0
     current_checkpoint: dict[str, Any] | None = None
+    deadline = time.monotonic() + execution_timeout
     try:
         for attempt in range(retries + 1):
             try:
@@ -238,6 +240,8 @@ def acquire_distribution(
                     transport=PublicHTTPTransport(),
                 ) as client:
                     while True:
+                        if time.monotonic() >= deadline:
+                            raise AcquisitionError("Acquisition execution time limit exceeded")
                         registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                         request_attempts += 1
                         if request_attempts > (retries + 1) * 6:
@@ -399,6 +403,8 @@ def acquire_distribution(
                                 raise AcquisitionError("Response exceeds configured size limit")
                             with staging.path.open("ab" if resumed else "wb") as target:
                                 for block in response.iter_bytes(1024 * 1024):
+                                    if time.monotonic() >= deadline:
+                                        raise AcquisitionError("Acquisition execution time limit exceeded")
                                     registry.check_acquisition_cancellation(
                                         connection_factory, acquisition_id
                                     )

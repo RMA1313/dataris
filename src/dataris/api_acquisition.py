@@ -76,6 +76,8 @@ def acquire_api(
     resume_cancelled: bool = False,
     max_bytes: int = 100_000_000,
     client_factory: Any = httpx.Client,
+    transport_factory: Any = PublicHTTPTransport,
+    url_validator: Any = validate_public_url,
 ) -> dict[str, Any]:
     """Acquire paginated API pages; set ``resume_cancelled`` to continue a cancelled checkpoint."""
     if not 1 <= max_pages <= 1000 or not 0 <= retries <= 5:
@@ -277,7 +279,7 @@ def acquire_api(
             follow_redirects=False,
             trust_env=False,
             headers=secret_headers,
-            transport=PublicHTTPTransport(),
+            transport=transport_factory(),
         ) as client:
             page_limit = (
                 len(pages)
@@ -321,7 +323,7 @@ def acquire_api(
                                     if not location:
                                         raise ValueError("API redirect has no target")
                                     target = response.url.join(location)
-                                    validate_public_url(str(target))
+                                    url_validator(str(target))
                                     if not _same_api_origin(str(target), parsed):
                                         raise ValueError(
                                             "API redirect leaves its configured origin"

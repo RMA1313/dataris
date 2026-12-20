@@ -75,7 +75,7 @@ class _PinnedBackend:
 
 
 class _PinnedNetworkBackend:
-    def __init__(self, backend: object, resolver: Callable[[str], tuple[str, ...]]) -> None:
+    def __init__(self, backend: object, resolver: Callable[[str, int], tuple[str, ...]]) -> None:
         self._backend = backend
         self._resolver = resolver
 

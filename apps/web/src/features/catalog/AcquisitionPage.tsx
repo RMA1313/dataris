@@ -43,6 +43,9 @@ export function AcquisitionPage() {
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [url, setUrl] = useState('')
+  const [urlBusy, setUrlBusy] = useState(false)
+  const [urlResult, setUrlResult] = useState('')
   const [session, setSession] = useState<UploadSession | null>(() => {
     try { return JSON.parse(sessionStorage.getItem(`upload:${projectId}`) ?? 'null') as UploadSession | null } catch { return null }
   })
@@ -97,6 +100,6 @@ export function AcquisitionPage() {
       {session && <button type="button" className="ui-button ui-button-default" disabled={busy} onClick={() => void cancel()}>{t('acquisition.cancel')}</button>}
       {message && <p role="status">{message}</p>}
     </form></section>
-    <section className="catalog-section"><h2>{t('acquisition.network')}</h2><p>{t('acquisition.networkCopy')}</p></section>
+    <section className="catalog-section"><h2>{t('acquisition.network')}</h2><p>{t('acquisition.networkCopy')}</p><form className="project-form" onSubmit={async (event) => { event.preventDefault(); setUrlBusy(true); setUrlResult(''); try { const response = await fetch(`/api/v1${prefix}/operations/url`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf() }, body: JSON.stringify({ dataset_id: dataset, source_id: source, url }) }); const result = await response.json() as { operation_id?: string; detail?: string }; if (!response.ok || !result.operation_id) throw new Error(result.detail ?? 'submit_failed'); setUrlResult(i18n.language.startsWith('fa') ? `عملیات ${result.operation_id} ثبت شد.` : `Operation ${result.operation_id} submitted.`); setUrl('') } catch { setUrlResult(t('acquisition.urlFailed')) } finally { setUrlBusy(false) } }}><label>{t('acquisition.dataset')}<select required value={dataset} onChange={(event) => setDataset(event.target.value)}><option value="">{t('acquisition.chooseDataset')}</option>{datasets.data?.items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>{t('acquisition.urlLabel')}<input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.org/data.csv" /></label><button className="ui-button ui-button-default" disabled={urlBusy || !dataset || !source || !url}>{urlBusy ? t('acquisition.urlSubmitting') : t('acquisition.urlSubmit')}</button>{urlResult && <p role="status">{urlResult}</p>}<Link to={`${prefix}/operations`}>{t('acquisition.viewOperations')}</Link></form></section>
   </main>
 }

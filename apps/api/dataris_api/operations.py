@@ -20,10 +20,12 @@ from dataris.registry import (
     assets,
     processing_executions,
     project_datasets,
+    project_sources,
     project_storage_locations,
     project_storage_policies,
     project_storage_quotas,
     project_storage_reservations,
+    sources,
     storage_roots,
 )
 
@@ -37,6 +39,13 @@ router = APIRouter(prefix="/api/v1")
 class BronzeSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     asset_id: UUID
+
+
+class UrlSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: UUID
+    source_id: UUID
+    url: str
 
 
 class OperationItem(BaseModel):
@@ -160,10 +169,13 @@ def _authorized_worker(connection, operation):
     _input(connection, operation["project_id"], operation["input_asset_id"])
 
 
-def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attempt: int) -> None:
+def _airflow_submit(
+    request: Request, dag_run_id: str, operation_id: UUID, attempt: int, *, kind: str = "bronze"
+) -> None:
     if dag_run_id != _attempt_dag_run_id(operation_id, attempt):
         raise ValueError("Airflow run identity does not match the application attempt")
     settings = request.app.state.settings
+    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
     ):
@@ -198,7 +210,7 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attem
         }
     ).encode()
     request_message = urllib.request.Request(  # noqa: S310 - fixed internal Airflow origin above
-        f"{settings.airflow_api_origin.rstrip('/')}/api/v2/dags/dataris_application_bronze/dagRuns",
+        f"{settings.airflow_api_origin.rstrip('/')}/api/v2/dags/{dag_id}/dagRuns",
         data=body,
         headers={"Authorization": f"Bearer {bearer_token}", "Content-Type": "application/json"},
         method="POST",
@@ -211,7 +223,7 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attem
         if error.code == 409:  # Stable run already exists after an uncertain API response.
             run_request = urllib.request.Request(  # noqa: S310
                 f"{settings.airflow_api_origin.rstrip('/')}/api/v2/dags/"
-                f"dataris_application_bronze/dagRuns/{dag_run_id}",
+                f"{dag_id}/dagRuns/{dag_run_id}",
                 headers={"Authorization": f"Bearer {bearer_token}"},
             )
             with urllib.request.urlopen(run_request, timeout=5) as response:  # noqa: S310
@@ -227,9 +239,12 @@ def _airflow_submit(request: Request, dag_run_id: str, operation_id: UUID, attem
         raise RuntimeError("Airflow rejected operation submission") from error
 
 
-def _airflow_run(request: Request, dag_run_id: str, operation_id: UUID, attempt: int) -> dict:
+def _airflow_run(
+    request: Request, dag_run_id: str, operation_id: UUID, attempt: int, *, kind: str = "bronze"
+) -> dict:
     """Read the exact attempt's authoritative Airflow state; errors remain uncertain."""
     settings = request.app.state.settings
+    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
     origin_parts = urlsplit(settings.airflow_api_origin)
     if (
         origin_parts.scheme != "http"
@@ -254,7 +269,7 @@ def _airflow_run(request: Request, dag_run_id: str, operation_id: UUID, attempt:
     if not isinstance(token, str) or not token:
         raise RuntimeError("Airflow did not issue an access token")
     run_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
-        f"{origin}/api/v2/dags/dataris_application_bronze/dagRuns/{dag_run_id}",
+        f"{origin}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}",
         headers={"Authorization": f"Bearer {token}"},
     )
     with urllib.request.urlopen(run_request, timeout=5) as response:  # noqa: S310
@@ -267,7 +282,9 @@ def _airflow_run(request: Request, dag_run_id: str, operation_id: UUID, attempt:
     return run
 
 
-def _airflow_task_states(request: Request, dag_run_id: str) -> list[str] | None:
+def _airflow_task_states(
+    request: Request, dag_run_id: str, *, kind: str = "bronze"
+) -> list[str] | None:
     """Return every exact run task state, preserving work if Airflow is uncertain."""
     settings = request.app.state.settings
     origin_parts = urlsplit(settings.airflow_api_origin)
@@ -293,8 +310,9 @@ def _airflow_task_states(request: Request, dag_run_id: str) -> list[str] | None:
         token = json.loads(response.read()).get("access_token")
     if not isinstance(token, str) or not token:
         return None
+    dag_id = "dataris_application_url" if kind == "url" else "dataris_application_bronze"
     task_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
-        f"{origin}/api/v2/dags/dataris_application_bronze/dagRuns/{dag_run_id}/taskInstances",
+        f"{origin}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         headers={"Authorization": f"Bearer {token}"},
     )
     with urllib.request.urlopen(task_request, timeout=5) as response:  # noqa: S310
@@ -435,6 +453,146 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     }
 
 
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/url", status_code=202)
+def submit_url(workspace_id: UUID, project_id: UUID, body: UrlSubmission, request: Request):
+    from dataris.network_security import validate_public_url
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    try:
+        validate_public_url(body.url)
+    except ValueError as error:
+        raise HTTPException(
+            422, "URL must resolve exclusively to public HTTP(S) addresses"
+        ) from error
+    operation_id = uuid4()
+    dag_run_id = _attempt_dag_run_id(operation_id, 1)
+    engine = request.app.state.engine
+    with engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        dataset = connection.execute(
+            select(project_datasets.c.dataset_id).where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.dataset_id == body.dataset_id,
+                project_datasets.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if dataset is None:
+            raise HTTPException(404, "Dataset not found")
+        input_asset_id = connection.execute(
+            select(assets.c.id)
+            .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+            .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
+            .where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.dataset_id == body.dataset_id,
+                project_datasets.c.enabled.is_(True),
+                assets.c.state == "finalized",
+                assets.c.role == "original",
+                asset_locations.c.availability == "available",
+                asset_locations.c.integrity_status == "verified",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if input_asset_id is None:
+            raise HTTPException(
+                409, "Dataset needs a verified original asset before URL acquisition"
+            )
+        source = (
+            connection.execute(
+                select(sources.c.id, sources.c.configuration)
+                .join(project_sources, project_sources.c.source_id == sources.c.id)
+                .where(
+                    project_sources.c.project_id == project_id,
+                    project_sources.c.source_id == body.source_id,
+                    project_sources.c.enabled.is_(True),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if source is None:
+            raise HTTPException(404, "Source not found")
+        configuration = source["configuration"]
+        locations = (
+            configuration.get("access_locations", []) if isinstance(configuration, dict) else []
+        )
+        if not any(
+            (item.get("url") == body.url if isinstance(item, dict) else item == body.url)
+            for item in locations
+            if isinstance(item, (dict, str))
+        ):
+            raise HTTPException(
+                422, "URL must match an access location declared by the selected source"
+            )
+        connection.execute(text("LOCK TABLE application_operations IN SHARE ROW EXCLUSIVE MODE"))
+        if (
+            connection.execute(
+                select(func.count())
+                .select_from(application_operations)
+                .where(application_operations.c.status.in_(("queued", "running")))
+            ).scalar_one()
+            >= 4
+        ):
+            raise HTTPException(429, "Operation capacity is full")
+        storage_id = connection.execute(
+            select(project_storage_policies.c.storage_id)
+            .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
+            .join(
+                project_storage_locations,
+                (project_storage_locations.c.storage_id == project_storage_policies.c.storage_id)
+                & (project_storage_locations.c.project_id == project_storage_policies.c.project_id),
+            )
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == "bronze_outputs",
+                storage_roots.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        quota = connection.execute(
+            select(project_storage_quotas.c.operation_limit_bytes).where(
+                project_storage_quotas.c.project_id == project_id
+            )
+        ).scalar_one_or_none()
+        if storage_id is None or quota is None:
+            raise HTTPException(409, "Project acquisition storage or quota is not configured")
+        reserve(connection, project_id, str(operation_id), "bronze_outputs", quota)
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="url",
+                requested_url=body.url,
+                source_id=body.source_id,
+                dataset_id=body.dataset_id,
+                input_asset_id=input_asset_id,
+                output_storage_id=storage_id,
+                airflow_run_id=dag_run_id,
+                status="queued",
+            )
+        )
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(dispatch_handed_off_at=datetime.now(UTC))
+            )
+        _airflow_submit(request, dag_run_id, operation_id, 1, kind="url")
+    except Exception as error:
+        raise HTTPException(
+            503, "URL operation is queued; retry dispatch from its operation record"
+        ) from error
+    return {
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": dag_run_id,
+    }
+
+
 @router.get(
     "/workspaces/{workspace_id}/projects/{project_id}/operations/{operation_id}",
     response_model=OperationItem,
@@ -526,7 +684,13 @@ def _operation_response(row, checkpoints, execution, reservation_state):
         "execution_completed_at": execution["completed_at"].isoformat() if execution else None,
         "airflow_run_id": row["airflow_run_id"],
         "execution_id": str(row["execution_id"]) if row["execution_id"] else None,
-        "result": dict(execution["result"]) if execution else None,
+        "result": (
+            dict(execution["result"])
+            if execution
+            else {"requested_url": row["requested_url"]}
+            if row["kind"] == "url"
+            else None
+        ),
         "output_asset_ids": [str(value) for value in row["output_asset_ids"]],
         "failure": dict(row["failure"]),
         "current_checkpoint": _checkpoint_response(checkpoint) if checkpoint else None,
@@ -907,14 +1071,18 @@ def redispatch_operation(
             )
     if was_queued:
         try:
-            existing_run = _airflow_run(request, attempt_run_id, operation_id, attempt)
+            existing_run = _airflow_run(
+                request, attempt_run_id, operation_id, attempt, kind=operation["kind"]
+            )
         except Exception as error:
             from urllib.error import HTTPError
 
             if not isinstance(error, HTTPError) or error.code != 404:
                 raise HTTPException(503, "Airflow dispatch state is uncertain") from error
             try:
-                _airflow_submit(request, attempt_run_id, operation_id, attempt)
+                _airflow_submit(
+                    request, attempt_run_id, operation_id, attempt, kind=operation["kind"]
+                )
             except Exception as submit_error:
                 raise HTTPException(
                     503, "Operation remains queued for the same dispatch identity"
@@ -937,7 +1105,7 @@ def redispatch_operation(
                 "resume_eligible": bool(checkpoint and checkpoint["resume_eligible"]),
             }
     try:
-        _airflow_submit(request, attempt_run_id, operation_id, attempt)
+        _airflow_submit(request, attempt_run_id, operation_id, attempt, kind=operation["kind"])
     except Exception as error:
         with engine.begin() as connection:
             connection.execute(
@@ -1014,7 +1182,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         if operation["airflow_run_id"] not in {run_id, f"dataris_{operation_id.hex}"}:
             raise HTTPException(409, "Persisted Airflow run identity is inconsistent")
     try:
-        run = _airflow_run(request, run_id, operation_id, attempt)
+        run = _airflow_run(request, run_id, operation_id, attempt, kind=operation["kind"])
     except Exception as error:
         raise HTTPException(
             503, "Airflow attempt state is uncertain; operation preserved"
@@ -1023,7 +1191,7 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
     if state not in {"failed", "success"}:
         return {"operation_id": str(operation_id), "state": "preserved", "airflow_state": state}
     try:
-        task_states = _airflow_task_states(request, run_id)
+        task_states = _airflow_task_states(request, run_id, kind=operation["kind"])
     except Exception as error:
         raise HTTPException(503, "Airflow task state is uncertain; operation preserved") from error
     terminal_task_states = {"failed", "success", "skipped", "removed"}

@@ -1399,6 +1399,187 @@ with DAG(
 globals()["dataris_application_bronze"] = application_bronze_dag
 
 
+def execute_application_url(**context: Any) -> dict[str, Any]:
+    """Run one persisted project URL operation through the registered acquisition engine."""
+    import shutil
+    import sys
+    from pathlib import Path
+
+    from sqlalchemy import select, update
+
+    from dataris.asset_registry import AssetRegistry
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.registry import (
+        application_operations,
+        project_sources,
+        project_storage_reservations,
+    )
+    from dataris.web_acquisition import acquire_selected_candidate
+
+    cli = shutil.which("dataris")
+    if cli is None:
+        raise AirflowException("Dataris runtime CLI is unavailable")
+    runtime_packages = Path(cli).resolve().parents[1] / "lib" / "python3.12" / "site-packages"
+    sys.path.insert(0, str(runtime_packages))
+    conf = context["dag_run"].conf
+    operation_id = UUID(conf["operation_id"])
+    attempt = int(conf["attempt"])
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        with database.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if operation["kind"] != "url" or operation["status"] != "queued":
+                raise AirflowException("URL operation is unavailable")
+            if not operation["dataset_id"] or not operation["source_id"]:
+                raise AirflowException("URL operation lineage is incomplete")
+            connection.execute(
+                update(application_operations)
+                .where(application_operations.c.id == operation_id)
+                .values(
+                    status="running",
+                    attempt=attempt,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            source_id = connection.execute(
+                select(project_sources.c.source_id).where(
+                    project_sources.c.project_id == operation["project_id"],
+                    project_sources.c.source_id == operation["source_id"],
+                    project_sources.c.enabled.is_(True),
+                )
+            ).scalar_one()
+        registry = AssetRegistry(database)
+
+        def cancellation_check() -> None:
+            with database.connect() as connection:
+                current = connection.execute(
+                    select(
+                        application_operations.c.status,
+                        application_operations.c.attempt,
+                        application_operations.c.cancellation_requested_at,
+                    ).where(application_operations.c.id == operation_id)
+                ).one_or_none()
+            if current is None or current.status != "running" or current.attempt != attempt:
+                raise AirflowException("URL operation ownership changed")
+            if current.cancellation_requested_at is not None:
+                raise AirflowException("URL operation cancellation was requested")
+
+        cancellation_check()
+        result = acquire_selected_candidate(
+            registry,
+            database.connect,
+            candidate={"url": operation["requested_url"], "resource_type": "download"},
+            source_id=source_id,
+            dataset_id=operation["dataset_id"],
+            storage_id=operation["output_storage_id"],
+            max_bytes=100_000_000,
+            retries=2,
+            timeout_seconds=30,
+            cancellation_check=cancellation_check,
+        )
+        with database.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                    application_operations.c.cancellation_requested_at.is_(None),
+                )
+                .values(
+                    status="succeeded",
+                    output_asset_ids=[str(result["asset_id"])],
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.state == "active",
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                )
+                .values(
+                    state="settled",
+                    actual_bytes=result["byte_size"],
+                    asset_id=result["asset_id"],
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        return {"status": "succeeded", "asset_id": str(result["asset_id"])}
+    except Exception:
+        with database.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(
+                    status=(
+                        "cancelled"
+                        if connection.execute(
+                            select(application_operations.c.cancellation_requested_at).where(
+                                application_operations.c.id == operation_id
+                            )
+                        ).scalar_one_or_none()
+                        is not None
+                        else "failed"
+                    ),
+                    failure={"category": "url_acquisition_failed"},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="released",
+                    actual_bytes=None,
+                    asset_id=None,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        raise AirflowException("Application URL acquisition failed") from None
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_url",
+    description="Acquire a registered source URL for an application operation",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "acquisition"],
+) as application_url_dag:
+    PythonOperator(
+        task_id="execute_registered_url",
+        python_callable=execute_application_url,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_url"] = application_url_dag
+
+
 def _build_dag(settings: dict[str, Any]) -> DAG:
     with DAG(
         dag_id=settings["dag_id"],

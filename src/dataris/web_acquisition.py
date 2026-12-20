@@ -458,6 +458,7 @@ def acquire_selected_candidate(
     max_bytes: int = 100_000_000,
     retries: int = 2,
     timeout_seconds: float = 30,
+    cancellation_check: Any = None,
 ) -> dict[str, Any]:
     """Persist one explicitly selected candidate through acquisition and asset finalization."""
     selected_url = candidate.get("url")
@@ -470,9 +471,9 @@ def acquire_selected_candidate(
         or parsed.password
     ):
         raise ValueError("Selected candidate must have a credential-free HTTP(S) URL")
-    validate_public_url(selected_url)
     if not isinstance(selected_url, str):
         raise ValueError("Selected candidate URL is required")
+    validate_public_url(selected_url)
     if not 1 <= max_bytes <= 100_000_000 or not 0 <= retries <= 5 or timeout_seconds <= 0:
         raise ValueError("Acquisition limits are outside supported bounds")
     if candidate.get("resource_type") != "download":
@@ -535,6 +536,8 @@ def acquire_selected_candidate(
             response_metadata[field] = value
     try:
         request_attempts = 0
+        if cancellation_check is not None:
+            cancellation_check()
         registry.check_acquisition_cancellation(connection_factory, acquisition_id)
         staging = create_staging_file(root)
         candidate_path = candidate.get("response_path")
@@ -547,7 +550,7 @@ def acquire_selected_candidate(
             size = 0
             attempt = 0
             redirects = 0
-            current_url = selected_url
+            current_url = httpx.URL(selected_url)
             max_request_attempts = (retries + 1) * 6
             while attempt <= retries:
                 try:
@@ -562,8 +565,10 @@ def acquire_selected_candidate(
                         client.stream("GET", current_url) as response,
                     ):
                         request_attempts += 1
-                    if request_attempts > max_request_attempts:
-                        raise ValueError("Selected resource exceeds HTTP request attempt limit")
+                        if request_attempts > max_request_attempts:
+                            raise ValueError("Selected resource exceeds HTTP request attempt limit")
+                        if cancellation_check is not None:
+                            cancellation_check()
                         if response.is_redirect:
                             resolved = response.url.join(response.headers["location"])
                             validate_public_url(str(resolved))
@@ -593,7 +598,7 @@ def acquire_selected_candidate(
                             redirects += 1
                             if redirects > 5:
                                 raise ValueError("Selected resource exceeds redirect limit")
-                            current_url = str(resolved)
+                            current_url = resolved
                             continue
                         if (
                             response.status_code in {408, 425, 429, 500, 502, 503, 504}
@@ -608,6 +613,8 @@ def acquire_selected_candidate(
                             raise ValueError("Selected response exceeds configured size limit")
                         with staging.path.open("wb") as destination:
                             for block in response.iter_bytes(1024 * 1024):
+                                if cancellation_check is not None:
+                                    cancellation_check()
                                 registry.check_acquisition_cancellation(
                                     connection_factory, acquisition_id
                                 )
