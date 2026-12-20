@@ -31,6 +31,14 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 - Do not let routine administrative issues, missing task IDs, or minor documentation inconsistencies block authorized engineering work.
 - Do not silently change material architectural decisions or approved roadmap boundaries.
 - Do not require repeated approval for routine engineering decisions.
+## Execution efficiency
+
+- Classify tasks by impact and use the smallest applicable verification scope. Inspect only relevant files and avoid rereading unchanged context.
+- Choose one implementation approach before editing; do not repeatedly alternate architectures. After two unsuccessful attempts at the same underlying problem, stop that branch and report the concrete blocker. Continue independent deliverables where possible.
+- Do not expand scope into infrastructure, dependency changes, or architectural redesign without explicit authorization. Avoid speculative improvements and unrelated cleanup.
+- Run focused checks after implementation; repeat only failed or invalidated checks. Perform one final diff review.
+- Minimize progress narration and command output. Never weaken security, tests, correctness, or data integrity to meet efficiency limits. Preserve working-tree and environment safety rules.
+- Keep final reports to 100 words or fewer unless significant risks require explanation.
 - Restrict destructive operations to explicitly authorized targets or resources demonstrably owned by the current execution. Naming conventions alone do not establish ownership. Never perform broad cleanup to resolve isolated failures.
 
 ## Security
