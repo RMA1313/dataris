@@ -18,6 +18,10 @@ services:
         source: ${DATARIS_KEYCLOAK_REALM_FILE:-./infra/keycloak/realm-dataris.json}
         target: /opt/keycloak/data/import/realm-dataris.json
         read_only: true
+      - type: bind
+        source: ./infra/keycloak/themes
+        target: /opt/keycloak/themes
+        read_only: true
       - keycloak-data:/opt/keycloak/data
     restart: unless-stopped
     stop_grace_period: 1m

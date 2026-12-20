@@ -548,6 +548,7 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
         },
     ]
     (directory / "realm" / "realm-dataris.json").write_text(json.dumps(realm), encoding="utf-8")
+    shutil.copytree(ROOT / "infra" / "keycloak" / "themes", directory / "realm" / "themes")
     browser_credentials = {
         "username": "verify-user",
         "password": browser_password,

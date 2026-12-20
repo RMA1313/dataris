@@ -1,0 +1,19 @@
+{
+  "stage": "R05-03",
+  "status": "implemented; overall R05 acceptance remains open",
+  "date": "2026-12-20",
+  "keycloak": {
+    "version": "26.5.5",
+    "mechanism": "realm internationalization plus child login theme and OIDC ui_locales",
+    "browser": "Persian login label and authenticated OIDC journey passed"
+  },
+  "checks": {
+    "frontend_tests": "13 passed",
+    "frontend_typecheck": "passed",
+    "frontend_lint": "passed",
+    "production_build": "passed; existing bundle-size warning deferred to R06",
+    "focused_api_test": "1 passed",
+    "isolated_authenticated_browser": "passed; all registered routes visited in Persian and English, locale persisted across refresh/navigation/authentication, 390px overflow check and theme toggle passed"
+  },
+  "remaining_acceptance_review": "Manual visual and linguistic review of tables, dialogs, forms, dropdowns, typography, RTL alignment and mixed-direction technical values is not yet evidenced."
+}

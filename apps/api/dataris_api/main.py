@@ -161,14 +161,15 @@ def create_app(
     application.include_router(operations_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
-    async def login(request: Request, next: str = "/overview"):
+    async def login(request: Request, next: str = "/overview", locale: str = "en"):
         if not selected_settings.oidc_issuer:
             raise HTTPException(503, detail="Identity provider is not configured")
         if not next.startswith("/") or next.startswith(("//", "/api/")) or "\\" in next:
             next = "/overview"
         request.session["login_next"] = next
         return await request.app.state.oidc.provider().authorize_redirect(
-            request, selected_settings.oidc_redirect_uri
+            request, selected_settings.oidc_redirect_uri,
+            ui_locales=locale if locale in {"en", "fa"} else "en",
         )
 
     @application.get("/api/v1/auth/callback", tags=["identity"])

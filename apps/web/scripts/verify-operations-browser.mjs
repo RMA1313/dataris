@@ -22,15 +22,19 @@ assert.equal(owner, config.EXECUTION_ID, 'API container is owned by this verific
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1100 } })
+  await context.addInitScript(() => { if (!localStorage.getItem('dataris-language')) localStorage.setItem('dataris-language', 'fa') })
   const page = await context.newPage()
   const apiResponses = []
   page.on('response', (response) => { if (response.url().includes('/api/v1/')) apiResponses.push({ status: response.status(), path: new URL(response.url()).pathname }) })
   const login = async (targetPage, username, password) => {
     await targetPage.goto(`${config.WEB_ORIGIN}/sign-in`)
-    await targetPage.getByRole('link', { name: /Continue with your identity provider/ }).click()
+    await targetPage.locator('.identity-signin').click()
+    assert.match(targetPage.url(), /ui_locales=fa/, 'application locale reaches Keycloak through its supported OIDC locale parameter')
+    await targetPage.locator('#username').waitFor()
+    assert.match(await targetPage.locator('label[for="username"]').textContent(), /رایانامه|نام کاربری/, 'Keycloak login form uses Persian messages')
     await targetPage.locator('#username').fill(username)
     await targetPage.locator('#password').fill(password)
-    await targetPage.getByRole('button', { name: /sign in/i }).click()
+    await targetPage.locator('#kc-login').click()
     await targetPage.waitForURL('**/overview', { timeout: 45_000 })
   }
   const base = `/workspaces/${config.WORKSPACE_ID}/projects/${config.PROJECT_ID}`
@@ -40,6 +44,45 @@ try {
     return { status: response.status, body: await response.json() }
   }, url)
   await login(page, config.USERNAME, config.PASSWORD)
+  assert.equal(await page.locator('html').getAttribute('dir'), 'rtl')
+  const datasetPage = await api(`/api/v1/workspaces/${config.WORKSPACE_ID}/projects/${config.PROJECT_ID}/catalog/datasets?limit=1&offset=0`)
+  const datasetId = datasetPage.body.items?.[0]?.id
+  const routePaths = [
+    '/overview', '/workspaces', `/workspaces/${config.WORKSPACE_ID}`,
+    `/workspaces/${config.WORKSPACE_ID}/projects/${config.PROJECT_ID}`,
+    `${base}/catalog`, ...['datasets', 'sources', 'publishers', 'releases', 'collectors', 'snapshots', 'distributions', 'assets'].map((kind) => `${base}/catalog/${kind}`),
+    ...(datasetId ? [`${base}/catalog/datasets/${datasetId}`] : []), `${base}/catalog/assets/${config.ASSET_ID}`,
+    `${base}/acquisitions`, `${base}/storage`, `${base}/operations`, `${base}/operations/${config.RECOVERY_OPERATION_ID}`, '/_identity/probe',
+  ]
+  for (const route of routePaths) {
+    const response = await page.goto(`${config.WEB_ORIGIN}${route}`, { waitUntil: 'domcontentloaded' })
+    assert.equal(response?.status(), 200, `Persian authenticated route loads: ${route}`)
+    await page.locator('main').first().waitFor()
+    assert.equal(await page.locator('html').getAttribute('dir'), 'rtl', `Persian direction is retained: ${route}`)
+  }
+  await page.goto(`${config.WEB_ORIGIN}/overview`)
+  await page.getByRole('combobox', { name: 'زبان' }).selectOption('en')
+  await page.getByRole('heading', { name: 'System overview' }).waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  assert.equal(await page.locator('html').getAttribute('dir'), 'ltr', 'English preference persists through authenticated refresh')
+  for (const route of routePaths) {
+    const response = await page.goto(`${config.WEB_ORIGIN}${route}`, { waitUntil: 'domcontentloaded' })
+    assert.equal(response?.status(), 200, `English authenticated route loads: ${route}`)
+    await page.locator('main').first().waitFor()
+    assert.equal(await page.locator('html').getAttribute('dir'), 'ltr', `English direction is retained: ${route}`)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(500)
+  const mobileSize = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }))
+  assert.ok(mobileSize.scroll <= mobileSize.client, `mobile layout does not overflow: ${JSON.stringify(mobileSize)}`)
+  await page.setViewportSize({ width: 1440, height: 1100 })
+  const themeButton = page.locator('.theme-button')
+  await themeButton.click()
+  await themeButton.click()
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark')
+  await themeButton.click()
+  assert.ok(['light', 'dark'].includes(await page.locator('html').getAttribute('data-theme') ?? ''))
+  evidence.localization = { keycloak_login: 'Persian', authenticated_routes_per_locale: routePaths.length, locales: ['fa', 'en'], mobile_no_overflow: true, light_dark_theme_controls: 'passed', persisted_after_refresh_and_navigation: true }
   evidence.oidc = 'authenticated primary identity'
   const identity = await api('/api/v1/auth/me')
   assert.equal(identity.status, 200)

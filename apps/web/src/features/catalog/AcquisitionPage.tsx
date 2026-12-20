@@ -76,13 +76,13 @@ export function AcquisitionPage() {
       current = await call(`/acquisitions/upload-sessions/${current.id}`)
       const result = await call(`/acquisitions/upload-sessions/${current.id}/finalize`, { method: 'POST' })
       setMessage(i18n.language.startsWith('fa') ? `دارایی ${result.asset_id} ثبت شد · ${new Intl.NumberFormat(i18n.language).format(result.byte_size ?? 0)} بایت · SHA-256 ${result.sha256}` : `Asset ${result.asset_id} finalized · ${new Intl.NumberFormat(i18n.language).format(result.byte_size ?? 0)} bytes · SHA-256 ${result.sha256}`); setFile(null); setSession(null); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); sessionStorage.removeItem(`upload-sha256:${projectId}`)
-    } catch (error) { setMessage(error instanceof Error ? error.message : t('acquisition.failed')) } finally { setBusy(false) }
+    } catch { setMessage(t('acquisition.failed')) } finally { setBusy(false) }
   }
   async function cancel() {
     if (!session) return
     setBusy(true)
     try { const response = await fetch(`/api/v1${prefix}/acquisitions/upload-sessions/${session.id}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf() } }); if (!response.ok) throw new Error(t('acquisition.cancelError')); setSession(null); setProgress(0); sessionStorage.removeItem(`upload:${projectId}`); sessionStorage.removeItem(`upload-name:${projectId}`); setMessage(t('acquisition.canceled')) }
-    catch (error) { setMessage(error instanceof Error ? error.message : t('acquisition.cancelFailed')) } finally { setBusy(false) }
+    catch { setMessage(t('acquisition.cancelFailed')) } finally { setBusy(false) }
   }
   return <main className="page-stack">
     <div className="breadcrumbs"><Link to={`${prefix}/catalog`}>{t('catalog.title')}</Link> / <strong>{t('acquisition.title')}</strong></div>

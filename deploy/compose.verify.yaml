@@ -253,6 +253,10 @@ services:
         source: ${VERIFY_HOST_ROOT:?required}/realm/realm-dataris.json
         target: /opt/keycloak/data/import/realm-dataris.json
         read_only: true
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/realm/themes
+        target: /opt/keycloak/themes
+        read_only: true
       - keycloak-data:/opt/keycloak/data
     healthcheck:
       test: ["CMD", "bash", "-ec", "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; head -n 1 <&3 | grep -q ' 200 '"]
@@ -276,6 +280,10 @@ services:
       - type: bind
         source: ${VERIFY_HOST_ROOT:?required}/realm/realm-dataris.json
         target: /opt/keycloak/data/import/realm-dataris.json
+        read_only: true
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/realm/themes
+        target: /opt/keycloak/themes
         read_only: true
       - keycloak-data:/opt/keycloak/data
     healthcheck:

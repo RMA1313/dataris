@@ -1,6 +1,10 @@
 {
   "realm": "dataris",
   "enabled": true,
+  "internationalizationEnabled": true,
+  "supportedLocales": ["en", "fa"],
+  "defaultLocale": "en",
+  "loginTheme": "dataris",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,

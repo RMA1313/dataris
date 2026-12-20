@@ -6,6 +6,28 @@ describe('application language', () => {
     localStorage.removeItem(languageStorageKey)
   })
 
+  it('keeps Persian and English translation keys and interpolation placeholders in parity', () => {
+    const english = i18n.getResourceBundle('en', 'translation')
+    const persian = i18n.getResourceBundle('fa', 'translation')
+    const flatten = (value: unknown, prefix = ''): Map<string, string> => {
+      const entries = new Map<string, string>()
+      if (typeof value === 'string') { entries.set(prefix, value); return entries }
+      if (value && typeof value === 'object') {
+        for (const [key, child] of Object.entries(value)) {
+          for (const [path, text] of flatten(child, prefix ? `${prefix}.${key}` : key)) entries.set(path, text)
+        }
+      }
+      return entries
+    }
+    const enEntries = flatten(english)
+    const faEntries = flatten(persian)
+    expect([...faEntries.keys()].sort()).toEqual([...enEntries.keys()].sort())
+    const placeholders = (value: string) => [...value.matchAll(/{{-?\s*([^}\s]+)\s*}}/g)].map((match) => match[1]).sort()
+    for (const [key, value] of enEntries) {
+      expect(placeholders(faEntries.get(key) ?? ''), `placeholder mismatch for ${key}`).toEqual(placeholders(value))
+    }
+  })
+
   it('switches translated navigation, persists the choice, and updates document direction', async () => {
     await i18n.changeLanguage('fa')
     expect(i18n.t('navigation.overview')).toBe('نمای کلی')

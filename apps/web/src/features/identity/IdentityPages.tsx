@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 export function SignInPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const [params] = useSearchParams()
   const destination = params.get('next')
   const safeDestination = destination?.startsWith('/') && !destination.startsWith('//') && !destination.startsWith('/api/') ? destination : '/overview'
@@ -14,7 +14,7 @@ export function SignInPage() {
     <span className="identity-eyebrow">DATARIS WORKBENCH</span><h1 id="sign-in-title">{t('identity.signIn')}</h1>
     <p>{t('identity.intro')}</p>
     {params.has('error') && <div role="alert" className="identity-error"><CircleAlert size={17} />{t('identity.failed')}</div>}
-    <a className="identity-signin" href={`/api/v1/auth/login?next=${encodeURIComponent(safeDestination)}`}><LogIn size={17} />{t('identity.continue')}</a>
+    <a className="identity-signin" href={`/api/v1/auth/login?next=${encodeURIComponent(safeDestination)}&locale=${i18n.language.startsWith('fa') ? 'fa' : 'en'}`}><LogIn size={17} />{t('identity.continue')}</a>
     <div className="identity-trust"><ShieldCheck size={15} /><span>{t('identity.protected')}</span></div>
   </section><footer className="identity-footer">{t('identity.footer')}</footer></main>
 }

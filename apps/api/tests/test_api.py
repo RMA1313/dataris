@@ -220,7 +220,10 @@ def test_identity_routes_require_the_identity_persistence_boundary() -> None:
 
 
 def test_login_redirect_is_limited_to_local_application_paths(monkeypatch) -> None:
+    authorization_parameters = []
+
     async def authorize_redirect(self, request, redirect_uri=None, **kwargs):
+        authorization_parameters.append(kwargs)
         from starlette.responses import RedirectResponse
 
         return RedirectResponse("https://id.example/authorize")
@@ -234,10 +237,11 @@ def test_login_redirect_is_limited_to_local_application_paths(monkeypatch) -> No
         cookie_secure=False,
     )
     with TestClient(create_app(settings), follow_redirects=False) as client:
-        response = client.get("/api/v1/auth/login?next=https://attacker.example")
+        response = client.get("/api/v1/auth/login?next=https://attacker.example&locale=fa")
         login_state = client.get("/api/v1/auth/login?next=%2F%2Fevil.example")
     assert response.status_code == 307
     assert login_state.status_code == 307
+    assert authorization_parameters == [{"ui_locales": "fa"}, {"ui_locales": "en"}]
 
 
 def test_oidc_callback_rejects_missing_state_without_exchanging_code() -> None:

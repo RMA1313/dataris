@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import i18n from '../../shared/i18n'
 
 type EntityKind = 'datasets' | 'sources' | 'publishers' | 'collectors' | 'assets' | 'releases' | 'snapshots' | 'distributions'
 type CatalogEntity = { id: string; name?: string | null; description?: string | null; dataset_id?: string; source_id?: string | null; byte_size?: number; original_filename?: string | null; format?: string | null; media_type?: string | null; metadata?: Record<string, unknown>; locations?: { id: string; storage_id: string; availability: string; integrity_status: string; verification?: Record<string, unknown> | null }[]; [key: string]: unknown }
@@ -17,7 +18,10 @@ const sections: { kind: EntityKind; label: string; title: keyof CatalogEntity }[
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const csrf = document.cookie.split('; ').find((part) => part.startsWith('dataris_csrf='))?.split('=').slice(1).join('=')
   const response = await fetch(`/api/v1${path}`, { credentials: 'same-origin', ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf) } : {}), ...init?.headers } })
-  if (!response.ok) throw new Error(response.status === 404 ? 'This project or catalog record is unavailable.' : response.status === 403 ? 'You do not have permission for this catalog action.' : 'The catalog request could not be completed.')
+  if (!response.ok) {
+    const code = response.status === 404 ? 'not_found' : response.status === 403 ? 'forbidden' : response.status === 409 ? 'conflict' : 'unavailable'
+    throw new Error(i18n.t(`apiErrors.${code}`))
+  }
   return response.json() as Promise<T>
 }
 function root(workspaceId: string, projectId: string) { return `/workspaces/${workspaceId}/projects/${projectId}/catalog` }

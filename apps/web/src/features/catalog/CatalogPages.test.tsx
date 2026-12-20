@@ -34,6 +34,6 @@ describe('catalog list', () => {
   it('preserves access denied errors from the API', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { code: 'not_found' } }), { status: 404 })))
     renderCatalog()
-    expect(await screen.findByRole('alert')).toHaveTextContent('This project or catalog record is unavailable.')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This project or record is unavailable.')
   })
 })
