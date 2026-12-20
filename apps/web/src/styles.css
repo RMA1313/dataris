@@ -63,7 +63,7 @@
 code,pre{unicode-bidi:isolate}
 [dir="rtl"] .directional-icon{transform:scaleX(-1)}
 @media(max-width:720px){.operation-detail-grid{grid-template-columns:1fr}.operation-row-main{align-items:flex-start;flex-direction:column}.operation-filter{align-items:stretch}.operation-filter input{min-width:0;width:100%}}
-@media(max-width:640px){.catalog-search>div,.catalog-pagination{align-items:stretch;flex-direction:column}.catalog-table{min-width:42rem}.catalog-candidate{align-items:flex-start;flex-direction:column}}
+@media(max-width:640px){.catalog-search>div,.catalog-pagination{align-items:stretch;flex-direction:column}.catalog-table{min-width:0;table-layout:fixed}.catalog-table th,.catalog-table td{padding:.6rem .5rem;overflow-wrap:anywhere}.catalog-table th{white-space:normal}.catalog-candidate{align-items:flex-start;flex-direction:column}}
 
 :root {
   font-family: var(--font-sans);

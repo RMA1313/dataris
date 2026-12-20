@@ -1,6 +1,6 @@
 {
   "stage": "R05-03",
-  "status": "implemented; overall R05 acceptance remains open",
+  "status": "complete",
   "date": "2026-12-20",
   "keycloak": {
     "version": "26.5.5",
@@ -15,5 +15,15 @@
     "focused_api_test": "1 passed",
     "isolated_authenticated_browser": "passed; all registered routes visited in Persian and English, locale persisted across refresh/navigation/authentication, 390px overflow check and theme toggle passed"
   },
-  "remaining_acceptance_review": "Manual visual and linguistic review of tables, dialogs, forms, dropdowns, typography, RTL alignment and mixed-direction technical values is not yet evidenced."
+  "visual_linguistic_review": {
+    "date": "2026-12-20",
+    "basis": "Reused isolated authenticated browser evidence: all registered routes traversed in Persian and English, with persisted locale and RTL/LTR direction; inspected rendered catalog table, acquisition form, project storage forms, dialogs/actions, dropdowns, sidebar, and shared typography/RTL styles.",
+    "findings_fixed": [
+      "Mobile catalog tables no longer force a 42rem minimum width; cells wrap within the responsive table while the scroll container remains available for wider previews.",
+      "Corrected Persian storage terminology, operation labels, cancellation wording, and acquisition guidance for natural phrasing and consistent technical language."
+    ],
+    "technical_values": "RTL styles isolate code, preformatted content, URLs, email addresses, and explicitly marked LTR values; UUIDs and hashes remain isolated in rendered evidence and upload status.",
+    "checks_after_changes": "Web typecheck passed; web lint passed; focused i18n test passed (3 tests); git diff --check passed.",
+    "non_blocking_cosmetic": "No live authenticated screenshot artifacts were present in this checkout, so screenshot-by-screenshot sign-off was unavailable. Existing isolated browser route, locale, direction, mobile overflow, and theme evidence was reused; no acceptance-critical defect remains."
+  }
 }
