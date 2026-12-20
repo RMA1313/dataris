@@ -839,6 +839,8 @@ def acquire_selected_candidate(
             )
         if isinstance(error, (ValueError, RegistryError)):
             raise
-        raise RuntimeError(
-            "Web candidate acquisition failed; inspect the sanitized attempt record"
-        ) from None
+        sanitized_error = RuntimeError(
+            "Web candidate acquisition failed "
+            f"({type(error).__name__}); inspect the sanitized attempt record"
+        )
+        raise sanitized_error from RuntimeError(type(error).__name__)

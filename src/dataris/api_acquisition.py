@@ -136,6 +136,20 @@ def acquire_api(
         or not 1 <= page_number <= 1_000_000_000
     ):
         raise ValueError("Pagination start page must be a bounded positive integer")
+    rate_limit_seconds = pagination.get("rate_limit_seconds", 0)
+    if (
+        isinstance(rate_limit_seconds, bool)
+        or not isinstance(rate_limit_seconds, (int, float))
+        or not 0 <= rate_limit_seconds <= 60
+    ):
+        raise ValueError("API request interval must be between 0 and 60 seconds")
+    deadline_seconds = query.get("deadline_seconds", 1800)
+    if (
+        isinstance(deadline_seconds, bool)
+        or not isinstance(deadline_seconds, int)
+        or not 1 <= deadline_seconds <= 86400
+    ):
+        raise ValueError("API acquisition deadline must be between 1 second and 24 hours")
     cursor_value = pagination.get("start_cursor")
     cursor_rule = query.get("cursor")
     strategy = query.get("strategy", "snapshot")
@@ -279,6 +293,8 @@ def acquire_api(
     )
     acquired_bytes = sum(int(page.get("byte_size", 0)) for page in pages)
     request_attempts = 0
+    deadline = time.monotonic() + deadline_seconds
+    last_request_at: float | None = None
     continuation_complete = bool(
         prior_progress
         and (
@@ -310,7 +326,9 @@ def acquire_api(
                     request_params[pagination.get("offset_parameter", "offset")] = page_offset
                     request_params[pagination.get("limit_parameter", "limit")] = page_size
                 elif pagination["type"] == "page":
-                    request_params[pagination.get("page_parameter", "page")] = page_number
+                    request_params[pagination.get("page_parameter", "page")] = (
+                        int(pagination.get("start_page", 1)) + page_number
+                    )
                     request_params[pagination.get("limit_parameter", "limit")] = page_size
                 elif pagination["type"] == "cursor" and cursor_value is not None:
                     request_params[pagination.get("cursor_parameter", "cursor")] = cursor_value
@@ -332,12 +350,24 @@ def acquire_api(
                     retry_attempt = False
                     try:
                         while True:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                raise TimeoutError("API acquisition deadline exceeded")
+                            if last_request_at is not None and rate_limit_seconds:
+                                wait = rate_limit_seconds - (time.monotonic() - last_request_at)
+                                if wait > 0:
+                                    if wait >= remaining:
+                                        raise TimeoutError("API acquisition deadline exceeded")
+                                    time.sleep(wait)
+                            last_request_at = time.monotonic()
                             request_attempts += 1
                             if request_attempts > max_pages * (retries + 1) * 6:
                                 raise ValueError("API HTTP request attempt limit exceeded")
                             with client.stream(
                                 "GET", request_url, params=current_params or None
                             ) as response:
+                                if time.monotonic() >= deadline:
+                                    raise TimeoutError("API acquisition deadline exceeded")
                                 if response.is_redirect:
                                     if redirect_hops >= 5:
                                         raise ValueError("API redirect limit exceeded")
@@ -393,6 +423,8 @@ def acquire_api(
                                     )
                                 page_body = bytearray()
                                 for block in response.iter_bytes():
+                                    if time.monotonic() >= deadline:
+                                        raise TimeoutError("API acquisition deadline exceeded")
                                     registry.check_acquisition_cancellation(
                                         connection_factory, acquisition_id
                                     )
