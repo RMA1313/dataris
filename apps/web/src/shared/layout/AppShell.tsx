@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { Activity, CalendarClock, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X, ListChecks } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X, ListChecks } from 'lucide-react'
 import { useSystemStatus } from '../api/useSystemStatus'
 import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'

@@ -847,6 +847,29 @@ def test_authenticated_api_enforces_scope_and_archives_without_deleting(
         assert [item["id"] for item in asset_record.json()["locations"]] == [str(location_id)]
         assert "configuration" not in asset_record.json()
         assert str(storage_root) not in asset_record.text
+        profile_path = (
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/"
+            f"{asset_id}/profile"
+        )
+        profile_response = client.post(profile_path, headers={"X-CSRF-Token": csrf})
+        assert profile_response.status_code == 200, profile_response.text
+        profile = profile_response.json()
+        assert profile["detected_format"] == "csv"
+        assert profile["structures"][0]["row_count"] == {"value": 2, "status": "exact"}
+        assert [field["name"] for field in profile["structures"][0]["fields"]] == ["year", "value"]
+        assert profile["provenance"]["asset_id"] == str(asset_id)
+        assert profile["provenance"]["checksum"]
+        assert profile["provenance"]["configuration_identity"]
+        assert profile["provenance"]["completed_at"]
+        assert profile["provenance"]["coverage"] == ["complete"]
+        persisted_profile = client.get(profile_path)
+        assert persisted_profile.status_code == 200
+        assert persisted_profile.json()["is_current"] is True
+        assert persisted_profile.json()["discovery"] == profile
+        previous_execution = persisted_profile.json()["execution_id"]
+        rerun = client.post(profile_path, headers={"X-CSRF-Token": csrf})
+        assert rerun.status_code == 200
+        assert client.get(profile_path).json()["execution_id"] != previous_execution
         updated_source = client.patch(
             f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/sources/{source_id}",
             json={"name": "Updated synthetic catalog source"},

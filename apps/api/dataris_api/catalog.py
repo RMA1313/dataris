@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import time
@@ -16,6 +17,7 @@ from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from dataris.asset_registry import StorageRootRecord, asset_locations, assets, storage_roots
+from dataris.discovery import discover_registered_asset
 from dataris.local_storage import resolve_local_path
 from dataris.registry import (
     Registry,
@@ -27,6 +29,7 @@ from dataris.registry import (
     external_identifiers,
     layer_acceptance_decisions,
     processing_executions,
+    registry_identities,
     project_datasets,
     project_sources,
     project_storage_locations,
@@ -701,6 +704,117 @@ def get_entity(
                 if not relation.get("asset_ref") or UUID(relation["asset_ref"]) in visible_asset_ids
             ]
     return result
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile")
+def asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, request: Request):
+    """Return the latest persisted discovery evidence for one visible asset."""
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        _require_asset_content(connection, actor, workspace_id, project_id)
+        visible = connection.execute(
+            select(assets.c.id, assets.c.integrity).where(
+                assets.c.id == asset_id,
+                assets.c.state == "finalized",
+                assets.c.dataset_id.in_(select(project_datasets.c.dataset_id).where(
+                    project_datasets.c.project_id == project_id,
+                    project_datasets.c.enabled.is_(True),
+                )),
+            )
+        ).mappings().one_or_none()
+        if visible is None:
+            raise HTTPException(404, "Resource not found")
+        saved = connection.execute(
+            select(processing_executions.c.id, processing_executions.c.status,
+                   processing_executions.c.completed_at, processing_executions.c.result,
+                   processing_executions.c.configuration_identity,
+                   processing_executions.c.fingerprint)
+            .where(processing_executions.c.asset_id == asset_id,
+                   processing_executions.c.status == "succeeded")
+            .order_by(processing_executions.c.completed_at.desc()).limit(1)
+        ).mappings().one_or_none()
+    discovery = saved["result"].get("discovery") if saved else None
+    if saved and isinstance(discovery, dict):
+        provenance = discovery.get("provenance", {})
+        valid = (provenance.get("asset_id") == str(asset_id)
+                 and provenance.get("checksum") == (visible["integrity"].get("observed_sha256")
+                                                     or visible["integrity"].get("expected_sha256"))
+                 and provenance.get("configuration_identity") == saved["configuration_identity"]
+                 and provenance.get("fingerprint") == saved["fingerprint"])
+        if not valid:
+            discovery = None
+    return {"execution_id": str(saved["id"]) if saved else None,
+            "completed_at": saved["completed_at"].isoformat() if saved else None,
+            "discovery": discovery, "is_current": discovery is not None}
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile")
+def run_asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, request: Request):
+    """Run bounded read-only discovery against an authorized registered location."""
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        _require_asset_content(connection, actor, workspace_id, project_id)
+        storage_ids = set(connection.execute(
+            select(project_storage_locations.c.storage_id).where(
+                project_storage_locations.c.project_id == project_id
+            )
+        ).scalars())
+        visible = connection.execute(select(assets.c.id, assets.c.integrity).where(
+            assets.c.id == asset_id, assets.c.state == "finalized",
+            assets.c.dataset_id.in_(select(project_datasets.c.dataset_id).where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.enabled.is_(True),
+            )),
+        )).mappings().one_or_none()
+    if visible is None:
+        raise HTTPException(404, "Resource not found")
+    try:
+        result = discover_registered_asset(
+            registry, request.app.state.engine.connect, asset_id=asset_id,
+            allowed_storage_ids=storage_ids,
+            temporary_root=request.app.state.settings.temporary_root,
+        )
+    except Exception as error:
+        raise HTTPException(422, "Registered asset could not be profiled") from error
+    now = datetime.now(UTC)
+    config = {"kind": "asset_profile", "version": 1}
+    config_digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    checksum = visible["integrity"].get("observed_sha256") or visible["integrity"].get("expected_sha256")
+    if not isinstance(checksum, str):
+        raise HTTPException(422, "Registered asset checksum is unavailable")
+    fingerprint = hashlib.sha256(json.dumps(
+        {"asset_id": str(asset_id), "checksum": checksum, "configuration": config_digest},
+        sort_keys=True,
+    ).encode()).hexdigest()
+    execution_id = uuid.uuid4()
+    result["provenance"] = {"asset_id": str(asset_id), "checksum": checksum,
+                            "configuration": config, "configuration_identity": config_digest,
+                            "fingerprint": fingerprint, "completed_at": now.isoformat(),
+                            "coverage": [structure.get("profile", {}).get("scope")
+                                         for structure in result.get("structures", [])]}
+    with request.app.state.engine.begin() as connection:
+        connection.execute(pg_insert(registry_identities).values(
+            id=execution_id, kind="processing_execution"
+        ))
+        connection.execute(processing_executions.insert().values(
+            id=execution_id, asset_id=asset_id, configuration_identity=config_digest,
+            fingerprint=fingerprint, status="succeeded", application_operation_id=None,
+            application_attempt=None, stage_outcomes={"profiling": {"outcome": result.get("outcome")}},
+            evidence_refs=[], result={"discovery": result}, started_at=now, completed_at=now,
+        ))
+    return result
+
+
+def _require_asset_content(connection, actor: UUID, workspace_id: UUID, project_id: UUID) -> None:
+    permissions = scoped_permissions(connection, actor, "project", str(project_id))
+    permissions.extend(scoped_permissions(connection, actor, "workspace", str(workspace_id)))
+    if ("asset:content:read" not in permissions and "project:update" not in permissions
+            and not allowed(connection, actor, "asset:content:read")):
+        raise HTTPException(403, "Asset content access is not authorized")
 
 
 @router.get(
