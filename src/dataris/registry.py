@@ -822,6 +822,10 @@ application_operations = Table(
     Column("requested_url", Text),
     Column("request_configuration", JSONB),
     Column("request_fingerprint", String(64)),
+    Column("recipe_id", Uuid(as_uuid=True)),
+    Column("recipe_revision", Integer),
+    Column("configuration_fingerprint", String(64)),
+    Column("reference_asset_ids", JSONB, nullable=False, server_default="[]"),
     Column("source_id", Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT")),
     Column("dataset_id", Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT")),
     Column(
@@ -855,7 +859,15 @@ application_operations = Table(
     Column("failure", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("kind IN ('bronze','url','api')", name="ck_application_operations_kind"),
+    CheckConstraint(
+        "kind IN ('bronze','url','api','crawl','silver')", name="ck_application_operations_kind"
+    ),
+    CheckConstraint(
+        "kind <> 'silver' OR (recipe_id IS NOT NULL AND recipe_revision IS NOT NULL "
+        "AND configuration_fingerprint IS NOT NULL AND input_asset_id IS NOT NULL "
+        "AND output_storage_id IS NOT NULL)",
+        name="ck_application_operations_silver_binding",
+    ),
     CheckConstraint(
         "status IN ('queued','running','succeeded','failed','cancelled')",
         name="ck_application_operations_status",
@@ -866,6 +878,7 @@ application_operations = Table(
         name="ck_application_operations_cancellation_actor",
     ),
     Index("ix_application_operations_project_created", "project_id", "created_at"),
+    Index("ix_application_operations_recipe", "recipe_id", "recipe_revision"),
 )
 
 web_crawl_configurations = Table(
@@ -941,6 +954,11 @@ web_crawl_candidates = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("run_id", "url_sha256", name="uq_web_crawl_candidates_run_url"),
 )
+Index(
+    "ix_web_crawl_runs_configuration_created",
+    web_crawl_runs.c.configuration_id,
+    web_crawl_runs.c.created_at,
+)
 
 acquisition_schedules = Table(
     "acquisition_schedules",
@@ -993,6 +1011,11 @@ acquisition_schedule_runs = Table(
     Column("failure", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("schedule_id", "scheduled_for", name="uq_acquisition_schedule_runs_tick"),
+)
+Index(
+    "ix_acquisition_schedules_due",
+    acquisition_schedules.c.enabled,
+    acquisition_schedules.c.next_dispatch_at,
 )
 Index(
     "ix_web_crawl_candidates_run_created",

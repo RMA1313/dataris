@@ -1399,6 +1399,165 @@ with DAG(
 globals()["dataris_application_bronze"] = application_bronze_dag
 
 
+def execute_application_silver(**context: Any) -> dict[str, Any]:
+    """Claim and execute a persisted Silver recipe using the existing bounded CLI worker."""
+    from sqlalchemy import select, update
+
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.registry import application_operations, project_storage_reservations
+
+    conf = context["dag_run"].conf
+    operation_id, attempt = UUID(conf["operation_id"]), int(conf["attempt"])
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        with database.begin() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if (
+                operation is None
+                or operation["kind"] != "silver"
+                or operation["status"] != "queued"
+                or operation["cancellation_requested_at"] is not None
+                or operation["airflow_run_id"] != f"dataris_{operation_id.hex}_attempt_{attempt}"
+                or operation["request_configuration"] is None
+                or not operation["recipe_id"]
+            ):
+                raise AirflowException("Silver operation identity or ownership is invalid")
+            if attempt != 1 or operation["attempt"] != 0:
+                raise AirflowException("Silver operation attempt is stale or already claimed")
+            existing_execution = connection.execute(
+                select(application_operations.c.id)
+                .where(
+                    application_operations.c.kind == "silver",
+                    application_operations.c.input_asset_id == operation["input_asset_id"],
+                    application_operations.c.configuration_fingerprint
+                    == operation["configuration_fingerprint"],
+                    application_operations.c.status.in_(("running", "succeeded")),
+                    application_operations.c.id != operation_id,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            if existing_execution is not None:
+                raise AirflowException("Equivalent Silver execution is already active or published")
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.kind == "silver",
+                    application_operations.c.status == "queued",
+                    application_operations.c.cancellation_requested_at.is_(None),
+                )
+                .values(
+                    status="running",
+                    attempt=attempt,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            configuration = dict(operation["request_configuration"])
+            output_storage_id = operation["output_storage_id"]
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory(prefix="dataris-silver-operation-") as temporary:
+            configuration_path = Path(temporary) / "recipe.json"
+            configuration_path.write_text(json.dumps(configuration), encoding="utf-8")
+            result = _run_cli(
+                "silver",
+                "--database-config",
+                os.environ["DATARIS_DATABASE_CONFIG"],
+                "run",
+                str(operation["input_asset_id"]),
+                "--configuration",
+                str(configuration_path),
+                "--output-storage-id",
+                str(output_storage_id),
+                "--operation-id",
+                str(operation_id),
+                "--operation-attempt",
+                str(attempt),
+            )
+        if result.get("status") != "succeeded" or not result.get("output_asset_id"):
+            raise AirflowException("Managed Silver execution did not register a successful output")
+        with database.begin() as connection:
+            owner = connection.execute(
+                select(
+                    application_operations.c.status,
+                    application_operations.c.attempt,
+                    application_operations.c.execution_id,
+                ).where(application_operations.c.id == operation_id)
+            ).one()
+            if (
+                owner.status != "succeeded"
+                or owner.attempt != attempt
+                or owner.execution_id != result["execution_id"]
+            ):
+                raise AirflowException("Silver output settlement does not match its attempt")
+        return result
+    except Exception:
+        with database.begin() as connection:
+            connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.kind == "silver",
+                    application_operations.c.status == "running",
+                    application_operations.c.attempt == attempt,
+                )
+                .values(
+                    status="failed",
+                    failure={"category": "silver_worker_failed"},
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+            connection.execute(
+                update(project_storage_reservations)
+                .where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "silver_outputs",
+                    project_storage_reservations.c.state == "active",
+                )
+                .values(
+                    state="released",
+                    actual_bytes=None,
+                    asset_id=None,
+                    updated_at=__import__("sqlalchemy").func.now(),
+                )
+            )
+        raise AirflowException("Application Silver operation failed") from None
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_silver",
+    description="Execute persisted project Silver recipe operations",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "silver"],
+) as application_silver_dag:
+    PythonOperator(
+        task_id="execute_registered_silver",
+        python_callable=execute_application_silver,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_silver"] = application_silver_dag
+
+
 def execute_application_url(**context: Any) -> dict[str, Any]:
     """Run one persisted project URL operation through the registered acquisition engine."""
     import shutil

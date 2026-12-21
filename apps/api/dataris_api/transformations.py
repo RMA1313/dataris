@@ -24,7 +24,7 @@ from dataris.asset_registry import (
 )
 from dataris.local_storage import inspect_file, resolve_local_path
 from dataris.registry import project_datasets
-from dataris.silver import _convert, align_reference
+from dataris.silver import _convert, align_reference, transform_csv
 from dataris.storage_backends import S3StorageBackend, open_registered_asset
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
@@ -75,6 +75,16 @@ class ReferencePreviewRequest(BaseModel):
     reference_location_id: uuid.UUID
     structural_asset_id: uuid.UUID
     structural_location_id: uuid.UUID
+    configuration: dict[str, Any]
+    rows: int = Field(default=25, ge=1, le=100)
+
+
+class MappingPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    asset_id: uuid.UUID
+    location_id: uuid.UUID
+    reference_asset_id: uuid.UUID
+    reference_location_id: uuid.UUID
     configuration: dict[str, Any]
     rows: int = Field(default=25, ge=1, le=100)
 
@@ -281,6 +291,151 @@ def reference_assets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Re
 
 @router.post(
     "/workspaces/{workspace_id}/projects/{project_id}/transformations/alignment-preview",
+)
+def alignment_preview_legacy(
+    workspace_id: uuid.UUID, project_id: uuid.UUID, body: MappingPreviewRequest, request: Request
+):
+    """Build a bounded structural sample from registered CSV input for mapping preview."""
+    actor = request.state.session["user_id"]
+    if body.configuration.get("kind") != "silver_reference_alignment":
+        raise HTTPException(422, "Alignment preview requires silver_reference_alignment")
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        permissions = scoped_permissions(connection, actor, "project", str(project_id))
+        permissions += scoped_permissions(connection, actor, "workspace", str(workspace_id))
+        if "asset:content:read" not in permissions:
+            raise HTTPException(403, "Asset content access is not authorized")
+        allowed = set(
+            connection.execute(
+                select(asset_locations.c.storage_id)
+                .join(assets, assets.c.id == asset_locations.c.asset_id)
+                .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                .where(
+                    project_datasets.c.project_id == project_id,
+                    project_datasets.c.enabled.is_(True),
+                )
+            ).scalars()
+        )
+        contexts = []
+        for asset_id, location_id in (
+            (body.asset_id, body.location_id),
+            (body.reference_asset_id, body.reference_location_id),
+        ):
+            context = (
+                connection.execute(
+                    select(assets, asset_locations, storage_roots)
+                    .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
+                    .join(storage_roots, storage_roots.c.id == asset_locations.c.storage_id)
+                    .where(
+                        assets.c.id == asset_id,
+                        asset_locations.c.id == location_id,
+                        assets.c.state == "finalized",
+                        asset_locations.c.availability == "available",
+                        asset_locations.c.integrity_status == "verified",
+                        assets.c.dataset_id.in_(
+                            select(project_datasets.c.dataset_id).where(
+                                project_datasets.c.project_id == project_id,
+                                project_datasets.c.enabled.is_(True),
+                            )
+                        ),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if context is None:
+                raise HTTPException(404, "Verified project asset not found")
+            contexts.append(context)
+    alignment = body.configuration.get("alignment", {})
+    if not alignment.get("references") or alignment["references"][0].get("asset_id") != str(
+        body.reference_asset_id
+    ):
+        raise HTTPException(422, "Reference identity does not match configuration")
+    try:
+        source_resolved = open_registered_asset(
+            AssetRegistry(),
+            request.app.state.engine.connect,
+            asset_id=body.asset_id,
+            location_id=body.location_id,
+            allowed_storage_ids=allowed,
+        )
+        reference_resolved = open_registered_asset(
+            AssetRegistry(),
+            request.app.state.engine.connect,
+            asset_id=body.reference_asset_id,
+            location_id=body.reference_location_id,
+            allowed_storage_ids=allowed,
+        )
+        from dataris.configuration import materialization_settings
+
+        temporary_root, max_bytes = materialization_settings()
+        with (
+            source_resolved.materialize(
+                temporary_root=temporary_root, max_bytes=max_bytes, max_disk_bytes=max_bytes
+            ) as source_path,
+            reference_resolved.materialize(
+                temporary_root=temporary_root, max_bytes=max_bytes, max_disk_bytes=max_bytes
+            ) as reference_path,
+        ):
+            import tempfile
+            from pathlib import Path
+
+            import pyarrow.csv as pacsv
+            import pyarrow.parquet as pq
+
+            source_table = pacsv.read_csv(source_path).slice(0, body.rows)
+            reference_table = pq.read_table(reference_path)
+            with tempfile.TemporaryDirectory(prefix="dataris-alignment-preview-") as temporary:
+                sampled = Path(temporary) / "source.parquet"
+                output_path = Path(temporary) / "output.parquet"
+                pq.write_table(source_table, sampled)
+                transform_csv(
+                    source_path,
+                    Path(temporary) / "structural.parquet",
+                    {
+                        "contract_version": "1.0",
+                        "kind": "silver_transformation",
+                        "columns": [
+                            {"source": name, "name": name, "type": "string"}
+                            for name in source_table.column_names
+                        ],
+                    },
+                )
+                output_path = Path(temporary) / "structural.parquet"
+                result = align_reference(
+                    output_path,
+                    Path(temporary) / "aligned.parquet",
+                    body.configuration,
+                    [reference_table],
+                )
+                output = pq.read_table(Path(temporary) / "aligned.parquet")
+        return {
+            "valid": True,
+            "sample": {"rows": source_table.num_rows, "coverage": "bounded first-row CSV sample"},
+            "alignment_counts": result["alignment_counts"],
+            "before": {"columns": source_table.column_names, "rows": source_table.to_pylist()},
+            "after": {"columns": output.column_names, "rows": output.to_pylist()},
+            "errors": [],
+        }
+    except Exception as error:
+        return {
+            "valid": False,
+            "sample": {"rows": 0, "coverage": "not sampled"},
+            "alignment_counts": {},
+            "before": {"columns": [], "rows": []},
+            "after": {"columns": [], "rows": []},
+            "errors": [
+                {
+                    "step": None,
+                    "path": [],
+                    "message": f"Preview unavailable: {type(error).__name__}",
+                }
+            ],
+        }
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/transformations/alignment-preview-legacy",
 )
 def alignment_preview(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: ReferencePreviewRequest, request: Request

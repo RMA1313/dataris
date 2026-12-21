@@ -34,7 +34,7 @@ from dataris.registry import (
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
 from .quotas import reserve
-from .transformations import recipes
+from .transformations import _execution_configuration, _fingerprint, recipes
 
 router = APIRouter(prefix="/api/v1")
 
@@ -144,16 +144,16 @@ def authenticate_request(request: Request) -> None:
 router.dependencies.append(Depends(authenticate_request))
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/silver", status_code=503)
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/silver", status_code=202)
 def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, request: Request):
-    """Keep submission closed until dedicated Silver persistence and settlement are installed."""
+    """Persist an immutable recipe-bound Silver operation and dispatch its dedicated DAG."""
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
         raise HTTPException(403, "CSRF validation failed")
     with request.app.state.engine.begin() as connection:
         _edit(connection, actor, workspace_id, project_id)
         recipe = connection.execute(
-            select(recipes.c.id).where(
+            select(recipes).where(
                 recipes.c.id == body.recipe_id,
                 recipes.c.project_id == project_id,
                 recipes.c.workspace_id == workspace_id,
@@ -163,17 +163,125 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
         ).scalar_one_or_none()
         if recipe is None:
             raise HTTPException(404, "Recipe revision not found")
-        _input(connection, project_id, body.asset_id)
-    raise HTTPException(
-        503,
-        detail={
-            "code": "silver_execution_gate_closed",
-            "message": (
-                "Silver execution is disabled until managed worker and lineage settlement "
-                "are available."
-            ),
-        },
-    )
+        asset = _input(connection, project_id, body.asset_id)
+        if asset["media_type"] != "text/csv":
+            raise HTTPException(422, "Silver submission requires a registered CSV asset")
+        config = dict(recipe["configuration"])
+        effective = _execution_configuration(config)
+        references = [
+            UUID(item["asset_id"]) for item in config.get("alignment", {}).get("references", [])
+        ]
+        reference_rows = []
+        for reference_id in references:
+            reference = connection.execute(
+                select(assets.c.id, assets.c.dataset_id, assets.c.media_type)
+                .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                .where(
+                    assets.c.id == reference_id,
+                    assets.c.state == "finalized",
+                    project_datasets.c.project_id == project_id,
+                    project_datasets.c.enabled.is_(True),
+                )
+            ).one_or_none()
+            if reference is None or reference.media_type != "application/vnd.apache.parquet":
+                raise HTTPException(404, "Registered project reference not found")
+            if (
+                connection.execute(
+                    select(asset_locations.c.id)
+                    .join(
+                        project_storage_locations,
+                        project_storage_locations.c.storage_id == asset_locations.c.storage_id,
+                    )
+                    .where(
+                        asset_locations.c.asset_id == reference_id,
+                        project_storage_locations.c.project_id == project_id,
+                        asset_locations.c.availability == "available",
+                        asset_locations.c.integrity_status == "verified",
+                    )
+                    .limit(1)
+                ).scalar_one_or_none()
+                is None
+            ):
+                raise HTTPException(422, "Reference requires a verified project location")
+            reference_rows.append(str(reference_id))
+        policy = connection.execute(
+            select(project_storage_policies.c.storage_id)
+            .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
+            .join(
+                project_storage_locations,
+                (project_storage_locations.c.project_id == project_id)
+                & (project_storage_locations.c.storage_id == project_storage_policies.c.storage_id),
+            )
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == "silver_outputs",
+                storage_roots.c.role == "derived_outputs",
+                storage_roots.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if policy is None:
+            raise HTTPException(409, "Project Silver output storage policy is not configured")
+        quota = connection.execute(
+            select(project_storage_quotas.c.operation_limit_bytes).where(
+                project_storage_quotas.c.project_id == project_id
+            )
+        ).scalar_one_or_none()
+        if quota is None:
+            raise HTTPException(409, "Project quota is not configured")
+        operation_id = uuid4()
+        attempt = 1
+        run_id = _attempt_dag_run_id(operation_id, attempt)
+        binding = {
+            "input_asset_id": str(body.asset_id),
+            "input_sha256": asset["integrity"].get("observed_sha256"),
+            "reference_asset_ids": reference_rows,
+        }
+        fingerprint = _fingerprint({"configuration": effective, **binding})
+        config["input_asset_id"] = str(body.asset_id)
+        config["input_sha256"] = asset["integrity"].get("observed_sha256")
+        config["reference_asset_ids"] = reference_rows
+        reserve(connection, project_id, str(operation_id), "silver_outputs", quota)
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="silver",
+                input_asset_id=body.asset_id,
+                output_storage_id=policy,
+                recipe_id=recipe["id"],
+                recipe_revision=recipe["revision"],
+                request_configuration=config,
+                configuration_fingerprint=fingerprint,
+                reference_asset_ids=reference_rows,
+                airflow_run_id=run_id,
+                status="queued",
+            )
+        )
+    try:
+        with request.app.state.engine.begin() as connection:
+            changed = connection.execute(
+                update(application_operations)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.cancellation_requested_at.is_(None),
+                )
+                .values(dispatch_handed_off_at=datetime.now(UTC))
+            )
+            if changed.rowcount != 1:
+                raise HTTPException(409, "Operation dispatch state changed")
+        _airflow_submit(request, run_id, operation_id, attempt, kind="silver")
+    except Exception as error:
+        raise HTTPException(
+            503, "Silver operation is queued; inspect or retry the same dispatch identity"
+        ) from error
+    return {
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": run_id,
+    }
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/crawls", status_code=503)
@@ -437,6 +545,7 @@ def _attempt_dag_run_id(operation_id: UUID, attempt: int) -> str:
 def _operation_dag_id(kind: str) -> str:
     dag_ids = {
         "bronze": "dataris_application_bronze",
+        "silver": "dataris_application_silver",
         "url": "dataris_application_url",
         "api": "dataris_application_api",
         "crawl": "dataris_application_crawl",
@@ -742,7 +851,86 @@ def _input(connection, project_id: UUID, asset_id: UUID):
     return row
 
 
+def _reference_assets(connection, project_id: UUID, asset_ids: list[UUID]) -> None:
+    for asset_id in asset_ids:
+        row = connection.execute(
+            select(assets.c.id, assets.c.media_type)
+            .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+            .where(
+                assets.c.id == asset_id,
+                assets.c.state == "finalized",
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.enabled.is_(True),
+            )
+        ).one_or_none()
+        location = connection.execute(
+            select(asset_locations.c.id)
+            .join(
+                project_storage_locations,
+                project_storage_locations.c.storage_id == asset_locations.c.storage_id,
+            )
+            .where(
+                asset_locations.c.asset_id == asset_id,
+                project_storage_locations.c.project_id == project_id,
+                asset_locations.c.availability == "available",
+                asset_locations.c.integrity_status == "verified",
+            )
+            .limit(1)
+        ).scalar_one_or_none()
+        if row is None or row.media_type != "application/vnd.apache.parquet" or location is None:
+            raise HTTPException(
+                422, "Operation reference is not an authorized registered Parquet asset"
+            )
+
+
 def _authorized_worker(connection, operation):
+    if operation["kind"] == "silver":
+        if (
+            not operation["recipe_id"]
+            or operation["recipe_revision"] is None
+            or not operation["request_configuration"]
+        ):
+            raise ValueError("Silver recipe identity is incomplete")
+        recipe = connection.execute(
+            select(recipes.c.fingerprint).where(
+                recipes.c.id == operation["recipe_id"],
+                recipes.c.project_id == operation["project_id"],
+                recipes.c.revision == operation["recipe_revision"],
+            )
+        ).scalar_one_or_none()
+        if (
+            recipe is None
+            or _fingerprint(
+                _execution_configuration(
+                    {
+                        key: value
+                        for key, value in operation["request_configuration"].items()
+                        if key not in {"input_asset_id", "input_sha256", "reference_asset_ids"}
+                    }
+                )
+            )
+            != recipe
+        ):
+            raise ValueError("Silver recipe revision or fingerprint changed")
+        input_asset = _input(connection, operation["project_id"], operation["input_asset_id"])
+        if input_asset["integrity"].get("observed_sha256") != operation[
+            "request_configuration"
+        ].get("input_sha256"):
+            raise ValueError("Silver input content identity changed")
+        _reference_assets(
+            connection,
+            operation["project_id"],
+            [UUID(value) for value in operation["reference_asset_ids"]],
+        )
+        output_id = connection.execute(
+            select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == operation["project_id"],
+                project_storage_policies.c.purpose == "silver_outputs",
+            )
+        ).scalar_one_or_none()
+        if output_id != operation["output_storage_id"]:
+            raise ValueError("Silver storage policy changed")
+        return
     if operation["kind"] == "crawl":
         from dataris.registry import web_crawl_runs
 

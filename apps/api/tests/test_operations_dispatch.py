@@ -60,8 +60,9 @@ def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
 
 def test_unknown_application_operation_kind_is_rejected_without_bronze_fallback() -> None:
     with pytest.raises(ValueError, match="Unsupported application operation kind"):
-        operations._operation_dag_id("silver")
+        operations._operation_dag_id("gold")
     assert operations._operation_dag_id("bronze") == "dataris_application_bronze"
+    assert operations._operation_dag_id("silver") == "dataris_application_silver"
 
 
 def test_acquisition_fingerprint_is_canonical_and_changes_with_configuration() -> None:

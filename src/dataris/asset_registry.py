@@ -481,6 +481,7 @@ class AssetRegistry:
         started_at: Any,
         operation_id: UUID,
         attempt: int,
+        expected_kind: str | None = None,
     ) -> None:
         """Create a processing execution and bind it to its fenced operation attempt."""
         with connection_factory() as connection, connection.begin():
@@ -493,7 +494,12 @@ class AssetRegistry:
                 .mappings()
                 .one_or_none()
             )
-            if owner is None or owner["status"] != "running" or owner["attempt"] != attempt:
+            if (
+                owner is None
+                or owner["status"] != "running"
+                or owner["attempt"] != attempt
+                or (expected_kind is not None and owner["kind"] != expected_kind)
+            ):
                 raise RegistryError("Application operation attempt no longer owns Bronze execution")
             _claim_identity(connection, execution_id, "processing_execution")
             connection.execute(

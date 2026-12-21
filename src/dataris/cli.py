@@ -202,6 +202,8 @@ def create_parser() -> argparse.ArgumentParser:
     silver_run.add_argument("asset_id", type=UUID)
     silver_run.add_argument("--configuration", required=True, type=Path)
     silver_run.add_argument("--output-storage-id", required=True, type=UUID)
+    silver_run.add_argument("--operation-id", type=UUID)
+    silver_run.add_argument("--operation-attempt", type=int)
     add_json_option(silver_run)
     silver_result = silver_commands.add_parser("result", help="retrieve Silver processing")
     silver_result.add_argument("execution_id", type=UUID)
@@ -628,6 +630,8 @@ def _bronze_command(arguments) -> int:
                 asset_id=arguments.asset_id,
                 output_storage_id=arguments.output_storage_id,
                 configuration=config,
+                operation_id=arguments.operation_id,
+                attempt=arguments.operation_attempt,
             )
             status = payload["status"]
         elif arguments.command == "silver" and arguments.silver_command == "quality":

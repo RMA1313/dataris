@@ -669,6 +669,8 @@ def execute_silver(
     asset_id: UUID,
     output_storage_id: UUID,
     configuration: dict[str, Any],
+    operation_id: UUID | None = None,
+    attempt: int | None = None,
 ) -> dict[str, Any]:
     """Transform a verified registered CSV and register a distinct immutable derived asset."""
     SchemaRegistry().validate(_CONFIG, configuration)
@@ -983,7 +985,7 @@ def execute_silver(
             fingerprint=fingerprint,
             configuration_identity=config_identity,
         )
-    if reusable is not None:
+    if reusable is not None and operation_id is None:
         for reference in reusable["evidence_refs"]:
             with connection_factory() as connection:
                 evidence_root = registry.get_storage_root(connection, UUID(reference["storage_id"]))
@@ -1010,14 +1012,29 @@ def execute_silver(
                 }
     execution_id = uuid4()
     started = datetime.now(UTC)
-    registry.start_processing_execution(
-        connection_factory,
-        execution_id=execution_id,
-        asset_id=asset_id,
-        configuration_identity=config_identity,
-        fingerprint=fingerprint,
-        started_at=started,
-    )
+    if operation_id is None:
+        registry.start_processing_execution(
+            connection_factory,
+            execution_id=execution_id,
+            asset_id=asset_id,
+            configuration_identity=config_identity,
+            fingerprint=fingerprint,
+            started_at=started,
+        )
+    elif attempt is None:
+        raise ValueError("Managed Silver execution requires an attempt identity")
+    else:
+        registry.start_owned_processing_execution(
+            connection_factory,
+            execution_id=execution_id,
+            asset_id=asset_id,
+            configuration_identity=config_identity,
+            fingerprint=fingerprint,
+            started_at=started,
+            operation_id=operation_id,
+            attempt=attempt,
+            expected_kind="silver",
+        )
     rel = f"silver/{fingerprint}.parquet"
     if remote_output:
         import tempfile
@@ -1087,6 +1104,30 @@ def execute_silver(
                 "reference_assets": reference_contexts,
             }
         )
+        if operation_id is not None:
+            from sqlalchemy import select
+
+            from dataris.registry import application_operations
+
+            with connection_factory() as connection:
+                owner = connection.execute(
+                    select(
+                        application_operations.c.kind,
+                        application_operations.c.status,
+                        application_operations.c.attempt,
+                        application_operations.c.cancellation_requested_at,
+                    ).where(application_operations.c.id == operation_id)
+                ).one_or_none()
+            if (
+                owner is None
+                or owner.kind != "silver"
+                or owner.status != "running"
+                or owner.attempt != attempt
+                or owner.cancellation_requested_at is not None
+            ):
+                raise RegistryError(
+                    "Silver operation attempt lost ownership before output publication"
+                )
         artifact_bytes = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
         evidence_tmp = evidence_path.with_name(evidence_path.name + ".stage-" + execution_id.hex)
         with evidence_tmp.open("xb") as stream:
@@ -1263,7 +1304,49 @@ def execute_silver(
                 evidence_refs=refs,
                 result=result,
                 completed_at=completed,
+                allow_cancelled_attempt=operation_id is not None,
             )
+            if operation_id is not None:
+                from sqlalchemy import update
+
+                from dataris.registry import application_operations, project_storage_reservations
+
+                owned = connection.execute(
+                    update(application_operations)
+                    .where(
+                        application_operations.c.id == operation_id,
+                        application_operations.c.kind == "silver",
+                        application_operations.c.status == "running",
+                        application_operations.c.attempt == attempt,
+                        application_operations.c.cancellation_requested_at.is_(None),
+                    )
+                    .values(
+                        status="succeeded",
+                        execution_id=execution_id,
+                        output_asset_ids=[str(output_asset_id)],
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
+                )
+                if owned.rowcount != 1:
+                    raise RegistryError("Silver operation attempt lost ownership before settlement")
+                settled = connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "silver_outputs",
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(
+                        state="committed",
+                        actual_bytes=result["output_byte_size"],
+                        asset_id=output_asset_id,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
+                )
+                if settled.rowcount != 1:
+                    raise RegistryError(
+                        "Silver quota reservation could not be settled exactly once"
+                    )
         committed = True
         temporary.unlink(missing_ok=True)
         evidence_tmp.unlink(missing_ok=True)
@@ -1286,15 +1369,60 @@ def execute_silver(
             destination.unlink(missing_ok=True)
         if not committed and not remote_output and evidence_path.exists():
             evidence_path.unlink(missing_ok=True)
-        registry.finish_processing_execution(
-            connection_factory,
-            execution_id,
-            status="failed",
-            stage_outcomes={"transformation": {"outcome": "failed"}},
-            evidence_refs=[],
-            result={"error_category": type(error).__name__},
-            completed_at=datetime.now(UTC),
-        )
+        if operation_id is None:
+            registry.finish_processing_execution(
+                connection_factory,
+                execution_id,
+                status="failed",
+                stage_outcomes={"transformation": {"outcome": "failed"}},
+                evidence_refs=[],
+                result={"error_category": type(error).__name__},
+                completed_at=datetime.now(UTC),
+            )
+        else:
+            from sqlalchemy import update
+
+            from dataris.registry import application_operations, project_storage_reservations
+
+            with connection_factory() as connection, connection.begin():
+                registry.finish_processing_execution_in_transaction(
+                    connection,
+                    execution_id,
+                    status="failed",
+                    stage_outcomes={"transformation": {"outcome": "failed"}},
+                    evidence_refs=[],
+                    result={"error_category": type(error).__name__},
+                    completed_at=datetime.now(UTC),
+                    allow_cancelled_attempt=True,
+                )
+                connection.execute(
+                    update(application_operations)
+                    .where(
+                        application_operations.c.id == operation_id,
+                        application_operations.c.kind == "silver",
+                        application_operations.c.status == "running",
+                        application_operations.c.attempt == attempt,
+                    )
+                    .values(
+                        status="failed",
+                        failure={"category": "silver_execution_failed"},
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
+                )
+                connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.purpose == "silver_outputs",
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(
+                        state="released",
+                        actual_bytes=None,
+                        asset_id=None,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
+                )
         raise
     finally:
         materialization_stack.close()
