@@ -179,6 +179,32 @@ def remove_owned_container(
     return True
 
 
+def remove_owned_network(docker: str, network: str, execution_id: str) -> bool:
+    """Remove an empty network only when its verifier execution label matches."""
+    try:
+        inspected = docker_command(
+            docker,
+            [
+                "network",
+                "inspect",
+                "--format",
+                f'{{{{index .Labels "{OWNER_LABEL}"}}}}|{{{{len .Containers}}}}',
+                network,
+            ],
+        )
+    except RuntimeError as error:
+        print(f"Could not verify network ownership during cleanup: {error}", file=sys.stderr)
+        return False
+    if inspected.returncode:
+        return True
+    owner, attached = inspected.stdout.strip().split("|", 1)
+    if owner != execution_id or attached != "0":
+        print(f"Preserving network {network}: owner/attachments changed.", file=sys.stderr)
+        return False
+    removed = docker_command(docker, ["network", "rm", network])
+    return removed.returncode == 0
+
+
 def remove_owned_container_by_name(
     docker: str, name: str, execution_id: str, *, resource: str
 ) -> bool:
@@ -3009,7 +3035,17 @@ def airflow_stack(
                         )
                     time.sleep(2)
                 if observed.get("status") != "succeeded":
-                    raise RuntimeError(f"Managed Silver operation did not succeed: {observed}")
+                    worker_logs = airflow_compose_command(
+                        docker,
+                        project,
+                        ["logs", "--tail=120", "application-api"],
+                        env_file=env_file,
+                    )
+                    raise RuntimeError(
+                        f"Managed Silver operation did not succeed: {observed}; "
+                        f"application worker diagnostics: "
+                        f"{(worker_logs.stdout or '')[-12000:]}"
+                    )
                 print(
                     f"Managed Silver Airflow execution succeeded: operation "
                     f"{operation['operation_id']}; run {operation['airflow_run_id']}; "
@@ -3166,7 +3202,10 @@ def airflow_stack(
                 print(
                     f"Owned verification cleanup failed: {stopped.stderr.strip()}", file=sys.stderr
                 )
-                result = 3
+                network_clean = remove_owned_network(
+                    docker, f"dataris-verify-{execution_id}", execution_id
+                )
+                result = 3 if not network_clean else result
             elif not preserve_browser_stack:
                 print(f"Removed owned Compose stack {project}, its volumes and isolated network.")
             else:
@@ -3180,6 +3219,10 @@ def airflow_stack(
             and result == 0
         )
         if not preserve_browser_stack:
+            if not remove_owned_network(
+                docker, f"dataris-verify-{execution_id}", execution_id
+            ):
+                result = 3
             scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
             if not scratch_mounts_clean or not remove_verification_directory(directory):
                 result = 3
