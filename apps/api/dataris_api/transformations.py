@@ -189,24 +189,32 @@ def _validate(configuration: dict[str, Any]) -> list[dict[str, Any]]:
                 "message": str(error),
             }
         ]
-    if execution_configuration["kind"] == "silver_reference_alignment":
-        return [
-            {
-                "step": None,
-                "path": ["kind"],
-                "message": "Reference alignment needs reference assets; preview is unavailable.",
-            }
-        ]
-    if any("semantic" in column for column in execution_configuration["columns"]):
-        return [
-            {
-                "step": index,
-                "path": ["columns", index],
-                "message": "Semantic transforms need Silver execution; preview is unavailable.",
-            }
-            for index, column in enumerate(execution_configuration["columns"])
-            if "semantic" in column
-        ]
+    semantic_errors = []
+    for index, column in enumerate(execution_configuration["columns"]):
+        if "semantic" not in column:
+            continue
+        semantic = column["semantic"]
+        identity_fields = ("rule_id", "rule_version", "authority", "provenance")
+        if not all(semantic.get(key) for key in identity_fields):
+            semantic_errors.append(
+                {
+                    "step": index,
+                    "path": ["columns", index, "semantic"],
+                    "message": (
+                        "Semantic rules require identity, version, authority, and provenance."
+                    ),
+                }
+            )
+        if "source_unit" in semantic and not semantic.get("target_unit"):
+            semantic_errors.append(
+                {
+                    "step": index,
+                    "path": ["columns", index, "semantic", "target_unit"],
+                    "message": "Unit conversion requires a target unit.",
+                }
+            )
+    if semantic_errors:
+        return semantic_errors
     return []
 
 
@@ -225,12 +233,14 @@ def capabilities(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Reques
             "trim whitespace",
             "null handling",
         ],
-        "unsupported": [
-            "reference alignment",
-            "semantic mappings",
+        "semantic_operations": [
+            "exact code mapping",
+            "canonical concept identifiers",
             "unit conversion",
-            "duplicate policies",
-            "reject/fail row policy",
+        ],
+        "reference_alignment": ["identifier", "label", "alias", "crosswalk", "composite keys"],
+        "preview_limitations": [
+            "registered reference alignment is executed by Silver, not preview"
         ],
     }
 
