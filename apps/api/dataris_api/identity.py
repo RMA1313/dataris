@@ -18,6 +18,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     MetaData,
     String,
     Table,
@@ -38,6 +39,29 @@ if TYPE_CHECKING:
 identity_metadata = MetaData()
 registry_identities.to_metadata(identity_metadata)
 projects.to_metadata(identity_metadata)
+recipes = Table(
+    "transformation_recipes",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=True), nullable=False),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String(4000), nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("updated_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+)
+Index("ix_transformation_recipes_project", recipes.c.project_id, recipes.c.archived_at)
 users = Table(
     "application_users",
     identity_metadata,

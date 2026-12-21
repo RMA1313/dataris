@@ -13,31 +13,24 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import (
-    Column,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    String,
-    Table,
-    Uuid,
-    insert,
-    select,
-    update,
-)
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import insert, select, update
 
-from dataris.asset_registry import StorageRootRecord, asset_locations, assets, storage_roots
+from dataris.asset_registry import (
+    AssetRegistry,
+    StorageRootRecord,
+    asset_locations,
+    assets,
+    storage_roots,
+)
 from dataris.local_storage import inspect_file, resolve_local_path
 from dataris.registry import project_datasets
-from dataris.silver import _convert
-from dataris.storage_backends import S3StorageBackend
+from dataris.silver import _convert, align_reference
+from dataris.storage_backends import S3StorageBackend, open_registered_asset
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
 from .authorization import scoped_permissions
 from .catalog import _authorized_project
-from .identity import identity_metadata
+from .identity import recipes
 
 router = APIRouter(prefix="/api/v1")
 
@@ -47,29 +40,6 @@ def _authenticate(request: Request) -> None:
 
 
 router.dependencies.append(Depends(_authenticate))
-recipes = Table(
-    "transformation_recipes",
-    identity_metadata,
-    Column("id", Uuid(as_uuid=True), primary_key=True),
-    Column("workspace_id", Uuid(as_uuid=True), nullable=False),
-    Column(
-        "project_id",
-        Uuid(as_uuid=True),
-        ForeignKey("projects.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("name", String(255), nullable=False),
-    Column("description", String(4000), nullable=False),
-    Column("configuration", JSONB, nullable=False),
-    Column("fingerprint", String(64), nullable=False),
-    Column("revision", Integer, nullable=False),
-    Column("created_by", Uuid(as_uuid=True), nullable=False),
-    Column("updated_by", Uuid(as_uuid=True), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False),
-    Column("updated_at", DateTime(timezone=True), nullable=False),
-    Column("archived_at", DateTime(timezone=True)),
-)
-Index("ix_transformation_recipes_project", recipes.c.project_id, recipes.c.archived_at)
 
 
 class TransformationStep(BaseModel):
@@ -103,6 +73,8 @@ class ReferencePreviewRequest(BaseModel):
     location_id: uuid.UUID
     reference_asset_id: uuid.UUID
     reference_location_id: uuid.UUID
+    structural_asset_id: uuid.UUID
+    structural_location_id: uuid.UUID
     configuration: dict[str, Any]
     rows: int = Field(default=25, ge=1, le=100)
 
@@ -266,7 +238,9 @@ def reference_assets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Re
                     assets.c.id,
                     assets.c.original_filename,
                     assets.c.byte_size,
+                    assets.c.media_type,
                     asset_locations.c.id.label("location_id"),
+                    assets.c.metadata,
                 )
                 .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
                 .join(storage_roots, storage_roots.c.id == asset_locations.c.storage_id)
@@ -295,6 +269,10 @@ def reference_assets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Re
                 "location_id": str(row.location_id),
                 "name": row.original_filename,
                 "byte_size": row.byte_size,
+                "media_type": row.media_type,
+                "columns": row.metadata.get("schema", {}).get("columns", [])
+                if isinstance(row.metadata, dict)
+                else [],
             }
             for row in rows
         ]
@@ -319,6 +297,7 @@ def alignment_preview(
         for asset_id, location_id in (
             (body.asset_id, body.location_id),
             (body.reference_asset_id, body.reference_location_id),
+            (body.structural_asset_id, body.structural_location_id),
         ):
             found = connection.execute(
                 select(assets.c.id)
@@ -339,13 +318,101 @@ def alignment_preview(
             ).scalar_one_or_none()
             if found is None:
                 raise HTTPException(404, "Verified project asset not found")
-    configuration = body.configuration
-    alignment = configuration.get("alignment", {})
-    references = alignment.get("references", [])
-    if not references:
-        raise HTTPException(422, "Alignment configuration needs a reference")
-    references[0]["asset_id"] = str(body.reference_asset_id)
-    raise HTTPException(422, "Alignment preview needs a verified structural Silver artifact")
+        reference = body.configuration.get("alignment", {}).get("references", [{}])[0]
+        if reference.get("asset_id") != str(body.reference_asset_id):
+            raise HTTPException(422, "Reference identity does not match configuration")
+        if body.configuration.get("alignment", {}).get("structural_asset_id") != str(
+            body.structural_asset_id
+        ):
+            raise HTTPException(422, "Structural identity does not match configuration")
+        allowed = set(
+            connection.execute(
+                select(asset_locations.c.storage_id)
+                .join(assets, assets.c.id == asset_locations.c.asset_id)
+                .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                .where(
+                    project_datasets.c.project_id == project_id,
+                    project_datasets.c.enabled.is_(True),
+                )
+            ).scalars()
+        )
+    alignment = body.configuration["alignment"]
+    alignment["structural_asset_id"] = str(body.structural_asset_id)
+    registry = AssetRegistry()
+    try:
+        open_registered_asset(
+            registry,
+            request.app.state.engine.connect,
+            asset_id=body.asset_id,
+            location_id=body.location_id,
+            allowed_storage_ids=allowed,
+        )
+        resolved_structural = open_registered_asset(
+            registry,
+            request.app.state.engine.connect,
+            asset_id=body.structural_asset_id,
+            location_id=body.structural_location_id,
+            allowed_storage_ids=allowed,
+        )
+        resolved_reference = open_registered_asset(
+            registry,
+            request.app.state.engine.connect,
+            asset_id=body.reference_asset_id,
+            location_id=body.reference_location_id,
+            allowed_storage_ids=allowed,
+        )
+        from dataris.configuration import materialization_settings
+
+        temporary_root, max_bytes = materialization_settings()
+        with (
+            resolved_structural.materialize(
+                temporary_root=temporary_root, max_bytes=max_bytes, max_disk_bytes=max_bytes
+            ) as structural_path,
+            resolved_reference.materialize(
+                temporary_root=temporary_root, max_bytes=max_bytes, max_disk_bytes=max_bytes
+            ) as ref_path,
+        ):
+            import pyarrow.parquet as pq
+
+            reference_table = pq.read_table(ref_path)
+            # Preserve engine semantics while limiting the sampled source rows.
+            structural_table = pq.read_table(structural_path)
+            rows = min(body.rows, structural_table.num_rows)
+            source_table = structural_table.slice(0, rows)
+            import tempfile
+            from pathlib import Path
+
+            with tempfile.TemporaryDirectory(prefix="dataris-alignment-preview-") as temporary:
+                sampled_source_path = Path(temporary) / "source.parquet"
+                output_path = Path(temporary) / "output.parquet"
+                pq.write_table(source_table, sampled_source_path)
+                result = align_reference(
+                    sampled_source_path, output_path, body.configuration, [reference_table]
+                )
+                output = pq.read_table(output_path)
+        return {
+            "valid": True,
+            "sample": {"rows": rows, "coverage": "bounded first-row sample"},
+            "alignment_counts": result["alignment_counts"],
+            "before": {"columns": source_table.column_names, "rows": source_table.to_pylist()},
+            "after": {"columns": output.column_names, "rows": output.to_pylist()},
+            "errors": [],
+        }
+    except Exception as error:
+        return {
+            "valid": False,
+            "sample": {"rows": 0, "coverage": "not sampled"},
+            "alignment_counts": {},
+            "before": {"columns": [], "rows": []},
+            "after": {"columns": [], "rows": []},
+            "errors": [
+                {
+                    "step": None,
+                    "path": [],
+                    "message": f"Preview unavailable: {type(error).__name__}",
+                }
+            ],
+        }
 
 
 @router.post(

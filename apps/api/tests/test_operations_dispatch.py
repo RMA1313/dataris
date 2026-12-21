@@ -58,6 +58,12 @@ def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
         operations._attempt_dag_run_id(operation_id, 0)
 
 
+def test_unknown_application_operation_kind_is_rejected_without_bronze_fallback() -> None:
+    with pytest.raises(ValueError, match="Unsupported application operation kind"):
+        operations._operation_dag_id("silver")
+    assert operations._operation_dag_id("bronze") == "dataris_application_bronze"
+
+
 def test_acquisition_fingerprint_is_canonical_and_changes_with_configuration() -> None:
     source_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
     dataset_id = UUID("1327ab6b-53b7-4299-b885-26f537ec644b")
@@ -165,9 +171,13 @@ def test_http_acquisition_rejects_mismatched_workspace(
         ),
     )
     payload = (
-        operations.UrlSubmission(dataset_id=project_id, source_id=actor, url="https://example.test/data")
+        operations.UrlSubmission(
+            dataset_id=project_id, source_id=actor, url="https://example.test/data"
+        )
         if kind == "url"
-        else operations.ApiSubmission(dataset_id=project_id, source_id=actor, endpoint="https://example.test/api")
+        else operations.ApiSubmission(
+            dataset_id=project_id, source_id=actor, endpoint="https://example.test/api"
+        )
     )
     handler = operations.submit_url if kind == "url" else operations.submit_api
     with pytest.raises(operations.HTTPException) as error:

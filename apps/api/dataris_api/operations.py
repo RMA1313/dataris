@@ -34,6 +34,7 @@ from dataris.registry import (
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
 from .quotas import reserve
+from .transformations import recipes
 
 router = APIRouter(prefix="/api/v1")
 
@@ -41,6 +42,13 @@ router = APIRouter(prefix="/api/v1")
 class BronzeSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     asset_id: UUID
+
+
+class SilverSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    asset_id: UUID
+    recipe_id: UUID
+    recipe_revision: int
 
 
 class UrlSubmission(BaseModel):
@@ -134,6 +142,38 @@ def authenticate_request(request: Request) -> None:
 
 
 router.dependencies.append(Depends(authenticate_request))
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/silver", status_code=503)
+def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, request: Request):
+    """Keep submission closed until dedicated Silver persistence and settlement are installed."""
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        recipe = connection.execute(
+            select(recipes.c.id).where(
+                recipes.c.id == body.recipe_id,
+                recipes.c.project_id == project_id,
+                recipes.c.workspace_id == workspace_id,
+                recipes.c.revision == body.recipe_revision,
+                recipes.c.archived_at.is_(None),
+            )
+        ).scalar_one_or_none()
+        if recipe is None:
+            raise HTTPException(404, "Recipe revision not found")
+        _input(connection, project_id, body.asset_id)
+    raise HTTPException(
+        503,
+        detail={
+            "code": "silver_execution_gate_closed",
+            "message": (
+                "Silver execution is disabled until managed worker and lineage settlement "
+                "are available."
+            ),
+        },
+    )
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/crawls", status_code=503)
@@ -392,6 +432,19 @@ def _attempt_dag_run_id(operation_id: UUID, attempt: int) -> str:
     if attempt < 1:
         raise ValueError("Airflow attempt must be positive")
     return f"dataris_{operation_id.hex}_attempt_{attempt}"
+
+
+def _operation_dag_id(kind: str) -> str:
+    dag_ids = {
+        "bronze": "dataris_application_bronze",
+        "url": "dataris_application_url",
+        "api": "dataris_application_api",
+        "crawl": "dataris_application_crawl",
+    }
+    try:
+        return dag_ids[kind]
+    except KeyError as error:
+        raise ValueError(f"Unsupported application operation kind: {kind}") from error
 
 
 def _acquisition_configuration_fingerprint(
@@ -725,9 +778,7 @@ def _airflow_submit(
     if dag_run_id != _attempt_dag_run_id(operation_id, attempt):
         raise ValueError("Airflow run identity does not match the application attempt")
     settings = request.app.state.settings
-    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
-    )
+    dag_id = _operation_dag_id(kind)
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
     ):
@@ -796,9 +847,7 @@ def _airflow_run(
 ) -> dict:
     """Read the exact attempt's authoritative Airflow state; errors remain uncertain."""
     settings = request.app.state.settings
-    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
-    )
+    dag_id = _operation_dag_id(kind)
     origin_parts = urlsplit(settings.airflow_api_origin)
     if (
         origin_parts.scheme != "http"
@@ -864,9 +913,7 @@ def _airflow_task_states(
         token = json.loads(response.read()).get("access_token")
     if not isinstance(token, str) or not token:
         return None
-    dag_id = {"url": "dataris_application_url", "api": "dataris_application_api"}.get(
-        kind, "dataris_application_crawl" if kind == "crawl" else "dataris_application_bronze"
-    )
+    dag_id = _operation_dag_id(kind)
     task_request = urllib.request.Request(  # noqa: S310 - configured internal Airflow origin
         f"{origin}/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances",
         headers={"Authorization": f"Bearer {token}"},
