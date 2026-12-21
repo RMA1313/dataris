@@ -29,6 +29,20 @@ from dataris.database import (
 )
 
 
+def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact() -> None:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    versions = Path(__file__).parents[1] / "src" / "dataris" / "migrations" / "versions"
+    config = Config()
+    config.set_main_option("script_location", str(versions.parent))
+    scripts = ScriptDirectory.from_config(config)
+    revisions = list(scripts.walk_revisions())
+    assert revisions
+    assert all(len(revision.revision) <= 32 for revision in revisions)
+    assert scripts.get_current_head() == "0033_transformation_recipes"
+
+
 class _IsolatedPostgres(tuple):
     """Tuple-compatible fixture value that never prints its credential-bearing DSN."""
 
@@ -385,7 +399,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0028_url_application_operations"
+                == "0033_transformation_recipes"
             )
             for purpose in (
                 "derived_outputs",
@@ -418,6 +432,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                     )
                 )
                 nested.rollback()
+        environment["DATARIS_DATABASE_SCHEMA"] = operations_schema
         operation_drift = subprocess.run(
             command + ["check"], env=environment, capture_output=True, text=True
         )
@@ -439,7 +454,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0028_url_application_operations"
+                == "0033_transformation_recipes"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",

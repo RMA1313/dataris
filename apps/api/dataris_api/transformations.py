@@ -97,6 +97,16 @@ class PreviewRequest(BaseModel):
     rows: int = Field(default=25, ge=1, le=100)
 
 
+class ReferencePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    asset_id: uuid.UUID
+    location_id: uuid.UUID
+    reference_asset_id: uuid.UUID
+    reference_location_id: uuid.UUID
+    configuration: dict[str, Any]
+    rows: int = Field(default=25, ge=1, le=100)
+
+
 class RecipeInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
@@ -225,7 +235,6 @@ def capabilities(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Reques
         _authorized_project(connection, actor, workspace_id, project_id)
     return {
         "formats": ["csv"],
-        "preview_rows_max": 100,
         "operations": [
             "column selection",
             "rename",
@@ -239,10 +248,104 @@ def capabilities(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Reques
             "unit conversion",
         ],
         "reference_alignment": ["identifier", "label", "alias", "crosswalk", "composite keys"],
-        "preview_limitations": [
-            "registered reference alignment is executed by Silver, not preview"
-        ],
     }
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/transformations/assets")
+def reference_assets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request):
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        permissions = scoped_permissions(connection, actor, "project", str(project_id))
+        permissions += scoped_permissions(connection, actor, "workspace", str(workspace_id))
+        if "asset:content:read" not in permissions:
+            raise HTTPException(403, "Asset content access is not authorized")
+        rows = (
+            connection.execute(
+                select(
+                    assets.c.id,
+                    assets.c.original_filename,
+                    assets.c.byte_size,
+                    asset_locations.c.id.label("location_id"),
+                )
+                .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
+                .join(storage_roots, storage_roots.c.id == asset_locations.c.storage_id)
+                .where(
+                    assets.c.state == "finalized",
+                    asset_locations.c.availability == "available",
+                    asset_locations.c.integrity_status == "verified",
+                    storage_roots.c.configuration["access"]["read"].astext == "allowed",
+                    assets.c.dataset_id.in_(
+                        select(project_datasets.c.dataset_id).where(
+                            project_datasets.c.project_id == project_id,
+                            project_datasets.c.enabled.is_(True),
+                        )
+                    ),
+                )
+                .order_by(assets.c.original_filename, assets.c.id)
+                .limit(100)
+            )
+            .mappings()
+            .all()
+        )
+    return {
+        "items": [
+            {
+                "asset_id": str(row.id),
+                "location_id": str(row.location_id),
+                "name": row.original_filename,
+                "byte_size": row.byte_size,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/transformations/alignment-preview",
+)
+def alignment_preview(
+    workspace_id: uuid.UUID, project_id: uuid.UUID, body: ReferencePreviewRequest, request: Request
+):
+    actor = request.state.session["user_id"]
+    if body.configuration.get("kind") != "silver_reference_alignment":
+        raise HTTPException(422, "Alignment preview requires silver_reference_alignment")
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        permissions = scoped_permissions(connection, actor, "project", str(project_id))
+        permissions += scoped_permissions(connection, actor, "workspace", str(workspace_id))
+        if "asset:content:read" not in permissions:
+            raise HTTPException(403, "Asset content access is not authorized")
+        for asset_id, location_id in (
+            (body.asset_id, body.location_id),
+            (body.reference_asset_id, body.reference_location_id),
+        ):
+            found = connection.execute(
+                select(assets.c.id)
+                .join(asset_locations, asset_locations.c.asset_id == assets.c.id)
+                .where(
+                    assets.c.id == asset_id,
+                    asset_locations.c.id == location_id,
+                    assets.c.state == "finalized",
+                    asset_locations.c.availability == "available",
+                    asset_locations.c.integrity_status == "verified",
+                    assets.c.dataset_id.in_(
+                        select(project_datasets.c.dataset_id).where(
+                            project_datasets.c.project_id == project_id,
+                            project_datasets.c.enabled.is_(True),
+                        )
+                    ),
+                )
+            ).scalar_one_or_none()
+            if found is None:
+                raise HTTPException(404, "Verified project asset not found")
+    configuration = body.configuration
+    alignment = configuration.get("alignment", {})
+    references = alignment.get("references", [])
+    if not references:
+        raise HTTPException(422, "Alignment configuration needs a reference")
+    references[0]["asset_id"] = str(body.reference_asset_id)
+    raise HTTPException(422, "Alignment preview needs a verified structural Silver artifact")
 
 
 @router.post(

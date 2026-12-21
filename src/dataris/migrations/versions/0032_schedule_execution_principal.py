@@ -8,7 +8,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.sql.elements import quoted_name
 
-revision: str = "0032_schedule_execution_principal"
+revision: str = "0032_sched_exec_principal"
 down_revision: str | None = "0031_acquisition_schedules"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
