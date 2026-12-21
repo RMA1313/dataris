@@ -29,9 +29,10 @@ RUN chmod 755 /home/airflow \
     && chmod 755 /home/airflow/.local /home/airflow/.local/bin \
     && chmod 755 /home/airflow/.venvs /home/airflow/.venvs/dataris
 ENV PATH="/home/airflow/.venvs/dataris/bin:${PATH}"
+ENV PYTHONPATH="/home/airflow/.venvs/dataris/lib/python3.12/site-packages"
 USER airflow
 RUN dataris --help >/dev/null \
     && python -c "import dataris.configuration; import dataris.execution_owner" \
-    && /home/airflow/.local/bin/python -c "import airflow; import dataris.configuration; import dataris.execution_owner; assert airflow.__version__ == '3.4.0'" \
+    && /home/airflow/.local/bin/python -c "import airflow; import dataris.configuration; import dataris.execution_owner; import pint; assert airflow.__version__ == '3.4.0'" \
     && test -f /home/airflow/.venvs/dataris/lib/python3.12/site-packages/dataris/migrations/versions/0025_durable_cancellation.py \
     && /home/airflow/.venvs/dataris/bin/python -m pyright --version

@@ -152,15 +152,19 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
         raise HTTPException(403, "CSRF validation failed")
     with request.app.state.engine.begin() as connection:
         _edit(connection, actor, workspace_id, project_id)
-        recipe = connection.execute(
-            select(recipes).where(
-                recipes.c.id == body.recipe_id,
-                recipes.c.project_id == project_id,
-                recipes.c.workspace_id == workspace_id,
-                recipes.c.revision == body.recipe_revision,
-                recipes.c.archived_at.is_(None),
+        recipe = (
+            connection.execute(
+                select(recipes).where(
+                    recipes.c.id == body.recipe_id,
+                    recipes.c.project_id == project_id,
+                    recipes.c.workspace_id == workspace_id,
+                    recipes.c.revision == body.recipe_revision,
+                    recipes.c.archived_at.is_(None),
+                )
             )
-        ).scalar_one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if recipe is None:
             raise HTTPException(404, "Recipe revision not found")
         asset = _input(connection, project_id, body.asset_id)
@@ -221,11 +225,15 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
         ).scalar_one_or_none()
         if policy is None:
             raise HTTPException(409, "Project Silver output storage policy is not configured")
-        quota = connection.execute(
-            select(project_storage_quotas).where(
-                project_storage_quotas.c.project_id == project_id
+        quota = (
+            connection.execute(
+                select(project_storage_quotas).where(
+                    project_storage_quotas.c.project_id == project_id
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if quota is None:
             raise HTTPException(409, "Project quota is not configured")
         operation_id = uuid4()
