@@ -19,7 +19,7 @@ COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
 COPY apps/api ./apps/api
 
-RUN uv sync --locked --no-dev --group application \
+RUN uv sync --locked --no-dev --group application --extra columnar \
     && chown -R root:root /app /opt/dataris \
     && chmod -R a-w /app /opt/dataris
 

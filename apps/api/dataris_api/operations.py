@@ -222,10 +222,10 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
         if policy is None:
             raise HTTPException(409, "Project Silver output storage policy is not configured")
         quota = connection.execute(
-            select(project_storage_quotas.c.operation_limit_bytes).where(
+            select(project_storage_quotas).where(
                 project_storage_quotas.c.project_id == project_id
             )
-        ).scalar_one_or_none()
+        ).mappings().one_or_none()
         if quota is None:
             raise HTTPException(409, "Project quota is not configured")
         operation_id = uuid4()
@@ -240,7 +240,13 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
         config["input_asset_id"] = str(body.asset_id)
         config["input_sha256"] = asset["integrity"].get("observed_sha256")
         config["reference_asset_ids"] = reference_rows
-        reserve(connection, project_id, str(operation_id), "silver_outputs", quota)
+        reserve(
+            connection,
+            project_id,
+            str(operation_id),
+            "silver_outputs",
+            quota["operation_limit_bytes"],
+        )
         connection.execute(
             application_operations.insert().values(
                 id=operation_id,

@@ -347,6 +347,7 @@ def build_airflow_image(docker: str) -> subprocess.CompletedProcess[str]:
 
 def airflow_api_image_ready(docker: str) -> bool:
     validation_script = (
+        "import pyarrow; "
         "from pathlib import Path; import dataris; "
         "from alembic.config import Config; "
         "from alembic.script import ScriptDirectory; "
@@ -709,7 +710,7 @@ from dataris.registry import (
     sources,
     project_sources,
 )
-from dataris.asset_registry import AssetRegistry
+from dataris.asset_registry import AssetRegistry, assets
 from dataris.local_storage import register_existing_file
 from dataris_api.identity import users, sessions, workspaces, workspace_projects, digest
 from dataris_api.authorization import assign_scoped_role
@@ -770,7 +771,7 @@ with engine.begin() as connection:
     connection.execute(insert(projects).values(id=project_id,name=project_config['name'],configuration=project_config))
     connection.execute(insert(project_datasets).values(project_id=project_id,dataset_id=dataset_id,enabled=True))
     source_id = uuid.uuid4()
-    source_config = {'contract_version':'1.0','id':str(source_id),'kind':'source','name':'Synthetic API','access_method':'api','access_locations':['https://127.0.0.1:8765/api'],'enabled':True}
+    source_config = {'contract_version':'1.0','id':str(source_id),'kind':'source','name':'Synthetic API','access_method':'api','access_locations':['https://127.0.0.1:8765/api'],'refresh':{'policy':'manual'},'acquisition_strategy':'full','enabled':False}
     Registry().register(connection,'source',source_config)
     connection.execute(insert(project_sources).values(project_id=project_id,source_id=source_id,enabled=True))
     connection.execute(insert(workspace_projects).values(workspace_id=workspace_id,project_id=project_id,created_at=now))
@@ -778,7 +779,7 @@ with engine.begin() as connection:
     registry.register_storage_root(connection,root(input_id,base,'preserved_data','allowed'))
     registry.register_storage_root(connection,root(output_id,output_path,'derived_outputs','allowed'))
     connection.execute(insert(project_storage_locations),[{'project_id':project_id,'storage_id':input_id},{'project_id':project_id,'storage_id':output_id}])
-    connection.execute(insert(project_storage_policies),[{'project_id':project_id,'purpose':'preserved_data','storage_id':input_id},{'project_id':project_id,'purpose':'bronze_outputs','storage_id':output_id}])
+    connection.execute(insert(project_storage_policies),[{'project_id':project_id,'purpose':'preserved_data','storage_id':input_id},{'project_id':project_id,'purpose':'bronze_outputs','storage_id':output_id},{'project_id':project_id,'purpose':'silver_outputs','storage_id':output_id}])
     connection.execute(insert(project_storage_quotas).values(project_id=project_id,quota_bytes=1000000,operation_limit_bytes=500000,temporary_limit_bytes=500000))
     connection.execute(
         insert(users).values(
@@ -798,6 +799,8 @@ with engine.begin() as connection:
     csrf='verify-csrf-'+uuid.uuid4().hex
     connection.execute(insert(sessions).values(id=session_id,token_hash=digest(raw_session),user_id=user_id,csrf_hash=digest(csrf),created_at=now,expires_at=now+timedelta(hours=1),revoked_at=None))
 register_existing_file(registry,engine.connect,asset_id=asset_id,dataset_id=dataset_id,storage_id=input_id,source_path=input_path,relative_path='bronze-input.csv',provenance_ref='source-record://synthetic-airflow-recovery')
+with engine.begin() as connection:
+    connection.execute(assets.update().where(assets.c.id == asset_id).values(media_type='text/csv'))
 print(json.dumps({'workspace_id':str(workspace_id),'project_id':str(project_id),'dataset_id':str(dataset_id),'source_id':str(source_id),'asset_id':str(asset_id),'input_storage_id':str(input_id),'output_storage_id':str(output_id),'user_id':str(user_id),'session':raw_session,'csrf':csrf}))
 engine.dispose()
 """,
@@ -1304,6 +1307,7 @@ AIRFLOW_SCENARIOS = frozenset(
         "forced-cancellation",
         "browser-operations",
         "recovery-fixture",
+        "managed-silver",
     }
 )
 
@@ -2657,6 +2661,38 @@ def airflow_stack(
             )
             if ready.returncode:
                 raise RuntimeError(f"Airflow readiness failed: {ready.stderr.strip()}")
+            if selected_scenarios != frozenset({"probe"}):
+                api_ready = airflow_compose_command(
+                    docker,
+                    project,
+                    [
+                        "up",
+                        "-d",
+                        "--wait",
+                        "--wait-timeout",
+                        str(READINESS_TIMEOUT_SECONDS),
+                        "application-api",
+                    ],
+                    env_file=env_file,
+                )
+                if api_ready.returncode:
+                    state = airflow_compose_command(
+                        docker,
+                        project,
+                        ["ps", "--all", "application-api"],
+                        env_file=env_file,
+                    )
+                    logs = airflow_compose_command(
+                        docker,
+                        project,
+                        ["logs", "--tail=100", "application-api"],
+                        env_file=env_file,
+                    )
+                    raise RuntimeError(
+                        "Application API readiness failed before fixture seeding; "
+                        f"state: {state.stdout.strip() or state.stderr.strip()}; "
+                        f"startup logs: {(logs.stdout or logs.stderr).strip()[-5000:]}"
+                    )
             scheduler = f"{project}-airflow-scheduler-1"
             revision = docker_command(
                 docker,
@@ -2903,6 +2939,82 @@ def airflow_stack(
                     "browser-operations",
                 }
             )
+            if airflow_scenario_requested(selected_scenarios, "managed-silver"):
+                unpaused = docker_command(
+                    docker,
+                    ["exec", scheduler, "airflow", "dags", "unpause", "dataris_application_silver"],
+                )
+                if unpaused.returncode:
+                    raise RuntimeError(
+                        f"Could not unpause isolated Silver DAG: {unpaused.stderr.strip()}"
+                    )
+                silver_path = (
+                    f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+                    f"{fixture['project_id']}"
+                )
+                recipe = application_api_request(
+                    docker, project, "POST", silver_path + "/transformation-recipes", fixture,
+                    {
+                        "name": "Synthetic Airflow Silver",
+                        "description": "Verifier-owned managed Silver execution",
+                        "configuration": {
+                            "contract_version": "1.0",
+                            "kind": "silver_transformation",
+                            "columns": [
+                                {"source": "Region", "name": "region", "type": "string"},
+                                {"source": "Value", "name": "value", "type": "int64"},
+                            ],
+                        },
+                    },
+                )
+                operation_status, operation = application_api_response(
+                    docker,
+                    project,
+                    "POST",
+                    silver_path + "/operations/silver",
+                    fixture,
+                    {
+                        "asset_id": fixture["asset_id"],
+                        "recipe_id": recipe["id"],
+                        "recipe_revision": 1,
+                    },
+                )
+                if operation_status != 202:
+                    api_logs = airflow_compose_command(
+                        docker,
+                        project,
+                        ["logs", "--tail=100", "application-api"],
+                        env_file=env_file,
+                    )
+                    diagnostic_lines = [
+                        line
+                        for line in (api_logs.stdout or "").splitlines()
+                        if "API request failed" in line or "operations/silver" in line
+                    ]
+                    raise RuntimeError(
+                        f"Managed Silver submission failed ({operation_status}): {operation}; "
+                        f"sanitized API diagnostics: {diagnostic_lines[-12:]}"
+                    )
+                operation_endpoint = silver_path + f"/operations/{operation['operation_id']}"
+                deadline = time.monotonic() + 180
+                while True:
+                    observed = application_api_request(
+                        docker, project, "GET", operation_endpoint, fixture
+                    )
+                    if observed.get("status") in {"succeeded", "failed", "cancelled"}:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"Managed Silver Airflow run timed out: {operation['airflow_run_id']}"
+                        )
+                    time.sleep(2)
+                if observed.get("status") != "succeeded":
+                    raise RuntimeError(f"Managed Silver operation did not succeed: {observed}")
+                print(
+                    f"Managed Silver Airflow execution succeeded: operation "
+                    f"{operation['operation_id']}; run {operation['airflow_run_id']}; "
+                    f"outputs {observed.get('output_asset_ids')}."
+                )
             if needs_bronze:
                 unpaused = docker_command(
                     docker,
