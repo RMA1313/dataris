@@ -150,7 +150,8 @@ def test_managed_silver_worker_executes_persisted_operation(tmp_path: Path, monk
     source.write_bytes(b"country,product,weight_kg\nIran,Wheat,2500\nGermany,Corn,3200\n")
     original, expected_hash = source.read_bytes(), hashlib.sha256(source.read_bytes()).hexdigest()
     configuration = {
-        "contract_version": "1.0", "kind": "silver_transformation",
+        "contract_version": "1.0",
+        "kind": "silver_transformation",
         "columns": [
             {"source": "country", "name": "country", "type": "string"},
             {"source": "product", "name": "product", "type": "string"},
@@ -161,56 +162,187 @@ def test_managed_silver_worker_executes_persisted_operation(tmp_path: Path, monk
     from dataris.local_storage import register_existing_file
 
     with db.begin() as connection:
-        Registry().register(connection, "dataset", {"contract_version": "1.0", "id": str(dataset_id), "kind": "dataset"})
+        Registry().register(
+            connection,
+            "dataset",
+            {"contract_version": "1.0", "id": str(dataset_id), "kind": "dataset"},
+        )
         connection.execute(registry_identities.insert().values(id=project_id, kind="project"))
-        connection.execute(projects.insert().values(id=project_id, name="Silver execution", configuration={}))
-        assets.register_storage_root(connection, {"contract_version":"1.0","storage_id":str(input_storage_id),"type":"local_filesystem","role":"preserved_data","root":{"uri":str(source_root)},"access":{"read":"allowed","write":"allowed"},"capacity":{"minimum_free_bytes":0},"availability":"required"})
-        assets.register_storage_root(connection, {"contract_version":"1.0","storage_id":str(output_storage_id),"type":"local_filesystem","role":"derived_outputs","root":{"uri":str(output_root)},"access":{"read":"allowed","write":"allowed"},"capacity":{"minimum_free_bytes":0},"availability":"required"})
-    registered, _, _, _ = register_existing_file(assets, db.connect, asset_id=uuid4(), dataset_id=dataset_id, storage_id=input_storage_id, source_path=source, relative_path=source.name, provenance_ref="source-record://managed-silver")
-    recipe_fingerprint = hashlib.sha256(json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        connection.execute(
+            projects.insert().values(id=project_id, name="Silver execution", configuration={})
+        )
+        assets.register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(input_storage_id),
+                "type": "local_filesystem",
+                "role": "preserved_data",
+                "root": {"uri": str(source_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+        assets.register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(output_storage_id),
+                "type": "local_filesystem",
+                "role": "derived_outputs",
+                "root": {"uri": str(output_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+    registered, _, _, _ = register_existing_file(
+        assets,
+        db.connect,
+        asset_id=uuid4(),
+        dataset_id=dataset_id,
+        storage_id=input_storage_id,
+        source_path=source,
+        relative_path=source.name,
+        provenance_ref="source-record://managed-silver",
+    )
+    recipe_fingerprint = hashlib.sha256(
+        json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     with db.begin() as connection:
-        connection.execute(project_storage_locations.insert().values(project_id=project_id, storage_id=output_storage_id))
-        connection.execute(project_storage_policies.insert().values(project_id=project_id, purpose="silver_outputs", storage_id=output_storage_id))
-        connection.execute(project_storage_quotas.insert().values(project_id=project_id, quota_bytes=10_000_000, operation_limit_bytes=1_000_000, temporary_limit_bytes=1_000_000))
+        connection.execute(
+            project_storage_locations.insert().values(
+                project_id=project_id, storage_id=output_storage_id
+            )
+        )
+        connection.execute(
+            project_storage_policies.insert().values(
+                project_id=project_id, purpose="silver_outputs", storage_id=output_storage_id
+            )
+        )
+        connection.execute(
+            project_storage_quotas.insert().values(
+                project_id=project_id,
+                quota_bytes=10_000_000,
+                operation_limit_bytes=1_000_000,
+                temporary_limit_bytes=1_000_000,
+            )
+        )
         now = datetime.now(UTC)
-        connection.execute(recipes.insert().values(id=recipe_id, workspace_id=workspace_id, project_id=project_id, name="Country weights", description="Synthetic test recipe", configuration=configuration, fingerprint=recipe_fingerprint, revision=1, created_by=actor_id, updated_by=actor_id, created_at=now, updated_at=now))
-        connection.execute(application_operations.insert().values(id=operation_id, project_id=project_id, submitted_by=actor_id, kind="silver", input_asset_id=registered.id, output_storage_id=output_storage_id, recipe_id=recipe_id, recipe_revision=1, request_configuration=configuration, configuration_fingerprint=recipe_fingerprint, airflow_run_id=f"dataris_{operation_id.hex}_attempt_1", status="queued", attempt=0))
-        connection.execute(project_storage_reservations.insert().values(id=uuid4(), project_id=project_id, operation_id=str(operation_id), purpose="silver_outputs", reserved_bytes=1_000_000, state="active"))
+        connection.execute(
+            recipes.insert().values(
+                id=recipe_id,
+                workspace_id=workspace_id,
+                project_id=project_id,
+                name="Country weights",
+                description="Synthetic test recipe",
+                configuration=configuration,
+                fingerprint=recipe_fingerprint,
+                revision=1,
+                created_by=actor_id,
+                updated_by=actor_id,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor_id,
+                kind="silver",
+                input_asset_id=registered.id,
+                output_storage_id=output_storage_id,
+                recipe_id=recipe_id,
+                recipe_revision=1,
+                request_configuration=configuration,
+                configuration_fingerprint=recipe_fingerprint,
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+                attempt=0,
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=uuid4(),
+                project_id=project_id,
+                operation_id=str(operation_id),
+                purpose="silver_outputs",
+                reserved_bytes=1_000_000,
+                state="active",
+            )
+        )
     database_config = tmp_path / "database.yml"
-    database_config.write_text("database:\n" + f"  host: {base_engine.url.host}\n  port: {base_engine.url.port or 5432}\n  database: {base_engine.url.database}\n  username: {base_engine.url.username}\n  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n", encoding="utf-8")
+    database_config.write_text(
+        "database:\n"
+        + f"  host: {base_engine.url.host}\n  port: {base_engine.url.port or 5432}\n  database: {base_engine.url.database}\n  username: {base_engine.url.username}\n  password_secret: DATARIS_TEST_PASSWORD\n  sslmode: disable\n",
+        encoding="utf-8",
+    )
     monkeypatch.setenv("DATARIS_DATABASE_CONFIG", str(database_config))
     if base_engine.url.password:
         monkeypatch.setenv("DATARIS_TEST_PASSWORD", base_engine.url.password)
-    with db.begin() as connection:
-        connection.execute(
-            update(application_operations)
-            .where(application_operations.c.id == operation_id, application_operations.c.status == "queued")
-            .values(status="running", attempt=1)
-        )
-    result = execute_silver(assets, db.connect, asset_id=registered.id, output_storage_id=output_storage_id, configuration=configuration, operation_id=operation_id, attempt=1)
+    from dataris.silver_worker import execute_managed_silver
+
+    result = execute_managed_silver(db.connect, operation_id=operation_id, attempt=1)
     with db.connect() as connection:
-        operation = connection.execute(select(application_operations).where(application_operations.c.id == operation_id)).mappings().one()
-        execution = connection.execute(select(processing_executions).where(processing_executions.c.id == operation["execution_id"])).mappings().one()
-        reservation = connection.execute(select(project_storage_reservations).where(project_storage_reservations.c.operation_id == str(operation_id))).mappings().one()
-        output_ids = connection.execute(select(application_operations.c.output_asset_ids).where(application_operations.c.id == operation_id)).scalar_one()
+        operation = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == operation_id)
+            )
+            .mappings()
+            .one()
+        )
+        execution = (
+            connection.execute(
+                select(processing_executions).where(
+                    processing_executions.c.id == operation["execution_id"]
+                )
+            )
+            .mappings()
+            .one()
+        )
+        reservation = (
+            connection.execute(
+                select(project_storage_reservations).where(
+                    project_storage_reservations.c.operation_id == str(operation_id)
+                )
+            )
+            .mappings()
+            .one()
+        )
+        output_ids = connection.execute(
+            select(application_operations.c.output_asset_ids).where(
+                application_operations.c.id == operation_id
+            )
+        ).scalar_one()
     assert result["status"] == operation["status"] == "succeeded"
     assert execution["status"] == "succeeded"
     assert output_ids == [str(result["output_asset_id"])]
-    assert reservation["state"] == "committed" and reservation["asset_id"] == result["output_asset_id"]
+    assert (
+        reservation["state"] == "committed" and reservation["asset_id"] == result["output_asset_id"]
+    )
     with db.connect() as connection:
         output_locations = assets.list_locations(connection, result["output_asset_id"])
-        project_outputs = connection.execute(
-            select(registry_assets.c.id).where(
-                registry_assets.c.role == "derived",
-                registry_assets.c.provenance_refs.contains([f"processing:{operation['execution_id']}"]),
+        project_outputs = (
+            connection.execute(
+                select(registry_assets.c.id).where(
+                    registry_assets.c.role == "derived",
+                    registry_assets.c.provenance_refs.contains(
+                        [f"processing:{operation['execution_id']}"]
+                    ),
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     assert len(output_locations) == 1
     assert project_outputs == [result["output_asset_id"]]
     parquet = pq.read_table(output_root / output_locations[0].relative_path)
     assert parquet.schema == pa.schema(
         [
-            pa.field("country", pa.string()), pa.field("product", pa.string()),
+            pa.field("country", pa.string()),
+            pa.field("product", pa.string()),
             pa.field("weight_kg", pa.int64()),
             pa.field("__dataris_source_record_ordinal", pa.int64(), nullable=False),
             pa.field("__dataris_source_line_start", pa.int64(), nullable=False),
@@ -218,8 +350,22 @@ def test_managed_silver_worker_executes_persisted_operation(tmp_path: Path, monk
         ]
     )
     assert parquet.to_pylist() == [
-        {"country": "Iran", "product": "Wheat", "weight_kg": 2500, "__dataris_source_record_ordinal": 1, "__dataris_source_line_start": 2, "__dataris_source_line_end": 2},
-        {"country": "Germany", "product": "Corn", "weight_kg": 3200, "__dataris_source_record_ordinal": 2, "__dataris_source_line_start": 3, "__dataris_source_line_end": 3},
+        {
+            "country": "Iran",
+            "product": "Wheat",
+            "weight_kg": 2500,
+            "__dataris_source_record_ordinal": 1,
+            "__dataris_source_line_start": 2,
+            "__dataris_source_line_end": 2,
+        },
+        {
+            "country": "Germany",
+            "product": "Corn",
+            "weight_kg": 3200,
+            "__dataris_source_record_ordinal": 2,
+            "__dataris_source_line_start": 3,
+            "__dataris_source_line_end": 3,
+        },
     ]
     assert parquet.num_rows == 2
     assert source.read_bytes() == original
@@ -230,6 +376,26 @@ def test_managed_silver_worker_executes_persisted_operation(tmp_path: Path, monk
     assert execution["application_attempt"] == 1
     assert execution["result"]["input_asset_id"] == str(registered.id)
     assert execution["result"]["configuration"] == configuration
+    output_count = len(list(output_root.glob("*.parquet")))
+    with pytest.raises(RuntimeError, match="identity or ownership"):
+        execute_managed_silver(db.connect, operation_id=operation_id, attempt=1)
+    with pytest.raises(RuntimeError, match="identity or ownership"):
+        execute_managed_silver(db.connect, operation_id=operation_id, attempt=2)
+    with db.connect() as connection:
+        assert (
+            connection.execute(
+                select(project_storage_reservations.c.state).where(
+                    project_storage_reservations.c.operation_id == str(operation_id)
+                )
+            ).scalar_one()
+            == "committed"
+        )
+        assert connection.execute(
+            select(application_operations.c.output_asset_ids).where(
+                application_operations.c.id == operation_id
+            )
+        ).scalar_one() == [str(result["output_asset_id"])]
+    assert len(list(output_root.glob("*.parquet"))) == output_count
 
 
 def config(**updates):
