@@ -175,6 +175,13 @@ def create_parser() -> argparse.ArgumentParser:
     api.add_argument("--query", required=True, type=Path)
     api.add_argument("--max-pages", type=int, default=100)
     add_json_option(api)
+    preflight = storage_commands.add_parser("s3-preflight", help="check a registered S3 root")
+    preflight.add_argument("--storage-id", required=True, type=UUID)
+    preflight.add_argument("--max-read-bytes", type=int, default=1024 * 1024)
+    preflight.add_argument(
+        "--verify-write", action="store_true", help="explicitly authorize a unique temporary write"
+    )
+    add_json_option(preflight)
     bronze = commands.add_parser("bronze", help="process registered finalized assets")
     bronze.add_argument("--database-config", required=True, type=Path)
     bronze_commands = bronze.add_subparsers(dest="bronze_command", required=True)
@@ -491,6 +498,17 @@ def _storage_command(arguments) -> int:
                 distribution_id=arguments.distribution_id,
                 storage_id=arguments.storage_id,
                 max_bytes=arguments.max_bytes,
+            )
+        elif action == "s3-preflight":
+            from dataris.storage_backends import S3StorageBackend
+
+            with engine.connect() as connection:
+                root = registry.get_storage_root(connection, arguments.storage_id)
+            if root is None or root.storage_type != "object_storage":
+                raise ValueError("Storage ID is not a registered S3 object-storage root")
+            payload = S3StorageBackend(root).preflight(
+                max_read_bytes=arguments.max_read_bytes,
+                verify_write=arguments.verify_write,
             )
         elif action == "acquire-api":
             query = _load_document(arguments.query)

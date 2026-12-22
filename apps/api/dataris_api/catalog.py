@@ -13,7 +13,8 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, exists, func, literal, or_, select, union_all
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from dataris.asset_registry import (
@@ -88,6 +89,34 @@ class DescriptiveMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=4000)
+
+
+class CatalogSearchItem(BaseModel):
+    kind: Literal["sources", "datasets", "assets"]
+    id: UUID
+    name: str
+    description: str | None = None
+    dataset_id: UUID | None = None
+    format: str | None = None
+    layer: str | None = None
+    storage_id: UUID | None = None
+    quality: str | None = None
+    acceptance: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CatalogSearchResponse(BaseModel):
+    items: list[CatalogSearchItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class DescriptiveMetadataResponse(BaseModel):
+    id: UUID
+    name: str
+    description: str | None
+    metadata: dict[str, Any]
 
 
 class Association(BaseModel):
@@ -239,6 +268,192 @@ def catalog_capabilities(workspace_id: UUID, project_id: UUID, request: Request)
             or "project:update" in permissions
             or allowed(connection, actor, "asset:content:read"),
         }
+
+
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/search",
+    response_model=CatalogSearchResponse,
+)
+def search_catalog(
+    workspace_id: UUID,
+    project_id: UUID,
+    request: Request,
+    q: str | None = Query(default=None, max_length=200),
+    source_id: UUID | None = None,
+    dataset_id: UUID | None = None,
+    format: str | None = Query(default=None, max_length=255),
+    layer: str | None = Query(default=None, max_length=64),
+    storage_id: UUID | None = None,
+    quality: str | None = Query(default=None, max_length=64),
+    acceptance: str | None = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
+):
+    """Search the current project's canonical sources, datasets, and registered assets."""
+    actor = request.state.session["user_id"]
+    visible_datasets = select(project_datasets.c.dataset_id).where(
+        project_datasets.c.project_id == project_id, project_datasets.c.enabled.is_(True)
+    )
+    visible_sources = select(project_sources.c.source_id).where(
+        project_sources.c.project_id == project_id, project_sources.c.enabled.is_(True)
+    )
+    pattern = f"%{q}%" if q else None
+    source_search = select(
+        literal("sources").label("kind"),
+        sources.c.id,
+        sources.c.name,
+        sources.c.description,
+        literal(None, type_=PG_UUID(as_uuid=True)).label("dataset_id"),
+        literal(None, type_=String).label("format"),
+        literal(None, type_=String).label("layer"),
+        literal(None, type_=PG_UUID(as_uuid=True)).label("storage_id"),
+        literal(None, type_=String).label("quality"),
+        literal(None, type_=String).label("acceptance"),
+        sources.c.metadata.label("metadata"),
+    ).where(sources.c.id.in_(visible_sources))
+    if source_id:
+        source_search = source_search.where(sources.c.id == source_id)
+    dataset_search = select(
+        literal("datasets").label("kind"),
+        datasets.c.id,
+        datasets.c.name,
+        datasets.c.description,
+        literal(None, type_=PG_UUID(as_uuid=True)).label("dataset_id"),
+        literal(None, type_=String).label("format"),
+        literal(None, type_=String).label("layer"),
+        literal(None, type_=PG_UUID(as_uuid=True)).label("storage_id"),
+        literal(None, type_=String).label("quality"),
+        literal(None, type_=String).label("acceptance"),
+        datasets.c.metadata.label("metadata"),
+    ).where(datasets.c.id.in_(visible_datasets))
+    source_dataset_link = (
+        exists(
+            select(1)
+            .select_from(source_datasets)
+            .where(
+                source_datasets.c.dataset_id == datasets.c.id,
+                source_datasets.c.source_id == source_id,
+                sources.c.id.in_(visible_sources),
+            )
+        )
+        if source_id
+        else literal(True)
+    )
+    dataset_search = dataset_search.where(source_dataset_link)
+    asset_query = (
+        select(
+            literal("assets").label("kind"),
+            assets.c.id,
+            func.coalesce(assets.c.original_filename, cast(assets.c.id, String)).label("name"),
+            literal(None, type_=String).label("description"),
+            assets.c.dataset_id,
+            func.coalesce(assets.c.metadata["format"].astext, assets.c.media_type).label("format"),
+            assets.c.metadata["layer"].astext.label("layer"),
+            asset_locations.c.storage_id,
+            literal(None, type_=String).label("quality"),
+            literal(None, type_=String).label("acceptance"),
+            assets.c.metadata.label("metadata"),
+        )
+        .select_from(assets.outerjoin(asset_locations, asset_locations.c.asset_id == assets.c.id))
+        .where(assets.c.dataset_id.in_(visible_datasets), assets.c.state == "finalized")
+    )
+    if source_id:
+        asset_query = asset_query.where(
+            exists(
+                select(1)
+                .select_from(source_datasets)
+                .where(
+                    source_datasets.c.dataset_id == assets.c.dataset_id,
+                    source_datasets.c.source_id == source_id,
+                    source_datasets.c.source_id.in_(visible_sources),
+                )
+            )
+        )
+    if dataset_id:
+        dataset_search = dataset_search.where(datasets.c.id == dataset_id)
+        asset_query = asset_query.where(assets.c.dataset_id == dataset_id)
+    if format:
+        asset_query = asset_query.where(
+            or_(assets.c.metadata["format"].astext.ilike(format), assets.c.media_type.ilike(format))
+        )
+        source_search = source_search.where(literal(False))
+        dataset_search = dataset_search.where(literal(False))
+    if layer:
+        asset_query = asset_query.where(assets.c.metadata["layer"].astext.ilike(layer))
+        source_search = source_search.where(literal(False))
+        dataset_search = dataset_search.where(literal(False))
+    if storage_id:
+        asset_query = asset_query.where(asset_locations.c.storage_id == storage_id)
+        source_search = source_search.where(literal(False))
+        dataset_search = dataset_search.where(literal(False))
+    if quality:
+        asset_query = asset_query.where(
+            exists(
+                select(1)
+                .select_from(processing_executions)
+                .where(
+                    processing_executions.c.asset_id == assets.c.id,
+                    processing_executions.c.stage_outcomes["quality"]["outcome"].astext.ilike(
+                        quality
+                    ),
+                )
+            )
+        )
+        source_search = source_search.where(literal(False))
+        dataset_search = dataset_search.where(literal(False))
+    if acceptance:
+        asset_query = asset_query.where(
+            exists(
+                select(1)
+                .select_from(layer_acceptance_decisions)
+                .where(
+                    layer_acceptance_decisions.c.asset_id == assets.c.id,
+                    layer_acceptance_decisions.c.decision["decision"].astext.ilike(acceptance),
+                )
+            )
+        )
+        source_search = source_search.where(literal(False))
+        dataset_search = dataset_search.where(literal(False))
+    if q:
+        source_search = source_search.where(
+            or_(
+                sources.c.name.ilike(pattern),
+                sources.c.description.ilike(pattern),
+                cast(sources.c.id, String).ilike(pattern),
+                cast(sources.c.metadata, String).ilike(pattern),
+            )
+        )
+        dataset_search = dataset_search.where(
+            or_(
+                datasets.c.name.ilike(pattern),
+                datasets.c.description.ilike(pattern),
+                cast(datasets.c.id, String).ilike(pattern),
+                cast(datasets.c.metadata, String).ilike(pattern),
+            )
+        )
+        asset_query = asset_query.where(
+            or_(
+                assets.c.original_filename.ilike(pattern),
+                assets.c.media_type.ilike(pattern),
+                cast(assets.c.id, String).ilike(pattern),
+                cast(assets.c.metadata, String).ilike(pattern),
+            )
+        )
+    combined = union_all(source_search, dataset_search, asset_query).subquery("catalog_search")
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        total = connection.execute(select(func.count()).select_from(combined)).scalar_one()
+        rows = (
+            connection.execute(
+                select(combined)
+                .order_by(combined.c.kind, combined.c.name, combined.c.id)
+                .limit(limit)
+                .offset(offset)
+            )
+            .mappings()
+            .all()
+        )
+    return {"items": [dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}")
@@ -720,40 +935,65 @@ def asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, request:
     with request.app.state.engine.begin() as connection:
         _authorized_project(connection, actor, workspace_id, project_id)
         _require_asset_content(connection, actor, workspace_id, project_id)
-        visible = connection.execute(
-            select(assets.c.id, assets.c.integrity).where(
-                assets.c.id == asset_id,
-                assets.c.state == "finalized",
-                assets.c.dataset_id.in_(select(project_datasets.c.dataset_id).where(
-                    project_datasets.c.project_id == project_id,
-                    project_datasets.c.enabled.is_(True),
-                )),
+        visible = (
+            connection.execute(
+                select(assets.c.id, assets.c.integrity).where(
+                    assets.c.id == asset_id,
+                    assets.c.state == "finalized",
+                    assets.c.dataset_id.in_(
+                        select(project_datasets.c.dataset_id).where(
+                            project_datasets.c.project_id == project_id,
+                            project_datasets.c.enabled.is_(True),
+                        )
+                    ),
+                )
             )
-        ).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
         if visible is None:
             raise HTTPException(404, "Resource not found")
-        saved = connection.execute(
-            select(processing_executions.c.id, processing_executions.c.status,
-                   processing_executions.c.completed_at, processing_executions.c.result,
-                   processing_executions.c.configuration_identity,
-                   processing_executions.c.fingerprint)
-            .where(processing_executions.c.asset_id == asset_id,
-                   processing_executions.c.status == "succeeded")
-            .order_by(processing_executions.c.completed_at.desc()).limit(1)
-        ).mappings().one_or_none()
+        saved = (
+            connection.execute(
+                select(
+                    processing_executions.c.id,
+                    processing_executions.c.status,
+                    processing_executions.c.completed_at,
+                    processing_executions.c.result,
+                    processing_executions.c.configuration_identity,
+                    processing_executions.c.fingerprint,
+                )
+                .where(
+                    processing_executions.c.asset_id == asset_id,
+                    processing_executions.c.status == "succeeded",
+                )
+                .order_by(processing_executions.c.completed_at.desc())
+                .limit(1)
+            )
+            .mappings()
+            .one_or_none()
+        )
     discovery = saved["result"].get("discovery") if saved else None
     if saved and isinstance(discovery, dict):
         provenance = discovery.get("provenance", {})
-        valid = (provenance.get("asset_id") == str(asset_id)
-                 and provenance.get("checksum") == (visible["integrity"].get("observed_sha256")
-                                                     or visible["integrity"].get("expected_sha256"))
-                 and provenance.get("configuration_identity") == saved["configuration_identity"]
-                 and provenance.get("fingerprint") == saved["fingerprint"])
+        valid = (
+            provenance.get("asset_id") == str(asset_id)
+            and provenance.get("checksum")
+            == (
+                visible["integrity"].get("observed_sha256")
+                or visible["integrity"].get("expected_sha256")
+            )
+            and provenance.get("configuration_identity") == saved["configuration_identity"]
+            and provenance.get("fingerprint") == saved["fingerprint"]
+        )
         if not valid:
             discovery = None
-    return {"execution_id": str(saved["id"]) if saved else None,
-            "completed_at": saved["completed_at"].isoformat() if saved else None,
-            "discovery": discovery, "is_current": discovery is not None}
+    return {
+        "execution_id": str(saved["id"]) if saved else None,
+        "completed_at": saved["completed_at"].isoformat() if saved else None,
+        "discovery": discovery,
+        "is_current": discovery is not None,
+    }
 
 
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile")
@@ -765,23 +1005,36 @@ def run_asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, requ
     with request.app.state.engine.begin() as connection:
         _authorized_project(connection, actor, workspace_id, project_id)
         _require_asset_content(connection, actor, workspace_id, project_id)
-        storage_ids = set(connection.execute(
-            select(project_storage_locations.c.storage_id).where(
-                project_storage_locations.c.project_id == project_id
+        storage_ids = set(
+            connection.execute(
+                select(project_storage_locations.c.storage_id).where(
+                    project_storage_locations.c.project_id == project_id
+                )
+            ).scalars()
+        )
+        visible = (
+            connection.execute(
+                select(assets.c.id, assets.c.integrity).where(
+                    assets.c.id == asset_id,
+                    assets.c.state == "finalized",
+                    assets.c.dataset_id.in_(
+                        select(project_datasets.c.dataset_id).where(
+                            project_datasets.c.project_id == project_id,
+                            project_datasets.c.enabled.is_(True),
+                        )
+                    ),
+                )
             )
-        ).scalars())
-        visible = connection.execute(select(assets.c.id, assets.c.integrity).where(
-            assets.c.id == asset_id, assets.c.state == "finalized",
-            assets.c.dataset_id.in_(select(project_datasets.c.dataset_id).where(
-                project_datasets.c.project_id == project_id,
-                project_datasets.c.enabled.is_(True),
-            )),
-        )).mappings().one_or_none()
+            .mappings()
+            .one_or_none()
+        )
     if visible is None:
         raise HTTPException(404, "Resource not found")
     try:
         result = discover_registered_asset(
-            AssetRegistry(), request.app.state.engine.connect, asset_id=asset_id,
+            AssetRegistry(),
+            request.app.state.engine.connect,
+            asset_id=asset_id,
             allowed_storage_ids=storage_ids,
             temporary_root=materialization_settings()[0],
         )
@@ -798,35 +1051,55 @@ def run_asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, requ
     )
     if not isinstance(checksum, str):
         raise HTTPException(422, "Registered asset checksum is unavailable")
-    fingerprint = hashlib.sha256(json.dumps(
-        {"asset_id": str(asset_id), "checksum": checksum, "configuration": config_digest},
-        sort_keys=True,
-    ).encode()).hexdigest()
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            {"asset_id": str(asset_id), "checksum": checksum, "configuration": config_digest},
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
     execution_id = uuid.uuid4()
-    result["provenance"] = {"asset_id": str(asset_id), "checksum": checksum,
-                            "configuration": config, "configuration_identity": config_digest,
-                            "fingerprint": fingerprint, "completed_at": now.isoformat(),
-                            "coverage": [structure.get("profile", {}).get("scope")
-                                         for structure in result.get("structures", [])]}
+    result["provenance"] = {
+        "asset_id": str(asset_id),
+        "checksum": checksum,
+        "configuration": config,
+        "configuration_identity": config_digest,
+        "fingerprint": fingerprint,
+        "completed_at": now.isoformat(),
+        "coverage": [
+            structure.get("profile", {}).get("scope") for structure in result.get("structures", [])
+        ],
+    }
     with request.app.state.engine.begin() as connection:
-        connection.execute(pg_insert(registry_identities).values(
-            id=execution_id, kind="processing_execution"
-        ))
-        connection.execute(processing_executions.insert().values(
-            id=execution_id, asset_id=asset_id, configuration_identity=config_digest,
-            fingerprint=fingerprint, status="succeeded", application_operation_id=None,
-            application_attempt=None,
-            stage_outcomes={"profiling": {"outcome": result.get("outcome")}},
-            evidence_refs=[], result={"discovery": result}, started_at=now, completed_at=now,
-        ))
+        connection.execute(
+            pg_insert(registry_identities).values(id=execution_id, kind="processing_execution")
+        )
+        connection.execute(
+            processing_executions.insert().values(
+                id=execution_id,
+                asset_id=asset_id,
+                configuration_identity=config_digest,
+                fingerprint=fingerprint,
+                status="succeeded",
+                application_operation_id=None,
+                application_attempt=None,
+                stage_outcomes={"profiling": {"outcome": result.get("outcome")}},
+                evidence_refs=[],
+                result={"discovery": result},
+                started_at=now,
+                completed_at=now,
+            )
+        )
     return result
 
 
 def _require_asset_content(connection, actor: UUID, workspace_id: UUID, project_id: UUID) -> None:
     permissions = scoped_permissions(connection, actor, "project", str(project_id))
     permissions.extend(scoped_permissions(connection, actor, "workspace", str(workspace_id)))
-    if ("asset:content:read" not in permissions and "project:update" not in permissions
-            and not allowed(connection, actor, "asset:content:read")):
+    if (
+        "asset:content:read" not in permissions
+        and "project:update" not in permissions
+        and not allowed(connection, actor, "asset:content:read")
+    ):
         raise HTTPException(403, "Asset content access is not authorized")
 
 
@@ -1477,7 +1750,10 @@ def set_association_state(
     }
 
 
-@router.patch("/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}/{entity_id}")
+@router.patch(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}/{entity_id}",
+    response_model=DescriptiveMetadataResponse,
+)
 def update_entity(
     workspace_id: UUID,
     project_id: UUID,

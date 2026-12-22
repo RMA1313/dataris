@@ -91,6 +91,53 @@ def test_s3_missing_trusted_ca_is_actionable_and_sanitized(monkeypatch) -> None:
         S3StorageBackend(root)
 
 
+def test_s3_preflight_bounds_read_and_verifies_then_cleans_owned_write() -> None:
+    class Body:
+        def __init__(self, value):
+            self.value = value
+
+        def read(self, size=-1):
+            return self.value[:size]
+
+        def close(self):
+            pass
+
+    class Client:
+        exceptions = type("Exceptions", (), {"NoSuchKey": type("NoSuchKey", (Exception,), {})})
+
+        def __init__(self):
+            self.objects = {"project/existing": b"x" * 100}
+            self.deleted = []
+
+        def list_objects_v2(self, **kwargs):
+            assert kwargs["MaxKeys"] == 1
+            return {"Contents": [{"Key": "project/existing"}]}
+
+        def get_object(self, **kwargs):
+            return {"Body": Body(self.objects[kwargs["Key"]])}
+
+        def put_object(self, **kwargs):
+            self.objects[kwargs["Key"]] = kwargs["Body"]
+
+        def delete_object(self, **kwargs):
+            self.deleted.append(kwargs["Key"])
+            del self.objects[kwargs["Key"]]
+
+    root = _object_root()
+    client = Client()
+    result = S3StorageBackend(root, client=client).preflight(max_read_bytes=7, verify_write=True)
+    assert result["bounded_read"]["bytes_read"] == 7
+    assert result["write_verification"]["status"] == "passed"
+    assert len(client.deleted) == 1
+    assert client.deleted[0].startswith("project/.dataris-preflight/")
+    assert set(client.objects) == {"project/existing"}
+
+
+def test_s3_preflight_rejects_unbounded_read_limit() -> None:
+    with pytest.raises(ValueError, match="read limit"):
+        S3StorageBackend(_object_root(), client=object()).preflight(max_read_bytes=0)
+
+
 def test_rclone_storage_contract_is_transfer_only_and_schema_compatible() -> None:
     root = {
         "contract_version": "1.0",

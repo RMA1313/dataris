@@ -1,5 +1,27 @@
 # Source onboarding
 
+## S3 connection onboarding
+
+Register an `object_storage` root through the normal registry bundle after confirming the bucket, region, endpoint, and prefix with its owner. Example (replace every placeholder; keep secrets out of the bundle):
+
+```yaml
+root:
+  uri: s3://<bucket>/<prefix>
+  bucket: <bucket>
+  region: <region>
+  prefix: <prefix>
+  endpoint_url: https://<s3-endpoint>
+  addressing_style: path
+  access_key_environment_variable: DATARIS_S3_ACCESS_KEY
+  secret_key_environment_variable: DATARIS_S3_SECRET_KEY
+  ca_bundle_environment_variable: DATARIS_S3_CA_BUNDLE # omit when system trust is sufficient
+access:
+  read: allowed
+  write: denied
+```
+
+Provide the referenced variables independently in each runtime. Run `dataris storage --database-config <database.yml> s3-preflight --storage-id <storage-uuid>` for read-only credential, TLS, endpoint, prefix-list, and bounded-read checks. Only with explicit write authorization, set `write: allowed` and add `--verify-write`; it uploads and downloads 64 KiB under a UUID prefix, compares independently computed SHA-256 values, and deletes only its created object. The API process and every Airflow worker that accesses S3 need network/DNS/egress to the endpoint, the same credential environment references, and the same CA trust configuration. Database connectivity alone does not provide S3 connectivity.
+
 Use the existing registry configuration bundle and schema. Copy `config/sources/source-onboarding.template.yml`, then fill only facts established by authoritative source documentation. Record canonical publisher/source/dataset identifiers, source terms and redistribution evidence, selected distribution and format, access method, and known release identity. Unknown publication dates or versions remain null; do not infer rights from public accessibility.
 
 Review the source's API/download documentation, rate limits, authentication and terms. Prefer registered distributions with `storage acquire`; use configured API acquisition for paged endpoints and Scrapy discovery only when the distribution is not directly documented. Assess checkpoint suitability from the source's actual cursor or snapshot semantics. Set byte/page/scan limits for the specific pilot. Keep credentials in environment references.

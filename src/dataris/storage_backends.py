@@ -411,6 +411,72 @@ class S3StorageBackend:
             raise StorageAccessError("S3 object changed during integrity verification")
         return FileInspection(digest.hexdigest(), size, datetime.now(UTC))
 
+    def preflight(self, *, max_read_bytes: int = 1024 * 1024, verify_write: bool = False) -> dict:
+        """Check S3 access with bounded reads and optional owned write/read/delete verification."""
+        if max_read_bytes < 1 or max_read_bytes > 16 * 1024 * 1024:
+            raise ValueError("Preflight read limit must be between 1 byte and 16 MiB")
+        if self.configuration.get("access", {}).get("read") != "allowed":
+            raise StorageAccessError("S3 storage is not configured for reads")
+        result = {
+            "credential_resolution": "passed",
+            "tls_trust": "passed",
+            "endpoint_reachability": "passed",
+            "bucket_prefix_access": "passed",
+            "bounded_read": {"status": "passed", "max_bytes": max_read_bytes},
+            "write_verification": "not_requested",
+        }
+        probe_key = f"{self.prefix + '/' if self.prefix else ''}"
+        # List only within the configured prefix and inspect one existing object, if present.
+        try:
+            response = self.client.list_objects_v2(Bucket=self.bucket, Prefix=probe_key, MaxKeys=1)
+            result["bucket_prefix_access"] = "passed"
+            objects = response.get("Contents", [])
+            if objects:
+                key = objects[0]["Key"]
+                body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+                try:
+                    data = body.read(max_read_bytes + 1)
+                finally:
+                    body.close()
+                if len(data) > max_read_bytes:
+                    data = data[:max_read_bytes]
+                result["bounded_read"].update(bytes_read=len(data))
+        except Exception as error:
+            raise StorageAccessError(
+                "S3 endpoint, bucket/prefix, or bounded read check failed"
+            ) from error
+        if verify_write:
+            if self.configuration.get("access", {}).get("write") != "allowed":
+                raise StorageAccessError("S3 storage is not configured for writes")
+            base = f"{probe_key}.dataris-preflight/{uuid4()}"
+            payload = os.urandom(64 * 1024)
+            digest = hashlib.sha256(payload).hexdigest()
+            created: list[str] = []
+            try:
+                for suffix in ("payload",):
+                    key = f"{base}/{suffix}"
+                    self.client.put_object(Bucket=self.bucket, Key=key, Body=payload)
+                    created.append(key)
+                    body = self.client.get_object(Bucket=self.bucket, Key=key)["Body"]
+                    try:
+                        downloaded = body.read(len(payload) + 1)
+                    finally:
+                        body.close()
+                    if hashlib.sha256(downloaded).hexdigest() != digest:
+                        raise StorageAccessError("S3 preflight readback SHA-256 mismatch")
+                result["write_verification"] = {"status": "passed", "sha256": digest}
+            except Exception as error:
+                raise StorageAccessError("S3 write/read verification failed") from error
+            finally:
+                for key in created:
+                    try:
+                        self.client.delete_object(Bucket=self.bucket, Key=key)
+                    except Exception as error:
+                        raise StorageAccessError(
+                            "S3 owned preflight object cleanup failed"
+                        ) from error
+        return result
+
     def write_staged(
         self,
         relative_path: str,

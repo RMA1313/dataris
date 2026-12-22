@@ -244,6 +244,250 @@ def test_registry_projects_remain_canonical_metadata_contract():
     assert "application_workspace_projects" in identity_metadata.tables
 
 
+def test_catalog_search_acceptance_postgres_only(workspace_engine: Engine, tmp_path: Path) -> None:
+    now = datetime.now(UTC)
+    with workspace_engine.begin() as connection:
+        owner = resolve_user(
+            connection, {"iss": "https://id.example", "sub": "catalog-search-owner"}, now
+        )
+        other = resolve_user(
+            connection, {"iss": "https://id.example", "sub": "catalog-search-other"}, now
+        )
+        bootstrap_admin(connection, owner["id"], now)
+        for role_name in (
+            "workspace_owner",
+            "workspace_admin",
+            "project_admin",
+            "project_member",
+            "viewer",
+        ):
+            ensure_role(connection, role_name)
+        raw, csrf, _ = create_session(connection, owner["id"], now, 3600)
+        other_raw, other_csrf, _ = create_session(connection, other["id"], now, 3600)
+
+    app = FastAPI()
+    app.state.engine = workspace_engine
+
+    def authenticate_session(request):
+        selected_user = other if request.cookies.get("dataris_session") == other_raw else owner
+        selected_csrf = other_csrf if selected_user is other else csrf
+        request.state.session = {
+            "user_id": selected_user["id"],
+            "csrf_hash": digest(selected_csrf or ""),
+            "session_id": uuid.uuid4(),
+        }
+
+    app.state.authenticate_session = authenticate_session
+    from dataris_api.catalog import router as catalog_router
+    from dataris_api.main import _csrf_valid
+    from dataris_api.workspaces import router
+
+    app.include_router(router)
+    app.include_router(catalog_router)
+    app.state.csrf_valid = _csrf_valid
+    with TestClient(app, raise_server_exceptions=True) as client:
+        client.cookies.set("dataris_session", raw)
+        client.cookies.set("dataris_csrf", csrf)
+        created_workspace = client.post(
+            "/api/v1/workspaces",
+            json={"name": "Search workspace", "description": ""},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert created_workspace.status_code == 201, created_workspace.text
+        workspace_id = created_workspace.json()["id"]
+        created_project = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects",
+            json={"name": "Search project", "description": ""},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert created_project.status_code == 201, created_project.text
+        project_id = created_project.json()["id"]
+        dataset_ids = [str(uuid.uuid4()) for _ in range(3)]
+        for index, dataset_id in enumerate(dataset_ids):
+            registered = client.post(
+                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets",
+                json={
+                    "document": {
+                        "contract_version": "1.0",
+                        "id": dataset_id,
+                        "kind": "dataset",
+                        "name": f"Survey {index}",
+                        "description": "annual field observations",
+                    }
+                },
+                headers={"X-CSRF-Token": csrf},
+            )
+            assert registered.status_code == 201, registered.text
+            from dataris.registry import datasets
+
+            with workspace_engine.begin() as connection:
+                connection.execute(
+                    update(datasets)
+                    .where(datasets.c.id == uuid.UUID(dataset_id))
+                    .values(metadata={"topic": "hydrology" if index < 2 else "ecology"})
+                )
+
+        from dataris.asset_registry import AssetRegistry
+
+        storage_id = uuid.uuid4()
+        root = tmp_path / "catalog-search-assets"
+        root.mkdir()
+        content = b"year,value\n2024,7\n"
+        (root / "hydrology-observations.csv").write_bytes(content)
+        asset_ids = [uuid.uuid4() for _ in dataset_ids[:2]]
+        with workspace_engine.begin() as connection:
+            registry = AssetRegistry()
+            registry.register_storage_root(
+                connection,
+                {
+                    "contract_version": "1.0",
+                    "storage_id": str(storage_id),
+                    "type": "local_filesystem",
+                    "role": "preserved_data",
+                    "root": {"uri": str(root)},
+                    "access": {"read": "allowed", "write": "denied"},
+                    "capacity": {"minimum_free_bytes": 0},
+                    "availability": "required",
+                },
+            )
+            for index, (dataset_id, asset_id) in enumerate(
+                zip(dataset_ids[:2], asset_ids, strict=True)
+            ):
+                registry.register_asset(
+                    connection,
+                    {
+                        "contract_version": "1.0",
+                        "asset_id": str(asset_id),
+                        "dataset_ref": dataset_id,
+                        "role": "original",
+                        "original_filename": f"hydrology-observations-{index}.csv",
+                        "media_type": "text/csv",
+                        "byte_size": len(content),
+                        "integrity": {
+                            "status": "verified",
+                            "verification_scope": "full_content",
+                            "observed_sha256": hashlib.sha256(content).hexdigest(),
+                            "observed_byte_size": len(content),
+                            "verified_at": now.isoformat(),
+                            "verification_evidence_ref": "synthetic-search-integrity",
+                        },
+                        "provenance_refs": ["synthetic-search-source"],
+                        "relationships": [],
+                        "state": "finalized",
+                    },
+                )
+                registry.register_location(
+                    connection,
+                    {
+                        "contract_version": "1.0",
+                        "location_id": str(uuid.uuid4()),
+                        "asset_ref": str(asset_id),
+                        "storage_ref": str(storage_id),
+                        "relative_path": f"hydrology-observations-{index}.csv",
+                        "availability": "available",
+                        "integrity_status": "verified",
+                        "verification": {
+                            "verified_at": now.isoformat(),
+                            "evidence_ref": "synthetic-search-integrity",
+                            "observed_sha256": hashlib.sha256(content).hexdigest(),
+                            "observed_byte_size": len(content),
+                        },
+                    },
+                )
+
+        base = f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/search"
+        assert client.get(base, params={"q": "Survey 0"}).json()["total"] == 1
+        assert client.get(base, params={"q": "hydrology"}).json()["total"] == 4
+        combined = client.get(
+            base,
+            params={
+                "q": "hydrology",
+                "dataset_id": dataset_ids[0],
+                "format": "text/csv",
+                "storage_id": str(storage_id),
+                "limit": 1,
+            },
+        )
+        assert combined.status_code == 200, combined.text
+        assert combined.json()["total"] == 1
+        assert combined.json()["items"][0]["id"] == str(asset_ids[0])
+        first_page = client.get(base, params={"q": "hydrology", "limit": 1}).json()
+        second_page = client.get(base, params={"q": "hydrology", "limit": 1, "offset": 1}).json()
+        assert first_page["items"][0]["id"] != second_page["items"][0]["id"]
+        assert [row["id"] for row in first_page["items"] + second_page["items"]] == [
+            row["id"]
+            for row in client.get(base, params={"q": "hydrology", "limit": 2}).json()["items"]
+        ]
+
+        from dataris.asset_registry import assets
+
+        with workspace_engine.connect() as connection:
+            technical_before = (
+                connection.execute(
+                    select(
+                        assets.c.id,
+                        assets.c.original_filename,
+                        assets.c.media_type,
+                        assets.c.byte_size,
+                        assets.c.integrity,
+                        assets.c.provenance_refs,
+                        assets.c.metadata,
+                        assets.c.state,
+                    ).where(assets.c.id == asset_ids[0])
+                )
+                .mappings()
+                .one()
+            )
+        updated = client.patch(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_ids[0]}",
+            json={"name": "Updated Survey", "description": "updated descriptive text"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["name"] == "Updated Survey"
+        with workspace_engine.connect() as connection:
+            technical_after = (
+                connection.execute(
+                    select(
+                        assets.c.id,
+                        assets.c.original_filename,
+                        assets.c.media_type,
+                        assets.c.byte_size,
+                        assets.c.integrity,
+                        assets.c.provenance_refs,
+                        assets.c.metadata,
+                        assets.c.state,
+                    ).where(assets.c.id == asset_ids[0])
+                )
+                .mappings()
+                .one()
+            )
+        assert dict(technical_after) == dict(technical_before)
+
+        second_project = client.post(
+            f"/api/v1/workspaces/{workspace_id}/projects",
+            json={"name": "Isolated project", "description": ""},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert second_project.status_code == 201, second_project.text
+        second_project_id = second_project.json()["id"]
+        isolated = client.get(
+            f"/api/v1/workspaces/{workspace_id}/projects/{second_project_id}/catalog/search",
+            params={"q": "Updated Survey"},
+        )
+        assert isolated.status_code == 200
+        assert isolated.json()["total"] == 0
+        client.cookies.set("dataris_session", other_raw)
+        isolated = client.get(base, params={"q": "Updated Survey"})
+        assert isolated.status_code == 404
+        denied_update = client.patch(
+            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_ids[0]}",
+            json={"name": "Unauthorized change"},
+            headers={"X-CSRF-Token": other_csrf},
+        )
+        assert denied_update.status_code == 403
+
+
 @pytest.mark.s3
 def test_authenticated_api_enforces_scope_and_archives_without_deleting(
     workspace_engine: Engine,
