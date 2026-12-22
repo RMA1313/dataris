@@ -37,6 +37,7 @@ from .identity import (
 )
 from .models import HealthResponse, SystemStatusResponse
 from .operations import router as operations_router
+from .pipelines import router as pipelines_router
 from .schedules import router as schedules_router
 from .status import DatabaseReadiness, StatusService
 from .storage import router as storage_router
@@ -164,6 +165,7 @@ def create_app(
     application.include_router(operations_router)
     application.include_router(schedules_router)
     application.include_router(transformations_router)
+    application.include_router(pipelines_router)
     application.include_router(gold_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])

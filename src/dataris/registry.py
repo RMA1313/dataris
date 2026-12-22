@@ -820,6 +820,11 @@ gold_recipe_revisions = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("recipe_id", "revision", name="uq_gold_recipe_revision"),
 )
+Index(
+    "ix_gold_recipe_revisions_recipe",
+    gold_recipe_revisions.c.recipe_id,
+    gold_recipe_revisions.c.revision,
+)
 
 application_operations = Table(
     "application_operations",

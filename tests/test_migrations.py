@@ -40,7 +40,7 @@ def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact()
     revisions = list(scripts.walk_revisions())
     assert revisions
     assert all(len(revision.revision) <= 32 for revision in revisions)
-    assert scripts.get_current_head() == "0034_managed_silver_operations"
+    assert scripts.get_current_head() == "0038_managed_pipeline_runs"
 
 
 class _IsolatedPostgres(tuple):
@@ -399,7 +399,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0034_managed_silver_operations"
+                == "0037_pipeline_definitions"
             )
             for purpose in (
                 "derived_outputs",
@@ -454,7 +454,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0034_managed_silver_operations"
+                == "0037_pipeline_definitions"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -502,6 +502,8 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "acquisition_schedules",
                 "acquisition_schedule_runs",
                 "transformation_recipes",
+                "pipelines",
+                "pipeline_revisions",
                 "application_upload_sessions",
                 "project_storage_policies",
                 "project_storage_locations",
@@ -578,7 +580,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0034_managed_silver_operations"
+            assert revision == "0037_pipeline_definitions"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(

@@ -14,6 +14,7 @@ from authlib.integrations.starlette_client import OAuth
 from authlib.integrations.starlette_client.apps import StarletteOAuth2App
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
@@ -62,6 +63,99 @@ recipes = Table(
     Column("archived_at", DateTime(timezone=True)),
 )
 Index("ix_transformation_recipes_project", recipes.c.project_id, recipes.c.archived_at)
+pipelines = Table(
+    "pipelines",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=True), nullable=False),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String(4000), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("current_revision", Integer, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("updated_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+)
+Index("ix_pipelines_project", pipelines.c.project_id, pipelines.c.archived_at)
+pipeline_revisions = Table(
+    "pipeline_revisions",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "pipeline_id",
+        Uuid(as_uuid=True),
+        ForeignKey("pipelines.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("revision", Integer, nullable=False),
+    Column("definition", JSONB, nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("pipeline_id", "revision", name="uq_pipeline_revision"),
+)
+Index(
+    "ix_pipeline_revisions_pipeline",
+    pipeline_revisions.c.pipeline_id,
+    pipeline_revisions.c.revision,
+)
+pipeline_runs = Table(
+    "pipeline_runs",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "pipeline_id",
+        Uuid(as_uuid=True),
+        ForeignKey("pipelines.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("revision", Integer, nullable=False),
+    Column("plan", JSONB, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("submitted_by", Uuid(as_uuid=True), nullable=False),
+    Column("submission_key", String(128), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("id", "pipeline_id", name="uq_pipeline_run_scope"),
+    UniqueConstraint("pipeline_id", "submission_key", name="uq_pipeline_run_submission_key"),
+    CheckConstraint(
+        "status IN ('queued','running','succeeded','failed','cancelled')",
+        name="ck_pipeline_runs_status",
+    ),
+)
+Index("ix_pipeline_runs_pipeline_created", pipeline_runs.c.pipeline_id, pipeline_runs.c.created_at)
+pipeline_run_nodes = Table(
+    "pipeline_run_nodes",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "run_id",
+        Uuid(as_uuid=True),
+        ForeignKey("pipeline_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("node_id", String(128), nullable=False),
+    Column("node_type", String(64), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("operation_id", Uuid(as_uuid=True), nullable=True),
+    Column("output_asset_ids", JSONB, nullable=False),
+    Column("failure", JSONB, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("run_id", "node_id", name="uq_pipeline_run_node"),
+    CheckConstraint(
+        "status IN ('blocked','pending','queued','running','succeeded','failed','cancelled')",
+        name="ck_pipeline_run_nodes_status",
+    ),
+)
+Index("ix_pipeline_run_nodes_run_status", pipeline_run_nodes.c.run_id, pipeline_run_nodes.c.status)
 users = Table(
     "application_users",
     identity_metadata,
