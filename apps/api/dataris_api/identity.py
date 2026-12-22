@@ -32,10 +32,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from dataris.registry import (
-    projects,
-    registry_identities,
-)
+from dataris.registry import projects, registry_identities
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -89,6 +86,113 @@ pipelines = Table(
     CheckConstraint("status IN ('draft','active','archived')", name="ck_pipelines_status"),
 )
 Index("ix_pipelines_project", pipelines.c.project_id, pipelines.c.archived_at)
+quality_rules = Table(
+    "quality_rules",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String(4000), nullable=False),
+    Column("current_revision", Integer, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("updated_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+    UniqueConstraint("project_id", "name", name="uq_quality_rules_project_name"),
+)
+quality_rule_revisions = Table(
+    "quality_rule_revisions",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "rule_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_rules.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("revision", Integer, nullable=False),
+    Column("rule_type", String(80), nullable=False),
+    Column("scope", String(24), nullable=False),
+    Column("column_name", String(255)),
+    Column("severity", String(16), nullable=False),
+    Column("parameters", JSONB, nullable=False),
+    Column("threshold", JSONB),
+    Column("fingerprint", String(64), nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("rule_id", "revision", name="uq_quality_rule_revision"),
+)
+quality_rule_sets = Table(
+    "quality_rule_sets",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String(4000), nullable=False),
+    Column("current_revision", Integer, nullable=False),
+    Column("enabled", Boolean, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("updated_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("archived_at", DateTime(timezone=True)),
+    UniqueConstraint("project_id", "name", name="uq_quality_rule_sets_project_name"),
+)
+quality_rule_set_revisions = Table(
+    "quality_rule_set_revisions",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "rule_set_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_rule_sets.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("revision", Integer, nullable=False),
+    Column("bindings", JSONB, nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("rule_set_id", "revision", name="uq_quality_rule_set_revision"),
+)
+quality_rule_set_assignments = Table(
+    "quality_rule_set_assignments",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "rule_set_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_rule_sets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("rule_set_revision", Integer, nullable=False),
+    Column("dataset_id", Uuid(as_uuid=True)),
+    Column("asset_id", Uuid(as_uuid=True)),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("rule_set_id", "dataset_id", "asset_id", name="uq_quality_assignment_subject"),
+    CheckConstraint(
+        "(dataset_id IS NULL) <> (asset_id IS NULL)", name="ck_quality_assignment_subject"
+    ),
+)
 pipeline_revisions = Table(
     "pipeline_revisions",
     identity_metadata,

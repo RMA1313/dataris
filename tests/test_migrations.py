@@ -40,7 +40,7 @@ def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact()
     revisions = list(scripts.walk_revisions())
     assert revisions
     assert all(len(revision.revision) <= 32 for revision in revisions)
-    assert scripts.get_current_head() == "0038_managed_pipeline_runs"
+    assert scripts.get_current_head() == "0039_quality_rule_management"
 
 
 class _IsolatedPostgres(tuple):
@@ -399,7 +399,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0038_managed_pipeline_runs"
+                == "0039_quality_rule_management"
             )
             for purpose in (
                 "derived_outputs",
@@ -454,7 +454,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0038_managed_pipeline_runs"
+                == "0039_quality_rule_management"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -507,6 +507,11 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "gold_recipe_revisions",
                 "pipeline_runs",
                 "pipeline_run_nodes",
+                "quality_rules",
+                "quality_rule_revisions",
+                "quality_rule_sets",
+                "quality_rule_set_revisions",
+                "quality_rule_set_assignments",
                 "application_upload_sessions",
                 "project_storage_policies",
                 "project_storage_locations",
@@ -583,7 +588,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0038_managed_pipeline_runs"
+            assert revision == "0039_quality_rule_management"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -673,7 +678,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 55
+            assert rows == 60
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

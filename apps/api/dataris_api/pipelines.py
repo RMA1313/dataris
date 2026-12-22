@@ -48,7 +48,9 @@ def _update_run_status(connection: Any, run_id: uuid.UUID, now: datetime) -> str
         "failed"
         if "failed" in states or "blocked" in states
         else "cancelled"
-        if states and all(item == "cancelled" for item in states)
+        if states
+        and all(item in {"cancelled", "succeeded", "blocked"} for item in states)
+        and "cancelled" in states
         else "succeeded"
         if states and all(item == "succeeded" for item in states)
         else "running"
@@ -87,6 +89,34 @@ def refresh_readiness(connection_factory: Any, run_id: uuid.UUID) -> dict[str, A
         )
         state = {row["node_id"]: row for row in rows}
         changed = []
+        # Reconcile durable operation settlements before evaluating dependencies.
+        for node_id, node in state.items():
+            if node["status"] != "running" or node["operation_id"] is None:
+                continue
+            operation = (
+                connection.execute(
+                    select(application_operations).where(
+                        application_operations.c.id == node["operation_id"]
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if operation is None or operation["status"] not in {"succeeded", "failed", "cancelled"}:
+                continue
+            values = {
+                "status": operation["status"],
+                "output_asset_ids": operation["output_asset_ids"],
+                "failure": operation["failure"],
+                "updated_at": now,
+            }
+            connection.execute(
+                update(pipeline_run_nodes)
+                .where(pipeline_run_nodes.c.id == node["id"])
+                .values(**values)
+            )
+            node.update(values)
+            changed.append((node_id, operation["status"]))
         for node_id, dependencies in run["plan"]["dependencies"].items():
             node = state[node_id]
             if node["status"] != "pending":
@@ -202,6 +232,7 @@ def _create_managed_operation(connection_factory: Any, claim: dict[str, Any]) ->
     config: dict[str, Any] = {}
     config_digest = ""
     bindings: list[dict[str, Any]] = []
+    input_sha256: str | None = None
     operation_id = uuid.uuid4()
     project_id, actor = claim["project_id"], claim["submitted_by"]
     attempt_run_id = f"dataris_{operation_id.hex}_attempt_1"
@@ -261,12 +292,13 @@ def _create_managed_operation(connection_factory: Any, claim: dict[str, Any]) ->
             )
             if asset is None or asset["media_type"] != "text/csv":
                 raise ValueError("Silver input must be a registered CSV asset")
+            input_sha256 = asset["integrity"].get("observed_sha256")
             effective = _execution_configuration(config)
             config_digest = _fingerprint(
                 {
                     "configuration": effective,
                     "input_asset_id": inputs[0],
-                    "input_sha256": asset["integrity"].get("observed_sha256"),
+                    "input_sha256": input_sha256,
                     "reference_asset_ids": [],
                 }
             )
@@ -377,7 +409,7 @@ def _create_managed_operation(connection_factory: Any, claim: dict[str, Any]) ->
                 configuration_fingerprint=config_digest,
                 request_configuration={
                     "configuration": config,
-                    "input_sha256": asset["integrity"].get("observed_sha256"),
+                    "input_sha256": input_sha256,
                     "reference_asset_ids": [],
                 },
             )
@@ -523,6 +555,25 @@ class RunSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int | None = Field(default=None, ge=1)
     submission_key: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class PipelineRunNodeView(BaseModel):
+    node_id: str
+    node_type: str
+    status: str
+    operation_id: uuid.UUID | None
+    output_asset_ids: list[str]
+    failure: dict[str, Any]
+    updated_at: datetime
+
+
+class PipelineRunView(BaseModel):
+    id: uuid.UUID
+    pipeline_id: uuid.UUID
+    revision: int
+    status: str
+    created_at: datetime
+    updated_at: datetime
 
 
 CAPABILITIES = {
@@ -1245,7 +1296,7 @@ def list_runs(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request):
             .mappings()
             .all()
         )
-    return {"items": [dict(row) for row in rows]}
+    return {"items": [PipelineRunView.model_validate(dict(row)) for row in rows]}
 
 
 @router.get("/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}")
@@ -1276,4 +1327,158 @@ def get_run(workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, r
             .mappings()
             .all()
         )
-    return {"run": dict(row), "nodes": [dict(node) for node in nodes]}
+    return {
+        "run": PipelineRunView.model_validate(dict(row)),
+        "nodes": [PipelineRunNodeView.model_validate(dict(node)) for node in nodes],
+    }
+
+
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/history")
+def run_history(
+    workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, request: Request
+):
+    _scope(request, workspace_id, project_id)
+    with request.app.state.engine.begin() as connection:
+        run = (
+            connection.execute(
+                select(pipeline_runs)
+                .join(pipelines, pipelines.c.id == pipeline_runs.c.pipeline_id)
+                .where(
+                    pipeline_runs.c.id == run_id,
+                    pipelines.c.project_id == project_id,
+                    pipelines.c.workspace_id == workspace_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if run is None:
+            raise HTTPException(404, "Pipeline run not found")
+        nodes = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(pipeline_run_nodes.c.run_id == run_id)
+                .order_by(pipeline_run_nodes.c.updated_at, pipeline_run_nodes.c.node_id)
+            )
+            .mappings()
+            .all()
+        )
+    return {
+        "run": PipelineRunView.model_validate(dict(run)),
+        "events": [
+            {
+                "node_id": node["node_id"],
+                "status": node["status"],
+                "operation_id": node["operation_id"],
+                "failure": node["failure"],
+                "updated_at": node["updated_at"],
+            }
+            for node in nodes
+        ],
+    }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/cancel")
+def cancel_run(workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, request: Request):
+    actor = _scope(request, workspace_id, project_id, "project:execute")
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    from .operations import request_operation_cancellation
+
+    with request.app.state.engine.begin() as connection:
+        run = (
+            connection.execute(
+                select(pipeline_runs)
+                .join(pipelines, pipelines.c.id == pipeline_runs.c.pipeline_id)
+                .where(
+                    pipeline_runs.c.id == run_id,
+                    pipelines.c.project_id == project_id,
+                    pipelines.c.workspace_id == workspace_id,
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if run is None:
+            raise HTTPException(404, "Pipeline run not found")
+        nodes = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(pipeline_run_nodes.c.run_id == run_id)
+                .with_for_update()
+            )
+            .mappings()
+            .all()
+        )
+        for node in nodes:
+            if node["status"] in {"pending", "queued"}:
+                connection.execute(
+                    update(pipeline_run_nodes)
+                    .where(
+                        pipeline_run_nodes.c.id == node["id"],
+                        pipeline_run_nodes.c.status.in_(("pending", "queued")),
+                    )
+                    .values(status="cancelled", updated_at=datetime.now(UTC))
+                )
+    for node in nodes:
+        if node["status"] == "running" and node["operation_id"]:
+            request_operation_cancellation(workspace_id, project_id, node["operation_id"], request)
+    refresh_readiness(request.app.state.engine.connect, run_id)
+    with request.app.state.engine.begin() as connection:
+        status = _update_run_status(connection, run_id, datetime.now(UTC))
+    return {"run_id": str(run_id), "status": status, "requested_by": actor}
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/retry", status_code=202
+)
+def retry_run(workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, request: Request):
+    _scope(request, workspace_id, project_id, "project:execute")
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.begin() as connection:
+        run = (
+            connection.execute(
+                select(pipeline_runs)
+                .join(pipelines, pipelines.c.id == pipeline_runs.c.pipeline_id)
+                .where(
+                    pipeline_runs.c.id == run_id,
+                    pipelines.c.project_id == project_id,
+                    pipelines.c.workspace_id == workspace_id,
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if run is None:
+            raise HTTPException(404, "Pipeline run not found")
+        if run["status"] not in {"failed", "cancelled"}:
+            raise HTTPException(409, "Only failed or cancelled runs can be retried")
+        connection.execute(
+            update(pipeline_run_nodes)
+            .where(
+                pipeline_run_nodes.c.run_id == run_id,
+                pipeline_run_nodes.c.status.in_(("failed", "blocked", "cancelled")),
+            )
+            .values(
+                status="pending",
+                operation_id=None,
+                output_asset_ids=[],
+                failure={},
+                updated_at=datetime.now(UTC),
+            )
+        )
+        connection.execute(
+            update(pipeline_runs)
+            .where(pipeline_runs.c.id == run_id)
+            .values(status="queued", updated_at=datetime.now(UTC))
+        )
+    result = refresh_readiness(request.app.state.engine.connect, run_id)
+    return {
+        "run_id": str(run_id),
+        "status": result["status"],
+        "changed": result["changed"],
+        "dispatch": "external_execution_gated",
+    }

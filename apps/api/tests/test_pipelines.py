@@ -76,6 +76,9 @@ def pipeline_client():
     from dataris_api.pipelines import router
 
     app.include_router(router)
+    from dataris_api.quality_rules import router as quality_router
+
+    app.include_router(quality_router)
     yield TestClient(app), scoped, workspace, project, actor
     with engine.begin() as connection:
         connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -332,9 +335,7 @@ def test_pipeline_dependency_claim_failure_and_managed_silver_output(
     with client.app.state.engine.begin() as connection:
         connection.execute(
             update(__import__("dataris.registry", fromlist=["assets"]).assets)
-            .where(
-                __import__("dataris.registry", fromlist=["assets"]).assets.c.id == asset.id
-            )
+            .where(__import__("dataris.registry", fromlist=["assets"]).assets.c.id == asset.id)
             .values(media_type="text/csv")
         )
     recipe_id = uuid.uuid4()
@@ -449,3 +450,174 @@ def test_pipeline_dependency_claim_failure_and_managed_silver_output(
         )
         assert node["status"] == "succeeded" and operation["status"] == "succeeded"
         assert output["state"] == "finalized" and output["integrity"]["observed_sha256"]
+
+
+def test_quality_rule_lifecycle_revision_binding_and_dataset_assignment(pipeline_client) -> None:
+    from dataris_api.identity import (
+        quality_rule_revisions,
+        quality_rule_set_assignments,
+        quality_rule_set_revisions,
+    )
+
+    from dataris.registry import datasets, project_datasets
+
+    client, engine, workspace, project, actor = pipeline_client
+    base = f"/api/v1/workspaces/{workspace}/projects/{project}/quality"
+    capability = client.get(f"{base}/capabilities").json()["items"]
+    assert next(item for item in capability if item["id"] == "pattern")["available"] is True
+    assert (
+        next(item for item in capability if item["id"] == "schema_conformity")["available"] is False
+    )
+
+    bad = client.post(
+        f"{base}/rules",
+        json={
+            "name": "bad",
+            "rule_type": "pattern",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {"pattern": "["},
+        },
+    )
+    assert bad.status_code == 422
+    unsupported = client.post(
+        f"{base}/rules",
+        json={
+            "name": "bad-param",
+            "rule_type": "required",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {"sql": "DROP TABLE assets"},
+        },
+    )
+    assert unsupported.status_code == 422
+    created = client.post(
+        f"{base}/rules",
+        json={
+            "name": "Code required",
+            "description": "",
+            "rule_type": "required",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {},
+        },
+    )
+    assert created.status_code == 201, created.text
+    rule_id = uuid.UUID(created.json()["id"])
+    revised = client.put(
+        f"{base}/rules/{rule_id}",
+        json={
+            "name": "Code pattern",
+            "rule_type": "pattern",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {"pattern": "^[A-Z]+$"},
+        },
+    )
+    assert revised.status_code == 200
+    assert len(client.get(f"{base}/rules/{rule_id}/history").json()["items"]) == 2
+
+    rule_set = client.post(
+        f"{base}/rule-sets",
+        json={"name": "Required code", "bindings": [{"rule_id": str(rule_id), "revision": 1}]},
+    )
+    assert rule_set.status_code == 201, rule_set.text
+    set_id = uuid.UUID(rule_set.json()["id"])
+    changed = client.put(
+        f"{base}/rule-sets/{set_id}",
+        json={"name": "Current code", "bindings": [{"rule_id": str(rule_id), "revision": 2}]},
+    )
+    assert changed.status_code == 200
+    with engine.begin() as connection:
+        old_set_revision = (
+            connection.execute(
+                select(quality_rule_set_revisions).where(
+                    quality_rule_set_revisions.c.rule_set_id == set_id,
+                    quality_rule_set_revisions.c.revision == 1,
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert old_set_revision["bindings"] == [{"rule_id": str(rule_id), "revision": 1}]
+        dataset_id = uuid.uuid4()
+        connection.execute(registry_identities.insert().values(id=dataset_id, kind="dataset"))
+        connection.execute(
+            datasets.insert().values(id=dataset_id, name="D", description="", metadata={})
+        )
+        connection.execute(
+            project_datasets.insert().values(
+                project_id=project, dataset_id=dataset_id, enabled=True
+            )
+        )
+    assigned = client.post(f"{base}/rule-sets/{set_id}/assign", params={"dataset_id": dataset_id})
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json()["revision"] == 2
+    with engine.connect() as connection:
+        assert connection.execute(select(quality_rule_set_assignments.c.id)).scalar_one()
+        assert connection.execute(
+            select(quality_rule_revisions.c.revision)
+            .where(quality_rule_revisions.c.rule_id == rule_id)
+            .order_by(quality_rule_revisions.c.revision)
+        ).scalars().all() == [1, 2]
+
+
+def test_quality_rule_set_rejects_cross_project_disabled_archived_and_schema_mismatch(
+    pipeline_client,
+) -> None:
+    from dataris_api.identity import quality_rule_sets
+    from dataris_api.quality_rules import validate_rule_set
+
+    client, engine, workspace, project, _actor = pipeline_client
+    base = f"/api/v1/workspaces/{workspace}/projects/{project}/quality"
+    rule = client.post(
+        f"{base}/rules",
+        json={
+            "name": "Number only",
+            "rule_type": "numeric_range",
+            "scope": "column",
+            "column_name": "amount",
+            "parameters": {"minimum": 1},
+        },
+    )
+    rule_id = uuid.UUID(rule.json()["id"])
+    with engine.begin() as connection:
+        errors = validate_rule_set(
+            engine.connect,
+            project,
+            [{"rule_id": str(rule_id), "revision": 1}],
+            {"fields": [{"name": "amount", "type": "string"}]},
+        )
+    assert any(item["code"] == "schema_type_mismatch" for item in errors)
+    other_project = uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(registry_identities.insert().values(id=other_project, kind="project"))
+        connection.execute(
+            projects.insert().values(id=other_project, name="Other", configuration={})
+        )
+        cross = validate_rule_set(
+            engine.connect, other_project, [{"rule_id": str(rule_id), "revision": 1}]
+        )
+    assert cross[0]["code"] == "rule_revision_unavailable"
+
+    disabled = client.post(
+        f"{base}/rules",
+        json={
+            "name": "Disabled",
+            "rule_type": "required",
+            "scope": "column",
+            "column_name": "x",
+            "parameters": {},
+            "enabled": False,
+        },
+    )
+    check = validate_rule_set(
+        engine.connect, project, [{"rule_id": disabled.json()["id"], "revision": 1}]
+    )
+    assert any(item["code"] == "rule_disabled" for item in check)
+    archived = client.post(f"{base}/rules/{rule_id}/archive")
+    assert archived.status_code == 200
+    missing = validate_rule_set(engine.connect, project, [{"rule_id": str(rule_id), "revision": 1}])
+    assert missing[0]["code"] == "rule_revision_unavailable"
+    with engine.connect() as connection:
+        assert connection.execute(select(quality_rule_sets.c.id)).all() == []
