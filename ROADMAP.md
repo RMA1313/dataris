@@ -6,7 +6,7 @@ Root `compose.yaml` now defines the permanent project `dataris`, including the p
 
 On 2026-12-15, all eight canonical services reached healthy status on Windows Docker Desktop. Setup was repeated; stored credential/realm/password-file hashes remained unchanged and registry identity/count baselines remained intact. A controlled stop/start preserved authenticated Keycloak identity and workspace access. The existing browser acceptance journey passed after restart, and a deep catalog bookmark returned successfully after refresh; a registered permitted asset preview remained available. Airflow history remained accessible. The M13-B recovery set was inspected: all 266 listed file checksums matched; its notes document the quiesced databases, Airflow metadata/logs, and managed storage. No native Linux host was available for live acceptance; portable Compose configuration was validated, but Linux startup is not claimed. Current loopback URL is `http://127.0.0.1:8088/`. The public production profile remains unconfigured; local Keycloak uses `start-dev`.
 
-M15 remains done. M16 implementation work already present in the working tree is preserved and was not continued under R02.
+Current status: M14, M15, M18, and R04/R05 are complete within recorded boundaries. M16 remains in progress; managed-acquisition quota integration and the combined crawl journey are outstanding. M17 remains planned. M19-01 is complete; **M19-02 is next**. M18 managed publication and S3 publication remain gated/deferred to M24-04. Actual Airflow verification runs passed, but operational acceptance of the current application-managed Airflow execution path remains incomplete as recorded below.
 
 ## Historical issue inventory
 
@@ -20,7 +20,7 @@ Use one status per task: `not started`, `in progress`, `blocked`, or `done`. Upd
 
 ## Milestones
 
-Milestones represent logical scope and dependencies, not rigid sequential execution. Start CI, security, testing, and operational safeguards early. Prioritize the first end-to-end acquisition, Bronze, and S3 delivery path. Keep the planning horizon to four months, with minimum infrastructure development and continuous source onboarding and delivery from the earliest practical point.
+Milestones represent logical scope and dependencies, not rigid sequential execution. Statuses below distinguish implemented/verified work from gated operations, deferred acceptance, and planned scope. Current delivery focus is backend-first: complete evidence-backed service/API slices before redesigning the frontend.
 
 | Milestone | Outcome | Status |
 | --- | --- | --- |
@@ -38,12 +38,12 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M11 | Silver Engineering | done |
 | M12 | Gold Engineering | done |
 | M13 | Operational Hardening | done |
-| M14 | Platform Foundation | in progress |
+| M14 | Platform Foundation | done |
 | M15 | Data Catalog | done |
 | M16 | Data Acquisition | in progress |
 | M17 | Engineering Studio | planned |
-| M18 | Quality and Data Products | development complete; managed publication operational acceptance deferred to M24-04 |
-| M19 | Data Intelligence and Lineage | planned |
+| M18 | Quality and Data Products | done within gated publication boundary |
+| M19 | Data Intelligence and Lineage | in progress (M19-01 done; M19-02 next) |
 | M20 | Operations Center | planned |
 | M21 | Team Collaboration | planned |
 | M22 | Data Governance | planned |
@@ -614,6 +614,15 @@ Continuation checkpoint: R04-C1, R04-C2-A, and R04-C2-B are complete within thei
 
 ### M19 — Data Intelligence and Lineage
 
+| Task | Outcome | Status |
+| --- | --- | --- |
+| M19-01 | Quality management, Bronze/Silver/Gold processing and product lifecycle evidence; managed packaging and catalog search; external S3 readiness boundary | done |
+| M19-02 | Implement authorized, evidence-backed lineage traversal and metadata/provenance views over canonical records | next |
+
+**M19-01 verified scope:** Existing quality assessments and acceptance decisions remain authoritative and distinct from execution success. Bronze discovery/profiling, configured Silver transformation and quality, and constrained Gold integration/quality/acceptance are implemented. Pipeline execution records persisted operations, attempts, outputs, cancellation/recovery evidence and quota settlement; synthetic registered Bronze execution and recovery/cancellation paths have actual isolated Airflow LocalExecutor evidence. Product versions, managed package construction/validation, and catalog list/detail/search are implemented. S3-compatible storage operations, staged output finalization, checksum/readback, and disposable RustFS integration establish external S3 readiness for supported storage workflows; they do not establish formal S3 publication.
+
+**Operational gaps retained:** Managed publication submission/dispatch remains gated pending operational acceptance. Managed publication authorization and worker acceptance, and formal S3 publication (including exclusive-writer and integrity/readback evidence), remain deferred to M24-04. Actual Airflow forced-cancellation/recovery verification passed in isolated profiles, but the canonical pilot image/DAG source mismatch and current application-managed execution path still require operational acceptance; do not infer acceptance from service health or verifier-profile evidence. S3 cancellation is observed after an in-flight SDK request returns; immediate interruption of blocked remote calls is unverified. No company bucket or organization-owned S3 endpoint has been exercised; tested RustFS is disposable and does not prove company connectivity. SMB/NFS mount guarantees remain unverified. M16 crawling stays fail-closed and incomplete; managed acquisition quota integration and combined URL/API/crawl browser acceptance remain outstanding.
+
 **Objective:** Present trustworthy metadata, dependencies and lineage to explain how outputs relate to sources and executions.
 
 **Scope:** Authorized lineage traversal over persisted engine identities/evidence; metadata completeness/provenance displays; export or exchange mapping using existing native/PROV/OpenLineage boundaries when useful.
@@ -628,7 +637,7 @@ Continuation checkpoint: R04-C1, R04-C2-A, and R04-C2-B are complete within thei
 
 **Verification:** Graph/reference consistency against persisted records, cross-project leakage tests, representative traversal bounds, exchange conformance where implemented.
 
-**Definition of Done:** Shown relationships are evidence-backed, scope-aware and traceable to authoritative records; no parallel lineage truth is introduced.
+**Definition of Done:** Shown relationships are evidence-backed, scope-aware and traceable to authoritative records; no parallel lineage truth is introduced. Backend/API behavior and authorization are completed and verified before the planned future frontend redesign consumes the contracts.
 
 ### M20 — Operations Center
 
