@@ -16,7 +16,14 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from dataris.asset_registry import StorageRootRecord, asset_locations, assets, storage_roots
+from dataris.asset_registry import (
+    AssetRegistry,
+    StorageRootRecord,
+    asset_locations,
+    assets,
+    storage_roots,
+)
+from dataris.configuration import materialization_settings
 from dataris.discovery import discover_registered_asset
 from dataris.local_storage import resolve_local_path
 from dataris.registry import (
@@ -29,11 +36,11 @@ from dataris.registry import (
     external_identifiers,
     layer_acceptance_decisions,
     processing_executions,
-    registry_identities,
     project_datasets,
     project_sources,
     project_storage_locations,
     publishers,
+    registry_identities,
     source_collectors,
     source_datasets,
     sources,
@@ -774,16 +781,21 @@ def run_asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, requ
         raise HTTPException(404, "Resource not found")
     try:
         result = discover_registered_asset(
-            registry, request.app.state.engine.connect, asset_id=asset_id,
+            AssetRegistry(), request.app.state.engine.connect, asset_id=asset_id,
             allowed_storage_ids=storage_ids,
-            temporary_root=request.app.state.settings.temporary_root,
+            temporary_root=materialization_settings()[0],
         )
     except Exception as error:
-        raise HTTPException(422, "Registered asset could not be profiled") from error
+        detail = str(error).strip() or type(error).__name__
+        raise HTTPException(
+            422, f"Registered asset could not be profiled: {detail[:300]}"
+        ) from error
     now = datetime.now(UTC)
     config = {"kind": "asset_profile", "version": 1}
     config_digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
-    checksum = visible["integrity"].get("observed_sha256") or visible["integrity"].get("expected_sha256")
+    checksum = visible["integrity"].get("observed_sha256") or visible["integrity"].get(
+        "expected_sha256"
+    )
     if not isinstance(checksum, str):
         raise HTTPException(422, "Registered asset checksum is unavailable")
     fingerprint = hashlib.sha256(json.dumps(
@@ -803,7 +815,8 @@ def run_asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, requ
         connection.execute(processing_executions.insert().values(
             id=execution_id, asset_id=asset_id, configuration_identity=config_digest,
             fingerprint=fingerprint, status="succeeded", application_operation_id=None,
-            application_attempt=None, stage_outcomes={"profiling": {"outcome": result.get("outcome")}},
+            application_attempt=None,
+            stage_outcomes={"profiling": {"outcome": result.get("outcome")}},
             evidence_refs=[], result={"discovery": result}, started_at=now, completed_at=now,
         ))
     return result

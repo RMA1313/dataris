@@ -1662,9 +1662,9 @@ def run_cooperative_cancellation(
             )
             if gate_data.returncode == 0:
                 gate_document = json.loads(gate_data.stdout)
-            break
+                break
         time.sleep(0.5)
-    else:
+    if gate_document is None:
         raise RuntimeError("Cooperative cancellation operation did not reach its execution gate")
     first = application_api_request(
         docker, project, "POST", f"{endpoint}/{operation_id}/cancel", fixture

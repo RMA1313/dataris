@@ -286,11 +286,20 @@ class S3StorageBackend:
             if not access_key or not secret_key:
                 raise StorageAccessError("Referenced S3 credentials are unavailable")
             session_options.update(aws_access_key_id=access_key, aws_secret_access_key=secret_key)
+        ca_bundle = details.get("ca_bundle_environment_variable")
+        verify = True
+        if ca_bundle:
+            ca_path = os.environ.get(ca_bundle)
+            if not ca_path or not Path(ca_path).is_file():
+                raise StorageAccessError("Referenced S3 trusted CA bundle is unavailable")
+            verify = ca_path
         session = boto3.Session(**session_options)
         self.client = client or session.client(
             "s3",
             endpoint_url=details.get("endpoint_url"),
+            verify=verify,
             config=Config(
+                s3={"addressing_style": details.get("addressing_style", "auto")},
                 connect_timeout=3,
                 read_timeout=5,
                 retries={"total_max_attempts": 1},

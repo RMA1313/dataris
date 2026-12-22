@@ -61,6 +61,36 @@ def test_s3_prefix_and_asset_key_remain_separate() -> None:
     assert backend.key("nested/data.csv") == "project/nested/data.csv"
 
 
+def test_s3_client_uses_endpoint_addressing_and_trusted_ca(tmp_path, monkeypatch) -> None:
+    ca_bundle = tmp_path / "company-ca.pem"
+    ca_bundle.write_text("synthetic CA bundle", encoding="utf-8")
+    root = _object_root()
+    root.configuration["root"].update(
+        endpoint_url="https://objects.example.invalid",
+        addressing_style="path",
+        ca_bundle_environment_variable="DATARIS_TEST_CA_BUNDLE",
+        access_key_environment_variable="DATARIS_TEST_S3_ACCESS",
+        secret_key_environment_variable="DATARIS_TEST_KEY_VARIABLE",
+    )
+    monkeypatch.setenv("DATARIS_TEST_CA_BUNDLE", str(ca_bundle))
+    monkeypatch.setenv("DATARIS_TEST_S3_ACCESS", "synthetic-access")
+    monkeypatch.setenv("DATARIS_TEST_KEY_VARIABLE", "synthetic-secret")
+    backend = S3StorageBackend(root)
+
+    assert backend.client.meta.endpoint_url == "https://objects.example.invalid"
+    assert backend.client.meta.config.s3["addressing_style"] == "path"
+    assert backend.client._endpoint.http_session._verify == str(ca_bundle)
+
+
+def test_s3_missing_trusted_ca_is_actionable_and_sanitized(monkeypatch) -> None:
+    root = _object_root()
+    root.configuration["root"]["ca_bundle_environment_variable"] = "DATARIS_TEST_CA_BUNDLE"
+    monkeypatch.delenv("DATARIS_TEST_CA_BUNDLE", raising=False)
+
+    with pytest.raises(StorageAccessError, match="trusted CA bundle is unavailable"):
+        S3StorageBackend(root)
+
+
 def test_rclone_storage_contract_is_transfer_only_and_schema_compatible() -> None:
     root = {
         "contract_version": "1.0",

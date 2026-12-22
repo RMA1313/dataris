@@ -62,6 +62,9 @@ services:
       DATARIS_AIRFLOW_API_ORIGIN: http://airflow-api-server:8080
       DATARIS_AIRFLOW_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
       DATARIS_AIRFLOW_PASSWORD_FILE: /run/secrets/airflow-passwords.json
+      DATARIS_S3_ACCESS_KEY: ${DATARIS_S3_ACCESS_KEY:-}
+      DATARIS_S3_SECRET_KEY: ${DATARIS_S3_SECRET_KEY:-}
+      DATARIS_S3_CA_BUNDLE: ${DATARIS_S3_CA_BUNDLE:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -78,6 +81,7 @@ services:
         source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
       - postgres-certificates:/run/certificates:ro
+      - ${DATARIS_S3_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/s3/ca-bundle.pem:ro
       - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/airflow-passwords.json:ro
     read_only: true
     tmpfs:
@@ -135,12 +139,16 @@ services:
       DATARIS_DATABASE_SCHEMA: ${DATARIS_DATABASE_SCHEMA:-public}
       DATARIS_MIGRATION_DATABASE: ${DATARIS_MIGRATION_DATABASE:-${DATARIS_POSTGRES_DB:-dataris}}
       DATARIS_POSTGRES_PASSWORD: ${DATARIS_POSTGRES_PASSWORD:?Set DATARIS_POSTGRES_PASSWORD through the environment or an ignored env file}
+      DATARIS_S3_ACCESS_KEY: ${DATARIS_S3_ACCESS_KEY:-}
+      DATARIS_S3_SECRET_KEY: ${DATARIS_S3_SECRET_KEY:-}
+      DATARIS_S3_CA_BUNDLE: ${DATARIS_S3_CA_BUNDLE:-}
     volumes:
       - type: bind
         source: ${DATARIS_CONFIG_ROOT:?Set DATARIS_CONFIG_ROOT to the existing configuration directory}
         target: /run/config
         read_only: true
       - postgres-certificates:/run/certificates:ro
+      - ${DATARIS_S3_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/s3/ca-bundle.pem:ro
       - type: bind
         source: ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/storage
         target: /var/lib/dataris
@@ -245,6 +253,9 @@ services:
       AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/logs
       AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:-admin}
       DATARIS_DATABASE_CONFIG: /run/config/database.yml
+      DATARIS_S3_ACCESS_KEY: ${DATARIS_S3_ACCESS_KEY:-}
+      DATARIS_S3_SECRET_KEY: ${DATARIS_S3_SECRET_KEY:-}
+      DATARIS_S3_CA_BUNDLE: ${DATARIS_S3_CA_BUNDLE:-}
       DATARIS_MAX_ACQUISITION_BYTES: ${DATARIS_MAX_ACQUISITION_BYTES:-100000000}
       DATARIS_WORKFLOW_DB_PASSWORD: ${DATARIS_WORKFLOW_DB_PASSWORD:?Set DATARIS_WORKFLOW_DB_PASSWORD in the ignored environment file}
       DATARIS_BRONZE_CONFIG: /opt/airflow/config/bronze.json
@@ -260,6 +271,7 @@ services:
       - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-secrets/simple_auth_manager_passwords.json:/run/secrets/simple_auth_manager_passwords.json
       - ${DATARIS_STORAGE_ROOT:?Set DATARIS_STORAGE_ROOT to the retained managed-storage directory}/airflow-logs:/opt/airflow/logs
       - postgres-certificates:/run/certificates:ro
+      - ${DATARIS_S3_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/s3/ca-bundle.pem:ro
     logging: *container-logging
 
   airflow-api-server:

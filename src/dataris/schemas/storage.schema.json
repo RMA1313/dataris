@@ -19,6 +19,8 @@
         "region": {"type": "string", "minLength": 1, "pattern": "\\S"},
         "prefix": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).*$"},
         "endpoint_url": {"type": "string", "format": "uri", "pattern": "^https?://"},
+        "addressing_style": {"enum": ["auto", "path", "virtual"]},
+        "ca_bundle_environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
         "profile": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9_.-]+$"},
         "access_key_environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
         "secret_key_environment_variable": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
