@@ -7,6 +7,8 @@ node_modules/
 __pycache__/
 *.py[cod]
 .cache/
+/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/
+/run-*/
 .hypothesis/
 .pytest_cache/
 .mypy_cache/

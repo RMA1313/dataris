@@ -1,7 +1,7 @@
 # Documentation
 
 - [Architecture](../ARCHITECTURE.md) — system boundaries, contracts, persistence, and design constraints.
-- [Roadmap](../ROADMAP.md) — current milestone state and retained acceptance evidence.
+- [Product and engineering roadmap](../ROADMAP.md) — strategic milestones, backend and frontend sequence, reuse assessment, stable issue backlog, and retained historical acceptance evidence.
 - [Source onboarding](source-onboarding.md) — source, dataset, and distribution registration and acquisition.
 - [First-use demonstration](demonstration.md) — portable procedure for the owned synthetic M13-C workflow.
 - [0.1.0 release notes](releases/0.1.0.md) — proposed initial release scope, evidence, and limits.

@@ -11,6 +11,8 @@ apps/web/artifacts/
 
 # Test and tool caches
 .cache/
+/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/
+/run-*/
 .hypothesis/
 .pytest_cache/
 .mypy_cache/
@@ -58,10 +60,6 @@ airflow/.identity/
 *.key
 *.pem
 *.crt
-
-# Legacy R03 runtime credentials
-/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/dsn.txt
-/.r03-a1-4de4c7348b754a35b5762b5c8f9b685f/tmp/a2-runtime.env
 
 # Editor and operating-system files
 .vscode/
