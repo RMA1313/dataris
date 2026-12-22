@@ -32,13 +32,32 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from dataris.registry import projects, registry_identities
+from dataris.registry import (
+    assets as registry_assets,
+)
+from dataris.registry import (
+    dataset_releases as registry_dataset_releases,
+)
+from dataris.registry import (
+    dataset_snapshots as registry_dataset_snapshots,
+)
+from dataris.registry import (
+    datasets as registry_datasets,
+)
+from dataris.registry import (
+    projects,
+    registry_identities,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
 
 identity_metadata = MetaData()
 registry_identities.to_metadata(identity_metadata)
+registry_assets.to_metadata(identity_metadata)
+registry_datasets.to_metadata(identity_metadata)
+registry_dataset_releases.to_metadata(identity_metadata)
+registry_dataset_snapshots.to_metadata(identity_metadata)
 projects.to_metadata(identity_metadata)
 recipes = Table(
     "transformation_recipes",
@@ -191,6 +210,97 @@ quality_rule_set_assignments = Table(
     UniqueConstraint("rule_set_id", "dataset_id", "asset_id", name="uq_quality_assignment_subject"),
     CheckConstraint(
         "(dataset_id IS NULL) <> (asset_id IS NULL)", name="ck_quality_assignment_subject"
+    ),
+)
+quality_evaluations = Table(
+    "quality_evaluations",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column(
+        "rule_set_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_rule_sets.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("rule_set_revision", Integer, nullable=False),
+    Column("input_checksum", String(64), nullable=False),
+    Column("configuration_fingerprint", String(64), nullable=False),
+    Column("evaluator_version", String(32), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("outcome", String(16), nullable=False),
+    Column("submitted_by", Uuid(as_uuid=True), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("completed_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("status IN ('succeeded','failed')", name="ck_quality_evaluation_status"),
+    CheckConstraint(
+        "outcome IN ('passed','failed','unknown')", name="ck_quality_evaluation_outcome"
+    ),
+)
+quality_evaluation_results = Table(
+    "quality_evaluation_results",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "evaluation_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_evaluations.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("rule_id", Uuid(as_uuid=True), nullable=False),
+    Column("rule_revision", Integer, nullable=False),
+    Column("rule_type", String(80), nullable=False),
+    Column("severity", String(16), nullable=False),
+    Column("outcome", String(16), nullable=False),
+    Column("evaluated_rows", Integer, nullable=False),
+    Column("violation_count", Integer),
+    Column("coverage", String(16), nullable=False),
+    Column("evidence", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint(
+        "evaluation_id", "rule_id", "rule_revision", name="uq_quality_evaluation_rule"
+    ),
+    CheckConstraint(
+        "outcome IN ('passed','failed','unknown','unevaluated')", name="ck_quality_result_outcome"
+    ),
+)
+quality_acceptance_decisions = Table(
+    "quality_acceptance_decisions",
+    identity_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "asset_id", Uuid(as_uuid=True), ForeignKey("assets.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column("asset_checksum", String(64), nullable=False),
+    Column(
+        "evaluation_id",
+        Uuid(as_uuid=True),
+        ForeignKey("quality_evaluations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("policy_ref", String(255), nullable=False),
+    Column("policy_revision", String(128), nullable=False),
+    Column("decision", String(16), nullable=False),
+    Column("reason", String(4000), nullable=False),
+    Column("actor_id", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint(
+        "decision IN ('accepted','rejected','review')", name="ck_quality_acceptance_decision"
     ),
 )
 pipeline_revisions = Table(

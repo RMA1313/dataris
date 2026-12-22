@@ -79,6 +79,15 @@ def pipeline_client():
     from dataris_api.quality_rules import router as quality_router
 
     app.include_router(quality_router)
+    from dataris_api.quality_evaluations import router as evaluations_router
+
+    app.include_router(evaluations_router)
+
+    @app.middleware("http")
+    async def set_session(request, call_next):
+        request.state.session = {"user_id": actor}
+        return await call_next(request)
+
     yield TestClient(app), scoped, workspace, project, actor
     with engine.begin() as connection:
         connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -621,3 +630,384 @@ def test_quality_rule_set_rejects_cross_project_disabled_archived_and_schema_mis
     assert missing[0]["code"] == "rule_revision_unavailable"
     with engine.connect() as connection:
         assert connection.execute(select(quality_rule_sets.c.id)).all() == []
+
+
+def _quality_evaluation_fixture(
+    pipeline_client, tmp_path, content="code\ninvalid\nbad\n", max_scan_rows=1_000_000
+):
+    from dataris.asset_registry import AssetRegistry
+    from dataris.local_storage import register_existing_file
+    from dataris.registry import datasets, project_datasets, registry_identities
+
+    client, engine, workspace, project, _actor = pipeline_client
+    client.app.state.quality_max_scan_rows = max_scan_rows
+    dataset_id, storage_id, asset_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    root = tmp_path / "quality"
+    root.mkdir()
+    source = root / "input.csv"
+    source.write_text(content, encoding="utf-8")
+    registry = AssetRegistry()
+    with engine.begin() as connection:
+        connection.execute(registry_identities.insert().values(id=dataset_id, kind="dataset"))
+        connection.execute(
+            datasets.insert().values(id=dataset_id, name="Quality", description="", metadata={})
+        )
+        connection.execute(
+            project_datasets.insert().values(
+                project_id=project, dataset_id=dataset_id, enabled=True
+            )
+        )
+        registry.register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(storage_id),
+                "type": "local_filesystem",
+                "role": "preserved_data",
+                "root": {"uri": str(root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+    register_existing_file(
+        registry,
+        engine.connect,
+        asset_id=asset_id,
+        dataset_id=dataset_id,
+        storage_id=storage_id,
+        source_path=source,
+        relative_path=source.name,
+        provenance_ref="source-record://quality-test",
+    )
+    base = f"/api/v1/workspaces/{workspace}/projects/{project}/quality"
+    rule = client.post(
+        f"{base}/rules",
+        json={
+            "name": "Code pattern",
+            "rule_type": "pattern",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {"pattern": "^[A-Z]+$"},
+        },
+    )
+    assert rule.status_code == 201, rule.text
+    rule_set = client.post(
+        f"{base}/rule-sets",
+        json={"name": "Codes", "bindings": [{"rule_id": rule.json()["id"], "revision": 1}]},
+    )
+    assert rule_set.status_code == 201, rule_set.text
+    set_id = uuid.UUID(rule_set.json()["id"])
+    assert (
+        client.post(
+            f"{base}/rule-sets/{set_id}/assign", params={"dataset_id": str(dataset_id)}
+        ).status_code
+        == 200
+    )
+    return client, engine, workspace, project, _actor, dataset_id, asset_id, base, rule, set_id
+
+
+def test_quality_evaluation_persists_results_and_bounds_violation_history(
+    pipeline_client, tmp_path
+):
+    from dataris_api.identity import quality_evaluation_results, quality_evaluations
+
+    client, engine, _workspace, _project, _actor, dataset_id, asset_id, base, rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path)
+    )
+    submitted = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    )
+    assert submitted.status_code == 201, submitted.text
+    evaluation_id = uuid.UUID(submitted.json()["id"])
+    assert submitted.json()["outcome"] == "failed", submitted.json()
+    detail = client.get(f"{base}/evaluations/{evaluation_id}")
+    assert detail.status_code == 200
+    result = detail.json()["results"][0]
+    assert result["outcome"] == "failed"
+    assert result["evaluated_rows"] == 2
+    assert result["violation_count"] == 2
+    assert result["coverage"] == "complete"
+    assert len(result["evidence"]) == 2
+    # Revise the rule after evaluation. Historical results retain their pinned revision.
+    violations_page = client.get(
+        f"{base}/evaluations/{evaluation_id}/results/{rule.json()['id']}/violations",
+        params={"limit": 20},
+    )
+    assert violations_page.status_code == 200
+    assert len(violations_page.json()["items"]) == 2
+    assert client.get(f"{base}/datasets/{dataset_id}/summary").status_code == 200
+    assert (
+        client.get(
+            f"{base}/evaluations/{evaluation_id}/results/{uuid.uuid4()}/violations",
+            params={"limit": 20},
+        ).json()["items"]
+        == []
+    )
+    assert (
+        client.get(
+            f"{base}/evaluations/{evaluation_id}/results/{uuid.uuid4()}/violations",
+            params={"limit": 21},
+        ).status_code
+        == 422
+    )
+    with engine.connect() as connection:
+        assert connection.execute(
+            select(quality_evaluations.c.id).where(quality_evaluations.c.id == evaluation_id)
+        ).scalar_one()
+        persisted = (
+            connection.execute(
+                select(quality_evaluation_results).where(
+                    quality_evaluation_results.c.evaluation_id == evaluation_id
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert persisted["evaluated_rows"] == 2
+        assert persisted["violation_count"] == 2
+        assert persisted["coverage"] == "complete"
+
+
+def test_quality_evaluation_history_is_immutable_after_rule_revision(pipeline_client, tmp_path):
+    client, _engine, _workspace, _project, _actor, _dataset, asset_id, base, rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path)
+    )
+    response = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    )
+    evaluation_id = response.json()["id"]
+    before = client.get(f"{base}/evaluations/{evaluation_id}").json()
+    revised = client.put(
+        f"{base}/rules/{rule.json()['id']}",
+        json={
+            "name": "Code pattern revised",
+            "rule_type": "pattern",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {"pattern": "^valid$"},
+        },
+    )
+    assert revised.status_code == 200, revised.text
+    assert client.get(f"{base}/evaluations/{evaluation_id}").json() == before
+    assert before["results"][0]["rule_revision"] == 1
+
+
+def test_quality_evaluation_incomplete_coverage_uses_bounded_scan(pipeline_client, tmp_path):
+    client, engine, _workspace, _project, _actor, _dataset, asset_id, base, rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path, "code\nVALID\nbad\n", 1)
+    )
+    response = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    )
+    assert response.status_code == 201, response.text
+    evaluation_id = response.json()["id"]
+    result = client.get(f"{base}/evaluations/{evaluation_id}").json()["results"][0]
+    assert result["outcome"] == "unknown"
+    assert result["evaluated_rows"] == 1
+    assert result["coverage"] == "incomplete"
+    assert result["violation_count"] is None
+    assert result["evidence"] == []
+    page = client.get(f"{base}/evaluations/{evaluation_id}/results/{rule.json()['id']}/violations")
+    assert page.status_code == 200
+    assert page.json()["items"] == []
+    with engine.connect() as connection:
+        from dataris_api.identity import quality_evaluation_results
+
+        persisted = connection.execute(select(quality_evaluation_results)).mappings().one()
+    assert persisted["evaluated_rows"] == 1
+    assert persisted["coverage"] == "incomplete"
+    assert persisted["evidence"] == result["evidence"]
+
+
+def test_quality_evaluation_rejects_unsupported_rule(pipeline_client):
+    client, _engine, workspace, project, _actor = pipeline_client
+    base = f"/api/v1/workspaces/{workspace}/projects/{project}/quality"
+    response = client.post(
+        f"{base}/rules",
+        json={
+            "name": "Unsupported",
+            "rule_type": "arbitrary_sql",
+            "scope": "column",
+            "column_name": "code",
+            "parameters": {},
+        },
+    )
+    assert response.status_code == 422
+
+
+def test_quality_evaluation_denies_cross_project_submission_and_evidence(pipeline_client, tmp_path):
+    from dataris_api.identity import projects, workspace_projects
+
+    client, engine, workspace, project, actor, _dataset, asset_id, base, rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path)
+    )
+    submitted = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    )
+    evaluation_id = submitted.json()["id"]
+    other_project = uuid.uuid4()
+    other_base = f"/api/v1/workspaces/{workspace}/projects/{other_project}/quality"
+    with engine.begin() as connection:
+        connection.execute(registry_identities.insert().values(id=other_project, kind="project"))
+        connection.execute(
+            projects.insert().values(id=other_project, name="Other", configuration={})
+        )
+        connection.execute(
+            workspace_projects.insert().values(
+                workspace_id=workspace,
+                project_id=other_project,
+                status="active",
+                created_at=datetime.now(UTC),
+            )
+        )
+        assign_scoped_role(
+            connection, actor, "project_admin", "project", str(other_project), datetime.now(UTC)
+        )
+    assert (
+        client.post(
+            f"{other_base}/evaluations",
+            json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+        ).status_code
+        == 404
+    )
+    assert client.get(f"{other_base}/evaluations/{evaluation_id}").status_code == 404
+    assert (
+        client.get(
+            f"{other_base}/evaluations/{evaluation_id}/results/{rule.json()['id']}/violations"
+        ).status_code
+        == 404
+    )
+
+
+def test_incomplete_evaluation_does_not_change_dataset_acceptance_state(pipeline_client, tmp_path):
+    client, _engine, _workspace, _project, _actor, dataset_id, asset_id, base, _rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path, "code\nVALID\nbad\n", 1)
+    )
+    before = client.get(f"{base}/datasets/{dataset_id}/summary").json()
+    response = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    )
+    result = client.get(f"{base}/evaluations/{response.json()['id']}").json()["results"][0]
+    assert result["coverage"] == "incomplete"
+    after = client.get(f"{base}/datasets/{dataset_id}/summary").json()
+    assert before["items"] == []
+    assert len(after["items"]) == 1
+    assert after["items"][0]["outcome"] == "unknown"
+    assert after["exact_dataset_statistics"] is False
+
+
+def test_quality_comparison_comparable_and_incomparable(pipeline_client, tmp_path):
+    client, _engine, _workspace, _project, _actor, _dataset, asset_id, base, _rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path)
+    )
+    first = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    ).json()
+    second = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    ).json()
+    result = client.get(f"{base}/comparisons/{first['id']}/{second['id']}").json()["items"][0]
+    assert result["comparable"] is True and result["change"] == "unchanged"
+    assert client.get(f"{base}/comparisons/{first['id']}/{uuid.uuid4()}").status_code == 404
+
+
+def test_schema_drift_and_acceptance_decision_history(pipeline_client, tmp_path):
+    from dataris_api.identity import quality_acceptance_decisions
+
+    from dataris.asset_registry import assets
+
+    client, engine, workspace, project, _actor, dataset_id, asset_id, base, _rule, set_id = (
+        _quality_evaluation_fixture(pipeline_client, tmp_path, "code\nVALID\n")
+    )
+    evaluated = client.post(
+        f"{base}/evaluations",
+        json={"asset_id": str(asset_id), "rule_set_id": str(set_id), "rule_set_revision": 1},
+    ).json()
+    assert (
+        client.get(f"{base}/acceptance-eligibility/{asset_id}/{evaluated['id']}").json()["eligible"]
+        is True
+    )
+    body = {
+        "asset_id": str(asset_id),
+        "evaluation_id": evaluated["id"],
+        "policy_ref": "policy",
+        "policy_revision": "1",
+        "decision": "accepted",
+        "reason": "reviewed",
+    }
+    created = client.post(f"{base}/acceptance-decisions", json=body)
+    assert created.status_code == 201, created.text
+    decision_id = created.json()["id"]
+    body.update(decision="review", reason="follow-up")
+    assert client.post(f"{base}/acceptance-decisions", json=body).status_code == 201
+    history = client.get(f"{base}/acceptance-decisions", params={"asset_id": str(asset_id)}).json()[
+        "items"
+    ]
+    assert len(history) == 2 and history[-1]["id"] == decision_id
+    other_asset = uuid.uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            assets.update()
+            .where(assets.c.id == asset_id)
+            .values(
+                metadata={
+                    "schema": {
+                        "fields": [
+                            {"name": "old", "type": "string", "nullable": False},
+                            {"name": "code", "type": "string", "nullable": True},
+                        ]
+                    }
+                }
+            )
+        )
+        connection.execute(registry_identities.insert().values(id=other_asset, kind="asset"))
+        connection.execute(
+            assets.insert().values(
+                id=other_asset,
+                dataset_id=dataset_id,
+                role="original",
+                original_filename="other.csv",
+                media_type="text/csv",
+                byte_size=1,
+                integrity={"observed_sha256": "a" * 64},
+                provenance_refs=[],
+                relationships={},
+                state="finalized",
+                metadata={
+                    "schema": {
+                        "fields": [
+                            {"name": "code", "type": "integer", "nullable": False},
+                            {"name": "added", "type": "string"},
+                        ]
+                    }
+                },
+            )
+        )
+    drift = client.get(f"{base}/schema-drift/{asset_id}/{other_asset}").json()["drift"]
+    assert drift["added"] == ["added"] and drift["removed"] == ["old"]
+    assert drift["type_changes"] and drift["nullability_changes"]
+    with engine.connect() as connection:
+        rows = (
+            connection.execute(
+                select(quality_acceptance_decisions).where(
+                    quality_acceptance_decisions.c.asset_id == asset_id
+                )
+            )
+            .mappings()
+            .all()
+        )
+    assert len(rows) == 2 and rows[0]["reason"] == "reviewed"
+    assert (
+        client.get(
+            f"/api/v1/workspaces/{workspace}/projects/{uuid.uuid4()}/quality/schema-drift/{asset_id}/{other_asset}"
+        ).status_code
+        == 404
+    )

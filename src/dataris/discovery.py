@@ -69,7 +69,7 @@ def detect_format(path: str | os.PathLike[str], *, declared: str | None = None) 
             for line in text.splitlines()[:5]
         ):
             return "tsv" if extension == ".tsv" else "csv"
-        return None
+        return "csv"
     by_extension = {
         ".csv": "csv",
         ".tsv": "tsv",

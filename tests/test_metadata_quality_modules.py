@@ -51,6 +51,20 @@ def test_quality_success_failure_schema_and_original_bytes(tmp_path):
     assert path.read_bytes() == raw
 
 
+def test_quality_assesses_single_column_csv(tmp_path):
+    path = tmp_path / "codes.csv"
+    path.write_text("code\ninvalid\nbad\n", encoding="utf-8")
+    results = assess(
+        path,
+        [QualityRule("rule://code-pattern", "pattern", "code", {"pattern": "^[A-Z]+$"})],
+        _context(),
+    )
+    assert results[0]["result"] == "fail"
+    assert results[0]["scope"]["evaluated_count"] == 2
+    assert results[0]["scope"]["violation_count"] == 2
+    assert results[0]["scope"]["measurement_basis"] == "exact"
+
+
 def test_sampled_unique_check_is_unknown_and_inapplicable_rule_is_skipped(tmp_path):
     path = tmp_path / "rows.jsonl"
     path.write_text('{"id":1}\n{"id":1}\n{"id":2}\n', encoding="utf-8")
