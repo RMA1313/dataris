@@ -1479,6 +1479,65 @@ with DAG(
 globals()["dataris_application_gold"] = application_gold_dag
 
 
+def _execute_product_operation(kind: str, **context: Any) -> dict[str, Any]:
+    """Adapt an explicit Airflow product run to the fenced application worker."""
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.product_worker import execute_managed_package, execute_managed_publication
+
+    conf = context["dag_run"].conf
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    worker = execute_managed_package if kind == "package" else execute_managed_publication
+    try:
+        return worker(
+            database.connect, operation_id=UUID(conf["operation_id"]), attempt=int(conf["attempt"])
+        )
+    except Exception as error:
+        raise AirflowException(f"Application {kind} operation failed") from error
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_package",
+    description="Execute persisted product packaging operations",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "package"],
+) as application_package_dag:
+    PythonOperator(
+        task_id="execute_registered_package",
+        python_callable=lambda **context: _execute_product_operation("package", **context),
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_package"] = application_package_dag
+
+with DAG(
+    dag_id="dataris_application_publication",
+    description="Execute persisted local publication operations",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "publication"],
+) as application_publication_dag:
+    PythonOperator(
+        task_id="execute_registered_publication",
+        python_callable=lambda **context: _execute_product_operation("publication", **context),
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_publication"] = application_publication_dag
+
+
 def execute_application_url(**context: Any) -> dict[str, Any]:
     """Run one persisted project URL operation through the registered acquisition engine."""
     import shutil

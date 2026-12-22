@@ -295,6 +295,410 @@ def test_rejects_missing_source_asset(package_assets, tmp_path):
         )
 
 
+def test_managed_package_worker_persists_result_and_fences_duplicate(package_assets, tmp_path):
+    from dataris.product_worker import execute_managed_package
+    from dataris.registry import (
+        application_operations,
+        data_product_versions,
+        data_products,
+        layer_acceptance_decisions,
+        packages,
+        project_storage_policies,
+        project_storage_reservations,
+    )
+
+    engine, _, _, asset_ids, _, _ = package_assets
+    project_id, product_id, version_id = uuid4(), uuid4(), uuid4()
+    storage_id, operation_id = uuid4(), uuid4()
+    package_root = tmp_path / "managed-packages"
+    with engine.begin() as connection:
+        Registry().register_project(
+            connection,
+            {
+                "contract_version": "1.0",
+                "id": str(project_id),
+                "kind": "project",
+                "name": "Managed packaging",
+                "processing_target": "Gold",
+                "enabled": True,
+            },
+        )
+        connection.execute(
+            data_products.insert().values(
+                id=product_id, project_id=project_id, name="p", metadata={}
+            )
+        )
+        AssetRegistry().register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(storage_id),
+                "type": "local_filesystem",
+                "role": "archive",
+                "root": {"uri": str(package_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+        connection.execute(
+            project_storage_policies.insert().values(
+                project_id=project_id, storage_id=storage_id, purpose="packages"
+            )
+        )
+        acceptance_id = uuid4()
+        connection.execute(
+            layer_acceptance_decisions.insert().values(
+                id=acceptance_id,
+                asset_id=asset_ids[0],
+                fingerprint="a" * 64,
+                decision={"decision": "accepted"},
+            )
+        )
+        document = {"purpose": "managed-test", "acceptance_id": str(acceptance_id)}
+        connection.execute(
+            data_product_versions.insert().values(
+                id=version_id,
+                product_ref=product_id,
+                project_id=project_id,
+                version="v1",
+                asset_id=asset_ids[0],
+                acceptance_id=acceptance_id,
+                document=document,
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=uuid4(),
+                kind="package",
+                product_version_id=version_id,
+                output_storage_id=storage_id,
+                request_configuration={
+                    "version_id": str(version_id),
+                    "version": "v1",
+                    "asset_id": str(asset_ids[0]),
+                    "product_ref": str(product_id),
+                    "acceptance_id": str(acceptance_id),
+                    "location": str(package_root),
+                    "document": document,
+                },
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=uuid4(),
+                project_id=project_id,
+                operation_id=str(operation_id),
+                purpose="packages",
+                reserved_bytes=100000,
+                state="active",
+            )
+        )
+    result = execute_managed_package(engine.connect, operation_id=operation_id, attempt=1)
+    assert result["integrity_verified"] is True
+    with engine.begin() as connection:
+        row = (
+            connection.execute(
+                select(application_operations).where(application_operations.c.id == operation_id)
+            )
+            .mappings()
+            .one()
+        )
+        assert row["status"] == "succeeded"
+        assert row["request_configuration"]["result"]["package_id"] == result["package_id"]
+        assert connection.execute(
+            select(packages.c.id).where(packages.c.id == UUID(result["package_id"]))
+        ).scalar_one()
+        reservation = (
+            connection.execute(
+                select(project_storage_reservations).where(
+                    project_storage_reservations.c.operation_id == str(operation_id)
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert reservation["state"] == "released" and reservation["actual_bytes"] is None
+    with pytest.raises(RuntimeError, match="identity or ownership"):
+        execute_managed_package(engine.connect, operation_id=operation_id, attempt=1)
+
+    failed_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            application_operations.insert().values(
+                id=failed_id,
+                project_id=project_id,
+                submitted_by=uuid4(),
+                kind="package",
+                product_version_id=version_id,
+                output_storage_id=storage_id,
+                request_configuration={
+                    "version_id": str(version_id),
+                    "version": "v1",
+                    "asset_id": str(asset_ids[0]),
+                    "product_ref": str(product_id),
+                    "acceptance_id": str(acceptance_id),
+                    "location": str(package_root / "missing-parent"),
+                    "document": document,
+                },
+                airflow_run_id=f"dataris_{failed_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+        connection.execute(
+            project_storage_reservations.insert().values(
+                id=uuid4(),
+                project_id=project_id,
+                operation_id=str(failed_id),
+                purpose="packages",
+                reserved_bytes=100000,
+                state="active",
+            )
+        )
+    with pytest.raises((OSError, RuntimeError), match="source integrity|Package"):
+        execute_managed_package(engine.connect, operation_id=failed_id, attempt=1)
+    with engine.begin() as connection:
+        failed_status = connection.execute(
+            select(application_operations.c.status).where(application_operations.c.id == failed_id)
+        ).scalar_one()
+        failed_reservation = connection.execute(
+            select(project_storage_reservations.c.state).where(
+                project_storage_reservations.c.operation_id == str(failed_id)
+            )
+        ).scalar_one()
+    assert failed_status == "failed" and failed_reservation == "released"
+
+
+def test_managed_publication_worker_completes_and_fences_attempts(package_assets, tmp_path):
+    from dataris.product_worker import execute_managed_package, execute_managed_publication
+    from dataris.registry import (
+        application_operations,
+        data_product_versions,
+        data_products,
+        delivery_attempts,
+        delivery_destinations,
+        delivery_publications,
+        layer_acceptance_decisions,
+        packages,
+        project_datasets,
+    )
+
+    engine, _, _, asset_ids, _, _ = package_assets
+    project_id, product_id, version_id = uuid4(), uuid4(), uuid4()
+    storage_id, package_operation_id, operation_id = uuid4(), uuid4(), uuid4()
+    package_root = tmp_path / "managed-packages"
+    destination_root = tmp_path / "authorized-local-destination"
+    destination_id, acceptance_id = uuid4(), uuid4()
+    source_digest = hashlib.sha256(b"id,value\r\n001,exact\r\n").hexdigest()
+    with engine.begin() as connection:
+        Registry().register_project(
+            connection,
+            {
+                "contract_version": "1.0",
+                "id": str(project_id),
+                "kind": "project",
+                "name": "Managed publication",
+                "processing_target": "Gold",
+                "enabled": True,
+            },
+        )
+        connection.execute(
+            project_datasets.insert().values(project_id=project_id, dataset_id=PACKAGE_DATASET_ID)
+        )
+        connection.execute(
+            data_products.insert().values(
+                id=product_id, project_id=project_id, name="p", metadata={}
+            )
+        )
+        AssetRegistry().register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(storage_id),
+                "type": "local_filesystem",
+                "role": "archive",
+                "root": {"uri": str(package_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+        connection.execute(
+            __import__("dataris.registry", fromlist=["project_storage_policies"])
+            .project_storage_policies.insert()
+            .values(project_id=project_id, storage_id=storage_id, purpose="packages")
+        )
+        connection.execute(
+            layer_acceptance_decisions.insert().values(
+                id=acceptance_id,
+                asset_id=asset_ids[0],
+                fingerprint="b" * 64,
+                decision={
+                    "decision": "accepted",
+                    "subject": {"version": f"sha256:{source_digest}"},
+                },
+            )
+        )
+        document = {"purpose": "managed-publication", "acceptance_id": str(acceptance_id)}
+        connection.execute(
+            data_product_versions.insert().values(
+                id=version_id,
+                product_ref=product_id,
+                project_id=project_id,
+                version="v1",
+                asset_id=asset_ids[0],
+                acceptance_id=acceptance_id,
+                document=document,
+            )
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=package_operation_id,
+                project_id=project_id,
+                submitted_by=uuid4(),
+                kind="package",
+                product_version_id=version_id,
+                output_storage_id=storage_id,
+                request_configuration={
+                    "version_id": str(version_id),
+                    "version": "v1",
+                    "asset_id": str(asset_ids[0]),
+                    "product_ref": str(product_id),
+                    "acceptance_id": str(acceptance_id),
+                    "location": str(package_root),
+                    "document": document,
+                },
+                airflow_run_id=f"dataris_{package_operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+    package_result = execute_managed_package(
+        engine.connect, operation_id=package_operation_id, attempt=1
+    )
+    package_id = UUID(package_result["package_id"])
+    with engine.begin() as connection:
+        package = (
+            connection.execute(select(packages).where(packages.c.id == package_id)).mappings().one()
+        )
+        connection.execute(
+            layer_acceptance_decisions.update()
+            .where(layer_acceptance_decisions.c.id == acceptance_id)
+            .values(
+                decision={"decision": "accepted", "subject": {"version": f"sha256:{source_digest}"}}
+            )
+        )
+        policy = {
+            "redistribution_decision": "permitted",
+            "project_ref": str(project_id),
+            "destination_ref": str(destination_id),
+            "scope": {
+                "datasets": [str(PACKAGE_DATASET_ID)],
+                "layers": ["Gold"],
+                "versions": ["v1"],
+            },
+        }
+        connection.execute(
+            delivery_destinations.insert().values(
+                id=destination_id,
+                project_id=project_id,
+                name="owned-local",
+                destination_type="local_archive",
+                configuration={"uri": destination_root.as_uri()},
+                uri=destination_root.as_uri(),
+                redistribution_policy=policy,
+            )
+        )
+        subject = {
+            "kind": "data_product",
+            "id": str(product_id),
+            "version": "v1",
+            "layer": "Gold",
+            "acceptance_ref": str(acceptance_id),
+        }
+        policy["policy_ref"] = str(uuid4())
+        policy["authorization_ref"] = "urn:test:authorization"
+        policy["redistribution_evidence_ref"] = "urn:test:redistribution"
+        policy["acceptance_ref"] = str(acceptance_id)
+        policy["scope"]["versions"] = [subject["version"]]
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=uuid4(),
+                kind="publication",
+                delivery_destination_id=destination_id,
+                request_configuration={
+                    "package_id": str(package_id),
+                    "subject": subject,
+                    "authorization": {**policy, "scope": policy["scope"]},
+                },
+                airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                status="queued",
+            )
+        )
+    result = execute_managed_publication(engine.connect, operation_id=operation_id, attempt=1)
+    assert result["integrity_verified"] is True
+    published = destination_root / str(project_id) / str(destination_id) / result["publication_id"]
+    assert (published / "COMPLETE.json").is_file()
+    for source in (Path(package["location"]) / "manifest-sha256.txt",):
+        assert (
+            hashlib.sha256(source.read_bytes()).digest()
+            == hashlib.sha256((published / "package" / source.name).read_bytes()).digest()
+        )
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(application_operations.c.status).where(
+                    application_operations.c.id == operation_id
+                )
+            ).scalar_one()
+            == "succeeded"
+        )
+        assert (
+            connection.execute(
+                select(delivery_publications.c.status).where(
+                    delivery_publications.c.id == UUID(result["publication_id"])
+                )
+            ).scalar_one()
+            == "complete"
+        )
+        assert (
+            connection.execute(
+                select(delivery_attempts.c.outcome).where(
+                    delivery_attempts.c.publication_id == UUID(result["publication_id"])
+                )
+            ).scalar_one()
+            == "succeeded"
+        )
+    with pytest.raises(RuntimeError, match="identity or ownership"):
+        execute_managed_publication(engine.connect, operation_id=operation_id, attempt=1)
+    stale_id = uuid4()
+    with engine.begin() as connection:
+        connection.execute(
+            application_operations.insert().values(
+                id=stale_id,
+                project_id=project_id,
+                submitted_by=uuid4(),
+                kind="publication",
+                delivery_destination_id=destination_id,
+                request_configuration={
+                    "package_id": str(package_id),
+                    "subject": subject,
+                    "authorization": {**policy, "scope": policy["scope"]},
+                },
+                airflow_run_id=f"dataris_{stale_id.hex}_attempt_1",
+                status="queued",
+                attempt=1,
+            )
+        )
+    with pytest.raises(RuntimeError, match="identity or ownership"):
+        execute_managed_publication(engine.connect, operation_id=stale_id, attempt=2)
+
+
 def test_delivery_destination_persists_unknown_policy_as_denied(package_assets):
     engine, _, _, _, _, _ = package_assets
     project_id = uuid4()

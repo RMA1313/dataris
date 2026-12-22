@@ -40,7 +40,7 @@ def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact()
     revisions = list(scripts.walk_revisions())
     assert revisions
     assert all(len(revision.revision) <= 32 for revision in revisions)
-    assert scripts.get_current_head() == "0041_data_products"
+    assert scripts.get_current_head() == "0042_managed_product_operations"
 
 
 class _IsolatedPostgres(tuple):
@@ -399,7 +399,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0041_data_products"
+                == "0042_managed_product_operations"
             )
             for purpose in (
                 "derived_outputs",
@@ -454,7 +454,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0041_data_products"
+                == "0042_managed_product_operations"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -592,7 +592,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0041_data_products"
+            assert revision == "0042_managed_product_operations"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(

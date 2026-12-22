@@ -848,6 +848,16 @@ application_operations = Table(
     Column("source_id", Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT")),
     Column("dataset_id", Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT")),
     Column(
+        "product_version_id",
+        Uuid(as_uuid=True),
+        ForeignKey("data_product_versions.id", ondelete="RESTRICT"),
+    ),
+    Column(
+        "delivery_destination_id",
+        Uuid(as_uuid=True),
+        ForeignKey("delivery_destinations.id", ondelete="RESTRICT"),
+    ),
+    Column(
         "input_asset_id",
         Uuid(as_uuid=True),
         ForeignKey("assets.id", ondelete="RESTRICT"),
@@ -879,7 +889,7 @@ application_operations = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
-        "kind IN ('bronze','url','api','crawl','silver','gold')",
+        "kind IN ('bronze','url','api','crawl','silver','gold','package','publication')",
         name="ck_application_operations_kind",
     ),
     CheckConstraint(

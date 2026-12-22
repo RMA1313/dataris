@@ -14,10 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import insert, select, update
 
 from dataris.asset_registry import AssetRegistry, assets, storage_roots
-from dataris.packaging import PackageError, build_package, validate_package
+from dataris.packaging import PackageError, validate_package
 from dataris.products import get_product_version, register_product_version
-from dataris.publication import PublicationError, publish_package
 from dataris.registry import (
+    application_operations,
     data_product_versions,
     data_products,
     delivery_attempts,
@@ -27,6 +27,7 @@ from dataris.registry import (
     packages,
     project_datasets,
     project_storage_policies,
+    project_storage_quotas,
 )
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
@@ -247,14 +248,20 @@ def versions(workspace_id: UUID, project_id: UUID, product_id: UUID, request: Re
 @router.post("/workspaces/{workspace_id}/projects/{project_id}/packages", status_code=202)
 def submit_package(workspace_id: UUID, project_id: UUID, body: PackageSubmit, request: Request):
     actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    operation_id = uuid.uuid4()
+    run_id = f"dataris_{operation_id.hex}_attempt_1"
     with request.app.state.engine.begin() as connection:
         _authorized_project(connection, actor, workspace_id, project_id, "project:execute")
         version = (
             connection.execute(
-                select(data_product_versions).where(
+                select(data_product_versions)
+                .where(
                     data_product_versions.c.project_id == project_id,
                     data_product_versions.c.version == body.version,
-                ).with_for_update()
+                )
+                .with_for_update()
             )
             .mappings()
             .one_or_none()
@@ -297,66 +304,50 @@ def submit_package(workspace_id: UUID, project_id: UUID, body: PackageSubmit, re
             raise HTTPException(
                 409, "Configured package storage is not a supported local destination"
             )
-    try:
-        result = build_package(
-            AssetRegistry(),
-            request.app.state.engine.connect,
-            asset_ids=[version["asset_id"]],
-            destination_root=Path(location),
-            package_metadata={
-                "name": version["document"].get("purpose", "data-product"),
-                "title": version["document"].get("purpose", "Data product"),
-            },
-        )
-        manifest_path = result.path / "manifest-sha256.txt"
-        manifest_hash = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
-        validation = validate_package(result.path, expected_fingerprint=result.fingerprint)
-    except (PackageError, OSError, ValueError) as error:
-        raise HTTPException(422, str(error)) from error
-    package_id = uuid.uuid5(
-        uuid.NAMESPACE_URL, f"dataris:package:{project_id}:{result.fingerprint}"
-    )
-    with request.app.state.engine.begin() as connection:
-        existing = connection.execute(
-            select(packages.c.id).where(
-                packages.c.fingerprint == result.fingerprint,
+        quota = connection.execute(
+            select(project_storage_quotas.c.operation_limit_bytes).where(
+                project_storage_quotas.c.project_id == project_id
             )
         ).scalar_one_or_none()
-        if existing is not None:
-            prior = connection.execute(
-                select(packages).where(packages.c.id == existing)
-            ).mappings().one()
-            if prior["project_id"] != project_id:
-                raise HTTPException(409, "Package fingerprint is registered to another project")
-            if prior["manifest_sha256"] != manifest_hash or prior["location"] != str(result.path):
-                raise HTTPException(409, "Existing package identity conflicts with generated package")
-        if existing is None:
-            connection.execute(
-                insert(packages).values(
-                    id=package_id,
-                    fingerprint=result.fingerprint,
-                    project_id=project_id,
-                    subject={
-                        "kind": "data_product",
-                        "id": str(version["product_ref"]),
-                        "version": body.version,
-                        "acceptance_ref": str(version["acceptance_id"]),
-                    },
-                    asset_ids=[str(version["asset_id"])],
-                    location=str(result.path),
-                    manifest_sha256=manifest_hash,
-                    validation=validation,
-                )
+        if quota is None:
+            raise HTTPException(409, "Project storage quota is not configured")
+        from .quotas import reserve
+
+        reserve(connection, project_id, str(operation_id), "packages", quota)
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="package",
+                request_configuration={
+                    "version_id": str(version["id"]),
+                    "version": body.version,
+                    "asset_id": str(version["asset_id"]),
+                    "product_ref": str(version["product_ref"]),
+                    "acceptance_id": str(version["acceptance_id"]),
+                    "location": str(location),
+                    "document": version["document"],
+                },
+                product_version_id=version["id"],
+                output_storage_id=policy,
+                airflow_run_id=run_id,
+                status="queued",
             )
-        else:
-            package_id = existing
+        )
+    from .operations import _airflow_submit
+
+    try:
+        _airflow_submit(request, run_id, operation_id, 1, kind="package")
+    except Exception as error:
+        raise HTTPException(
+            503, "Package operation is queued; retry dispatch from its operation record"
+        ) from error
     return {
-        "id": str(package_id),
-        "status": "complete",
-        "fingerprint": result.fingerprint,
-        "manifest_sha256": manifest_hash,
-        "integrity_verified": True,
-        "reused": result.reused,
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": run_id,
     }
 
 
@@ -397,9 +388,19 @@ def package_status(workspace_id: UUID, project_id: UUID, package_id: UUID, reque
 def submit_publication(
     workspace_id: UUID, project_id: UUID, body: PublishRequest, request: Request
 ):
+    raise HTTPException(
+        503,
+        detail={
+            "code": "managed_publication_not_operationally_accepted",
+            "message": "Managed publication is disabled until operational acceptance.",
+        },
+    )
+    # Retained below as the implementation to restore after M24-04 acceptance.
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
         raise HTTPException(403, "CSRF validation failed")
+    operation_id = uuid.uuid4()
+    run_id = f"dataris_{operation_id.hex}_attempt_1"
     with request.app.state.engine.begin() as connection:
         _authorized_project(connection, actor, workspace_id, project_id, "project:execute")
         package = (
@@ -427,7 +428,12 @@ def submit_publication(
             validate_package(Path(package["location"]), expected_fingerprint=package["fingerprint"])
         except (PackageError, OSError) as error:
             raise HTTPException(409, "Stored package integrity verification failed") from error
-        if hashlib.sha256((Path(package["location"]) / "manifest-sha256.txt").read_bytes()).hexdigest() != package["manifest_sha256"]:
+        if (
+            hashlib.sha256(
+                (Path(package["location"]) / "manifest-sha256.txt").read_bytes()
+            ).hexdigest()
+            != package["manifest_sha256"]
+        ):
             raise HTTPException(409, "Stored package manifest changed")
         if destination["destination_type"] != "local_archive":
             raise HTTPException(
@@ -497,54 +503,36 @@ def submit_publication(
             "acceptance_ref": str(document.get("acceptance_id", "")),
             "layer": "Gold",
         }
-    publication_id = uuid.uuid5(
-        uuid.NAMESPACE_URL,
-        f"{project_id}:{body.destination_id}:{subject['id']}:{subject['version']}:{package['fingerprint']}",
-    )
-    attempt_id = uuid.uuid4()
-    try:
-        result = publish_package(
-            Path(package["location"]),
-            destination["uri"],
-            project_ref=project_id,
-            destination_ref=body.destination_id,
-            subject=subject,
-            authorization=authorization,
-            publication_id=publication_id,
-            attempt_id=attempt_id,
-        )
-    except PublicationError as error:
-        raise HTTPException(409, str(error)) from error
-    with request.app.state.engine.begin() as connection:
-        existing = connection.execute(
-            select(delivery_publications.c.id).where(delivery_publications.c.id == publication_id)
-        ).scalar_one_or_none()
-        values = {
-            "package_id": body.package_id,
-            "project_id": project_id,
-            "destination_id": body.destination_id,
-            "destination_configuration": destination["configuration"],
-            "subject": subject,
-            "destination": result.destination,
-            "status": "complete",
-            "evidence": result.evidence,
-        }
-        if existing is None:
-            connection.execute(insert(delivery_publications).values(id=publication_id, **values))
         connection.execute(
-            insert(delivery_attempts).values(
-                id=attempt_id,
-                publication_id=publication_id,
-                outcome=result.outcome,
-                evidence=result.evidence,
-                completed_at=datetime.now(UTC),
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="publication",
+                request_configuration={
+                    "package_id": str(body.package_id),
+                    "destination_id": str(body.destination_id),
+                    "subject": subject,
+                    "authorization": authorization,
+                },
+                delivery_destination_id=body.destination_id,
+                airflow_run_id=run_id,
+                status="queued",
             )
         )
+    from .operations import _airflow_submit
+
+    try:
+        _airflow_submit(request, run_id, operation_id, 1, kind="publication")
+    except Exception as error:
+        raise HTTPException(
+            503, "Publication operation is queued; retry dispatch from its operation record"
+        ) from error
     return {
-        "publication_id": str(publication_id),
-        "attempt_id": str(attempt_id),
-        "status": result.outcome,
-        "integrity_verified": result.integrity_verified,
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": run_id,
     }
 
 

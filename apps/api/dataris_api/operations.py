@@ -774,6 +774,7 @@ def _operation_dag_id(kind: str) -> str:
         "bronze": "dataris_application_bronze",
         "silver": "dataris_application_silver",
         "gold": "dataris_application_gold",
+        "package": "dataris_application_package",
         "url": "dataris_application_url",
         "api": "dataris_application_api",
         "crawl": "dataris_application_crawl",
@@ -1112,6 +1113,66 @@ def _reference_assets(connection, project_id: UUID, asset_ids: list[UUID]) -> No
 
 
 def _authorized_worker(connection, operation):
+    if operation["kind"] == "package":
+        from dataris.registry import data_product_versions
+
+        config = operation["request_configuration"] or {}
+        version = (
+            connection.execute(
+                select(data_product_versions).where(
+                    data_product_versions.c.id == operation["product_version_id"],
+                    data_product_versions.c.project_id == operation["project_id"],
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        storage_id = connection.execute(
+            select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == operation["project_id"],
+                project_storage_policies.c.purpose == "packages",
+                project_storage_policies.c.storage_id == operation["output_storage_id"],
+            )
+        ).scalar_one_or_none()
+        if (
+            version is None
+            or version["version"] != config.get("version")
+            or str(version["asset_id"]) != config.get("asset_id")
+            or str(version["acceptance_id"]) != config.get("acceptance_id")
+            or storage_id is None
+        ):
+            raise ValueError("Package version or storage binding changed")
+        _input(connection, operation["project_id"], version["asset_id"])
+        return
+    if operation["kind"] == "publication":
+        from dataris.registry import delivery_destinations, packages
+
+        config = operation["request_configuration"] or {}
+        package = (
+            connection.execute(
+                select(packages).where(
+                    packages.c.id
+                    == UUID(config.get("package_id", "00000000-0000-0000-0000-000000000000")),
+                    packages.c.project_id == operation["project_id"],
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        destination = (
+            connection.execute(
+                select(delivery_destinations).where(
+                    delivery_destinations.c.id == operation["delivery_destination_id"],
+                    delivery_destinations.c.project_id == operation["project_id"],
+                    delivery_destinations.c.destination_type == "local_archive",
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if package is None or destination is None or package["subject"] != config.get("subject"):
+            raise ValueError("Publication package or destination binding changed")
+        return
     if operation["kind"] == "gold":
         from dataris.registry import gold_recipe_revisions
 
@@ -1990,6 +2051,16 @@ def redispatch_operation(
         )
         if operation is None:
             raise HTTPException(409, "Operation is not eligible for dispatch")
+        if operation["kind"] == "publication":
+            raise HTTPException(
+                503,
+                detail={
+                    "code": "managed_publication_not_operationally_accepted",
+                    "message": (
+                        "Managed publication dispatch is disabled until operational acceptance."
+                    ),
+                },
+            )
         if operation["cancellation_requested_at"] is not None or operation["status"] == "cancelled":
             raise HTTPException(409, "Operation cancellation was requested")
         _authorized_worker(connection, operation)

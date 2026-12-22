@@ -42,7 +42,7 @@ Milestones represent logical scope and dependencies, not rigid sequential execut
 | M15 | Data Catalog | done |
 | M16 | Data Acquisition | in progress |
 | M17 | Engineering Studio | planned |
-| M18 | Quality and Data Products | planned |
+| M18 | Quality and Data Products | development complete; managed publication operational acceptance deferred to M24-04 |
 | M19 | Data Intelligence and Lineage | planned |
 | M20 | Operations Center | planned |
 | M21 | Team Collaboration | planned |
@@ -610,7 +610,7 @@ Continuation checkpoint: R04-C1, R04-C2-A, and R04-C2-B are complete within thei
 
 **Verification:** Positive/negative policy integration against real PostgreSQL records, package integrity and retrieval checks, reviewer and delivery UI journeys, no unauthorized publication side effect.
 
-**Definition of Done:** Existing engine decisions remain authoritative, product versions are traceable, and delivery authorization cannot be bypassed by UI/API fields.
+**Definition of Done:** Existing engine decisions remain authoritative, product versions are traceable, and delivery authorization cannot be bypassed by UI/API fields. Development is complete for quality evidence, product versioning, managed packaging, and synchronous authorized local publication. Managed publication submission and dispatch are explicitly gated pending operational acceptance; managed publication authorization, worker acceptance, and S3 publication are deferred to M24-04. S3 publication remains unavailable.
 
 ### M19 — Data Intelligence and Lineage
 
@@ -719,6 +719,8 @@ Continuation checkpoint: R04-C1, R04-C2-A, and R04-C2-B are complete within thei
 **Verification:** FULL verification at closeout, including actual PostgreSQL and migration paths, runtime/package/deployment checks, representative end-to-end authorized data journey, backup/restore drill, accessibility review and platform-specific security checks. Do not hide mandatory infrastructure failures as skips.
 
 **Definition of Done:** Release artifacts and migrations are reproducible, supported upgrade/recovery works on preserved data, critical user journeys and security controls pass, and scope/limitations are explicit in release documentation.
+
+**M24-04 deferred tasks:** Establish and record managed publication authorization acceptance; verify managed publication worker acceptance and operational ownership; complete S3 publication acceptance, including an exclusive writer boundary and integrity/readback evidence. Until these tasks pass, the managed publication API and operation dispatch remain closed.
 
 **C1-C1 recovery update (2026-12-18):** The isolated Airflow 3.4.0 LocalExecutor profile submitted and recovered a registered Bronze operation. The verifier killed the actual Bronze CLI and owning task after Bronze processing and before publication, reloaded the durable attempt owner and unsettled processing execution, reconciled, retried the same operation as attempt 2 on a distinct run/execution, and independently verified one 6,864-byte output (SHA-256 `66d71bd9340da45c61ec85897e95b03cf9338e5c72dcd7d3be6e63d254099154`) plus one quota commitment. Two concurrent recovery calls returned one recovery and one conflict; active/unknown owners were preserved and cross-project recovery returned HTTP 404. The HTTP regression confirms 2 MiB was the last durable offset before termination; its staged size/hash and first resumed Range (`bytes=2097152-`) matched, and final output integrity verified. C1-C01 through C1-C10 acceptance is recorded in `docs/evidence/r04-c1-c2-progress.json`. C1-C07 local and RustFS reconciliation verified dry-run reporting, explicit exact-key cleanup, repeat behavior, retained registered output integrity and unchanged quota semantics. Cancellation, deployment, and final FULL verification remain outside C1; SMB/NFS mount guarantees remain unverified.
 
