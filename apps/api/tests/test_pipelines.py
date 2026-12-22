@@ -7,10 +7,17 @@ from datetime import UTC, datetime
 import pytest
 from dataris_api.authorization import assign_scoped_role
 from dataris_api.identity import identity_metadata, users, workspace_projects, workspaces
-from dataris_api.pipelines import fingerprint, plan, validate_graph
+from dataris_api.pipelines import (
+    claim_node,
+    execute_node,
+    fingerprint,
+    plan,
+    refresh_readiness,
+    validate_graph,
+)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import MetaData, create_engine, select, text
+from sqlalchemy import MetaData, create_engine, select, text, update
 
 from dataris.registry import projects, registry_identities, registry_metadata
 
@@ -27,8 +34,11 @@ def pipeline_client():
     with engine.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     metadata = MetaData()
-    for table in (*registry_metadata.sorted_tables, *identity_metadata.sorted_tables):
+    for table in registry_metadata.sorted_tables:
         table.to_metadata(metadata, schema=schema)
+    for table in identity_metadata.sorted_tables:
+        if table.name not in {item.name for item in registry_metadata.sorted_tables}:
+            table.to_metadata(metadata, schema=schema)
     scoped = engine.execution_options(schema_translate_map={None: schema})
     metadata.create_all(scoped)
     actor, workspace, project = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -228,3 +238,214 @@ def test_pipeline_api_records_unsupported_node_as_blocked(pipeline_client) -> No
     )
     quality = next(item for item in detail.json()["nodes"] if item["node_id"] == "quality")
     assert quality["status"] == "blocked"
+
+
+def test_pipeline_dependency_claim_failure_and_managed_silver_output(
+    pipeline_client, tmp_path, monkeypatch
+):
+    from dataris.asset_registry import AssetRegistry
+    from dataris.local_storage import register_existing_file
+    from dataris.registry import (
+        Registry,
+        application_operations,
+        project_datasets,
+        project_storage_locations,
+        project_storage_policies,
+        project_storage_quotas,
+    )
+
+    client, engine, workspace, project, actor = pipeline_client
+    input_root, output_root = tmp_path / "input", tmp_path / "output"
+    input_root.mkdir()
+    output_root.mkdir()
+    input_file = input_root / "managed.csv"
+    input_file.write_bytes(b"code,value\n00123,4\n")
+    registry = AssetRegistry()
+    dataset_id, input_storage, output_storage = (uuid.uuid4() for _ in range(3))
+    with engine.begin() as connection:
+        registry_service = Registry()
+        registry_service.register(
+            connection,
+            "dataset",
+            {"contract_version": "1.0", "id": str(dataset_id), "kind": "dataset"},
+        )
+        registry.register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(input_storage),
+                "type": "local_filesystem",
+                "role": "preserved_data",
+                "root": {"uri": str(input_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+        registry.register_storage_root(
+            connection,
+            {
+                "contract_version": "1.0",
+                "storage_id": str(output_storage),
+                "type": "local_filesystem",
+                "role": "derived_outputs",
+                "root": {"uri": str(output_root)},
+                "access": {"read": "allowed", "write": "allowed"},
+                "capacity": {"minimum_free_bytes": 0},
+                "availability": "required",
+            },
+        )
+        connection.execute(
+            project_storage_locations.insert().values(project_id=project, storage_id=output_storage)
+        )
+        connection.execute(
+            project_storage_policies.insert().values(
+                project_id=project, purpose="silver_outputs", storage_id=output_storage
+            )
+        )
+        connection.execute(
+            project_storage_quotas.insert().values(
+                project_id=project,
+                quota_bytes=1000000,
+                operation_limit_bytes=500000,
+                temporary_limit_bytes=500000,
+            )
+        )
+        # Use the schema-translated table in the same execution context as the API.
+        from dataris.registry import project_datasets as registered_project_datasets
+
+        connection.execute(
+            registered_project_datasets.insert().values(
+                project_id=project, dataset_id=dataset_id, enabled=True
+            )
+        )
+    asset, *_ = register_existing_file(
+        registry,
+        client.app.state.engine.connect,
+        asset_id=uuid.uuid4(),
+        dataset_id=dataset_id,
+        storage_id=input_storage,
+        source_path=input_file,
+        relative_path=input_file.name,
+        provenance_ref="source-record://pipeline-test",
+    )
+    with client.app.state.engine.begin() as connection:
+        connection.execute(
+            update(__import__("dataris.registry", fromlist=["assets"]).assets)
+            .where(
+                __import__("dataris.registry", fromlist=["assets"]).assets.c.id == asset.id
+            )
+            .values(media_type="text/csv")
+        )
+    recipe_id = uuid.uuid4()
+    config = {
+        "contract_version": "1.0",
+        "kind": "silver_transformation",
+        "columns": [
+            {"source": "code", "name": "code", "type": "string"},
+            {"source": "value", "name": "value", "type": "int64"},
+        ],
+    }
+    import hashlib
+    import json
+
+    digest = hashlib.sha256(
+        json.dumps(config, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    from dataris_api.identity import pipeline_run_nodes, recipes
+
+    now = datetime.now(UTC)
+    with engine.begin() as connection:
+        connection.execute(
+            recipes.insert().values(
+                id=recipe_id,
+                workspace_id=workspace,
+                project_id=project,
+                name="p",
+                description="",
+                configuration=config,
+                fingerprint=digest,
+                revision=1,
+                created_by=actor,
+                updated_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    source = _node("source", "asset.input")
+    source.update(asset_id=str(asset.id), outputs=[{"name": "data", "schema": {"type": "table"}}])
+    transform = _node("silver", "silver.transform")
+    transform.update(recipe_id=str(recipe_id), recipe_revision=1)
+    edge = _edge("link", "source", "silver")
+    definition = {"nodes": [source, transform], "edges": [edge]}
+    base = f"/api/v1/workspaces/{workspace}/projects/{project}/pipelines"
+    from dataris_api.pipelines import _validate_references
+
+    with client.app.state.engine.connect() as connection:
+        authorized_asset = connection.execute(
+            select(__import__("dataris.registry", fromlist=["assets"]).assets.c.id)
+            .join(
+                project_datasets,
+                project_datasets.c.dataset_id
+                == __import__("dataris.registry", fromlist=["assets"]).assets.c.dataset_id,
+            )
+            .where(
+                __import__("dataris.registry", fromlist=["assets"]).assets.c.id == asset.id,
+                project_datasets.c.project_id == project,
+                project_datasets.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        assert authorized_asset == asset.id
+        assert _validate_references(connection, project, definition) == []
+    created = client.post(
+        base, json={"name": "managed", "description": "", "definition": definition}
+    )
+    assert created.status_code == 201, created.text
+    run = client.post(f"{base}/{created.json()['id']}/runs", json={})
+    run_id = uuid.UUID(run.json()["id"])
+    connection_factory = client.app.state.engine.connect
+    assert refresh_readiness(connection_factory, run_id)["changed"] == [("source", "queued")]
+    claim = claim_node(connection_factory, run_id, "source")
+    assert claim and claim["input_asset_ids"] == [str(asset.id)]
+    assert claim_node(connection_factory, run_id, "source") is None
+    with engine.begin() as connection:
+        connection.execute(
+            update(pipeline_run_nodes)
+            .where(pipeline_run_nodes.c.run_id == run_id, pipeline_run_nodes.c.node_id == "source")
+            .values(status="succeeded", output_asset_ids=[str(asset.id)])
+        )
+    assert refresh_readiness(connection_factory, run_id)["changed"] == [("silver", "queued")]
+    result = execute_node(connection_factory, run_id, "silver")
+    assert result and result["status"] == "succeeded"
+    assert len(result["output_asset_ids"]) == 1
+    with engine.connect() as connection:
+        node = (
+            connection.execute(
+                select(pipeline_run_nodes).where(
+                    pipeline_run_nodes.c.run_id == run_id, pipeline_run_nodes.c.node_id == "silver"
+                )
+            )
+            .mappings()
+            .one()
+        )
+        output = (
+            connection.execute(
+                select(__import__("dataris.registry", fromlist=["assets"]).assets).where(
+                    __import__("dataris.registry", fromlist=["assets"]).assets.c.id
+                    == uuid.UUID(node["output_asset_ids"][0])
+                )
+            )
+            .mappings()
+            .one()
+        )
+        operation = (
+            connection.execute(
+                select(application_operations).where(
+                    application_operations.c.id == node["operation_id"]
+                )
+            )
+            .mappings()
+            .one()
+        )
+        assert node["status"] == "succeeded" and operation["status"] == "succeeded"
+        assert output["state"] == "finalized" and output["integrity"]["observed_sha256"]

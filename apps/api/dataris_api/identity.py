@@ -32,7 +32,10 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from dataris.registry import projects, registry_identities
+from dataris.registry import (
+    projects,
+    registry_identities,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
@@ -83,6 +86,7 @@ pipelines = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     Column("archived_at", DateTime(timezone=True)),
+    CheckConstraint("status IN ('draft','active','archived')", name="ck_pipelines_status"),
 )
 Index("ix_pipelines_project", pipelines.c.project_id, pipelines.c.archived_at)
 pipeline_revisions = Table(
@@ -121,7 +125,7 @@ pipeline_runs = Table(
     Column("plan", JSONB, nullable=False),
     Column("status", String(24), nullable=False),
     Column("submitted_by", Uuid(as_uuid=True), nullable=False),
-    Column("submission_key", String(128), nullable=True),
+    Column("submission_key", String(128)),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("id", "pipeline_id", name="uq_pipeline_run_scope"),
@@ -145,7 +149,7 @@ pipeline_run_nodes = Table(
     Column("node_id", String(128), nullable=False),
     Column("node_type", String(64), nullable=False),
     Column("status", String(24), nullable=False),
-    Column("operation_id", Uuid(as_uuid=True), nullable=True),
+    Column("operation_id", Uuid(as_uuid=True)),
     Column("output_asset_ids", JSONB, nullable=False),
     Column("failure", JSONB, nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),

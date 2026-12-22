@@ -10,12 +10,23 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
-from dataris.registry import assets, project_datasets
+from dataris.registry import (
+    application_operations,
+    asset_locations,
+    assets,
+    gold_recipe_revisions,
+    layer_acceptance_decisions,
+    project_datasets,
+    project_storage_policies,
+    project_storage_quotas,
+)
 
 from .catalog import _authorized_project
 from .identity import pipeline_revisions, pipeline_run_nodes, pipeline_runs, pipelines, recipes
+from .quotas import reserve
+from .transformations import _execution_configuration, _fingerprint
 
 router = APIRouter(prefix="/api/v1")
 
@@ -25,6 +36,445 @@ def authenticate_request(request: Request) -> None:
 
 
 router.dependencies.append(Depends(authenticate_request))
+
+
+def _update_run_status(connection: Any, run_id: uuid.UUID, now: datetime) -> str:
+    states = list(
+        connection.execute(
+            select(pipeline_run_nodes.c.status).where(pipeline_run_nodes.c.run_id == run_id)
+        ).scalars()
+    )
+    status = (
+        "failed"
+        if "failed" in states or "blocked" in states
+        else "cancelled"
+        if states and all(item == "cancelled" for item in states)
+        else "succeeded"
+        if states and all(item == "succeeded" for item in states)
+        else "running"
+        if any(item in {"running", "queued", "succeeded"} for item in states)
+        else "queued"
+    )
+    connection.execute(
+        update(pipeline_runs)
+        .where(pipeline_runs.c.id == run_id)
+        .values(status=status, updated_at=now)
+    )
+    return status
+
+
+def refresh_readiness(connection_factory: Any, run_id: uuid.UUID) -> dict[str, Any]:
+    """Promote dependency-satisfied nodes and block nodes with failed prerequisites."""
+    now = datetime.now(UTC)
+    with connection_factory() as connection, connection.begin():
+        run = (
+            connection.execute(
+                select(pipeline_runs).where(pipeline_runs.c.id == run_id).with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if run is None:
+            raise ValueError("Pipeline run not found")
+        rows = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(pipeline_run_nodes.c.run_id == run_id)
+                .with_for_update()
+            )
+            .mappings()
+            .all()
+        )
+        state = {row["node_id"]: row for row in rows}
+        changed = []
+        for node_id, dependencies in run["plan"]["dependencies"].items():
+            node = state[node_id]
+            if node["status"] != "pending":
+                continue
+            deps = [state[item] for item in dependencies]
+            if any(item["status"] in {"failed", "blocked", "cancelled"} for item in deps):
+                connection.execute(
+                    update(pipeline_run_nodes)
+                    .where(pipeline_run_nodes.c.id == node["id"])
+                    .values(
+                        status="blocked", failure={"reason": "prerequisite_failed"}, updated_at=now
+                    )
+                )
+                changed.append((node_id, "blocked"))
+            elif all(item["status"] == "succeeded" for item in deps):
+                connection.execute(
+                    update(pipeline_run_nodes)
+                    .where(pipeline_run_nodes.c.id == node["id"])
+                    .values(status="queued", updated_at=now)
+                )
+                changed.append((node_id, "queued"))
+        status = _update_run_status(connection, run_id, now)
+        return {"status": status, "changed": changed}
+
+
+def claim_node(connection_factory: Any, run_id: uuid.UUID, node_id: str) -> dict[str, Any] | None:
+    """Atomically claim one queued node and return its immutable definition."""
+    now = datetime.now(UTC)
+    with connection_factory() as connection, connection.begin():
+        run = (
+            connection.execute(
+                select(pipeline_runs).where(pipeline_runs.c.id == run_id).with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if run is None:
+            raise ValueError("Pipeline run not found")
+        row = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(
+                    pipeline_run_nodes.c.run_id == run_id, pipeline_run_nodes.c.node_id == node_id
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None or row["status"] != "queued":
+            return None
+        revision = connection.execute(
+            select(pipeline_revisions.c.definition).where(
+                pipeline_revisions.c.pipeline_id == run["pipeline_id"],
+                pipeline_revisions.c.revision == run["revision"],
+            )
+        ).scalar_one()
+        definition = next(node for node in revision["nodes"] if node["id"] == node_id)
+        dependencies = run["plan"]["dependencies"].get(node_id, [])
+        upstream = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(
+                    pipeline_run_nodes.c.run_id == run_id,
+                    pipeline_run_nodes.c.node_id.in_(dependencies),
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .all()
+            if dependencies
+            else []
+        )
+        if len(upstream) != len(dependencies) or any(
+            row["status"] != "succeeded" for row in upstream
+        ):
+            return None
+        inputs = [asset for row in upstream for asset in row["output_asset_ids"]]
+        if definition["type"] == "asset.input":
+            inputs = [str(definition["asset_id"])]
+        updated = connection.execute(
+            update(pipeline_run_nodes)
+            .where(pipeline_run_nodes.c.id == row["id"], pipeline_run_nodes.c.status == "queued")
+            .values(status="running", updated_at=now)
+        )
+        if updated.rowcount != 1:
+            return None
+        connection.execute(
+            update(pipeline_runs)
+            .where(pipeline_runs.c.id == run_id)
+            .values(status="running", updated_at=now)
+        )
+        project_id = connection.execute(
+            select(pipelines.c.project_id).where(pipelines.c.id == run["pipeline_id"])
+        ).scalar_one()
+        return {
+            "run_id": run_id,
+            "node_id": node_id,
+            "definition": definition,
+            "input_asset_ids": inputs,
+            "project_id": project_id,
+            "submitted_by": run["submitted_by"],
+        }
+
+
+def _create_managed_operation(connection_factory: Any, claim: dict[str, Any]) -> uuid.UUID | None:
+    node, inputs = claim["definition"], claim["input_asset_ids"]
+    kind = {"bronze.process": "bronze", "silver.transform": "silver", "gold.integrate": "gold"}.get(
+        node["type"]
+    )
+    if kind is None:
+        return None
+    config: dict[str, Any] = {}
+    config_digest = ""
+    bindings: list[dict[str, Any]] = []
+    operation_id = uuid.uuid4()
+    project_id, actor = claim["project_id"], claim["submitted_by"]
+    attempt_run_id = f"dataris_{operation_id.hex}_attempt_1"
+    with connection_factory() as connection, connection.begin():
+        pipeline_node = (
+            connection.execute(
+                select(pipeline_run_nodes)
+                .where(
+                    pipeline_run_nodes.c.run_id == claim["run_id"],
+                    pipeline_run_nodes.c.node_id == claim["node_id"],
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one()
+        )
+        if pipeline_node["status"] != "running":
+            raise RuntimeError("Pipeline node claim is stale")
+        recipe_id = node.get("recipe_id") or node.get("configuration", {}).get("recipe_id")
+        recipe_revision = node.get("recipe_revision") or node.get("configuration", {}).get(
+            "recipe_revision"
+        )
+        if kind == "bronze":
+            if len(inputs) != 1:
+                raise ValueError("Bronze node requires exactly one input asset")
+            purpose = "bronze_outputs"
+            policy_query = select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == purpose,
+            )
+        elif kind == "silver":
+            if len(inputs) != 1 or recipe_id is None or recipe_revision is None:
+                raise ValueError("Silver node requires one input and an immutable recipe revision")
+            recipe = (
+                connection.execute(
+                    select(recipes).where(
+                        recipes.c.id == uuid.UUID(str(recipe_id)),
+                        recipes.c.project_id == project_id,
+                        recipes.c.revision == int(recipe_revision),
+                        recipes.c.archived_at.is_(None),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if recipe is None:
+                raise ValueError("Silver recipe revision is unavailable")
+            config = dict(recipe["configuration"])
+            asset = (
+                connection.execute(
+                    select(assets.c.integrity, assets.c.media_type).where(
+                        assets.c.id == uuid.UUID(inputs[0]), assets.c.state == "finalized"
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if asset is None or asset["media_type"] != "text/csv":
+                raise ValueError("Silver input must be a registered CSV asset")
+            effective = _execution_configuration(config)
+            config_digest = _fingerprint(
+                {
+                    "configuration": effective,
+                    "input_asset_id": inputs[0],
+                    "input_sha256": asset["integrity"].get("observed_sha256"),
+                    "reference_asset_ids": [],
+                }
+            )
+            purpose = "silver_outputs"
+            policy_query = select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == purpose,
+            )
+        else:
+            if recipe_id is None or recipe_revision is None:
+                raise ValueError("Gold node requires an immutable recipe revision")
+            recipe = (
+                connection.execute(
+                    select(gold_recipe_revisions).where(
+                        gold_recipe_revisions.c.recipe_id == uuid.UUID(str(recipe_id)),
+                        gold_recipe_revisions.c.revision == int(recipe_revision),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if recipe is None:
+                raise ValueError("Gold recipe revision is unavailable")
+            config = recipe["configuration"]
+            expected_inputs = len(config.get("inputs", []))
+            if len(inputs) != expected_inputs or expected_inputs < 2:
+                raise ValueError("Gold recipe inputs are not fully bound")
+            # The managed worker enforces registration, checksums, storage, and Silver acceptance.
+            bindings = []
+            for asset_id in inputs:
+                info = connection.execute(
+                    select(assets.c.integrity)
+                    .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                    .where(
+                        assets.c.id == uuid.UUID(asset_id),
+                        assets.c.state == "finalized",
+                        project_datasets.c.project_id == project_id,
+                        project_datasets.c.enabled.is_(True),
+                    )
+                ).scalar_one_or_none()
+                if info is None or not info.get("observed_sha256"):
+                    raise ValueError("Gold input asset registration or checksum is unavailable")
+                decision = connection.execute(
+                    select(layer_acceptance_decisions.c.decision)
+                    .where(layer_acceptance_decisions.c.asset_id == uuid.UUID(asset_id))
+                    .order_by(layer_acceptance_decisions.c.created_at.desc())
+                ).scalars()
+                accepted = next(
+                    (
+                        item
+                        for item in decision
+                        if item.get("decision") == "accepted" and item.get("layer") == "Silver"
+                    ),
+                    None,
+                )
+                if accepted is None:
+                    raise ValueError("Gold input acceptance requirement is not satisfied")
+                locations = (
+                    connection.execute(
+                        select(asset_locations.c.id, asset_locations.c.storage_id).where(
+                            asset_locations.c.asset_id == uuid.UUID(asset_id),
+                            asset_locations.c.availability == "available",
+                            asset_locations.c.integrity_status == "verified",
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                bindings.append(
+                    {
+                        "asset_id": asset_id,
+                        "sha256": info["observed_sha256"],
+                        "acceptance": accepted,
+                        "locations": [
+                            {"location_id": str(v["id"]), "storage_id": str(v["storage_id"])}
+                            for v in locations
+                        ],
+                    }
+                )
+            config_digest, purpose = recipe["fingerprint"], "gold_outputs"
+            policy_query = select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == purpose,
+            )
+        output_storage_id = connection.execute(policy_query).scalar_one_or_none()
+        quota = connection.execute(
+            select(project_storage_quotas.c.operation_limit_bytes).where(
+                project_storage_quotas.c.project_id == project_id
+            )
+        ).scalar_one_or_none()
+        if output_storage_id is None or quota is None:
+            raise ValueError("Managed output storage policy or project quota is unavailable")
+        reserve(connection, project_id, str(operation_id), purpose, quota)
+        values = {
+            "id": operation_id,
+            "project_id": project_id,
+            "submitted_by": actor,
+            "kind": kind,
+            "input_asset_id": uuid.UUID(inputs[0]),
+            "output_storage_id": output_storage_id,
+            "airflow_run_id": attempt_run_id,
+            "status": "queued",
+        }
+        if kind == "silver":
+            values.update(
+                recipe_id=uuid.UUID(str(recipe_id)),
+                recipe_revision=int(recipe_revision),
+                configuration_fingerprint=config_digest,
+                request_configuration={
+                    "configuration": config,
+                    "input_sha256": asset["integrity"].get("observed_sha256"),
+                    "reference_asset_ids": [],
+                },
+            )
+        elif kind == "gold":
+            values.update(
+                recipe_id=uuid.UUID(str(recipe_id)),
+                recipe_revision=int(recipe_revision),
+                configuration_fingerprint=config_digest,
+                request_configuration={"configuration": config, "bindings": bindings},
+                reference_asset_ids=inputs[1:],
+            )
+        connection.execute(insert(application_operations).values(**values))
+        connection.execute(
+            update(pipeline_run_nodes)
+            .where(pipeline_run_nodes.c.id == pipeline_node["id"])
+            .values(operation_id=operation_id, updated_at=func.now())
+        )
+    return operation_id
+
+
+def execute_node(connection_factory: Any, run_id: uuid.UUID, node_id: str) -> dict[str, Any] | None:
+    """Claim and synchronously execute one ready managed node through its existing worker."""
+    refresh_readiness(connection_factory, run_id)
+    claim = claim_node(connection_factory, run_id, node_id)
+    if claim is None:
+        return None
+    operation_id = None
+    try:
+        operation_id = _create_managed_operation(connection_factory, claim)
+        node_type = claim["definition"]["type"]
+        if node_type == "asset.input":
+            output_ids = claim["input_asset_ids"]
+        elif node_type == "acquisition":
+            raise ValueError(
+                "Acquisition pipeline node has no established managed operation binding"
+            )
+        else:
+            if operation_id is None:
+                raise ValueError("Pipeline node has no managed operation")
+            if node_type == "bronze.process":
+                from dataris.bronze_worker import execute_managed_bronze
+
+                result = execute_managed_bronze(
+                    connection_factory, operation_id=operation_id, attempt=1
+                )
+                output_ids = result["output_asset_ids"]
+            elif node_type == "silver.transform":
+                from dataris.silver_worker import execute_managed_silver
+
+                result = execute_managed_silver(
+                    connection_factory, operation_id=operation_id, attempt=1
+                )
+                output_ids = result.get("output_asset_ids", [result.get("output_asset_id")])
+            else:
+                from dataris.gold_worker import execute_managed_gold
+
+                result = execute_managed_gold(
+                    connection_factory, operation_id=operation_id, attempt=1
+                )
+                output_ids = result.get("output_asset_ids", [result.get("asset_id")])
+        output_ids = [str(value) for value in output_ids]
+        with connection_factory() as connection, connection.begin():
+            connection.execute(
+                update(pipeline_run_nodes)
+                .where(
+                    pipeline_run_nodes.c.run_id == run_id,
+                    pipeline_run_nodes.c.node_id == node_id,
+                    pipeline_run_nodes.c.status == "running",
+                )
+                .values(
+                    status="succeeded",
+                    output_asset_ids=output_ids,
+                    failure={},
+                    updated_at=func.now(),
+                )
+            )
+            _update_run_status(connection, run_id, datetime.now(UTC))
+        refresh_readiness(connection_factory, run_id)
+        return {"status": "succeeded", "operation_id": operation_id, "output_asset_ids": output_ids}
+    except Exception as error:
+        with connection_factory() as connection, connection.begin():
+            connection.execute(
+                update(pipeline_run_nodes)
+                .where(
+                    pipeline_run_nodes.c.run_id == run_id,
+                    pipeline_run_nodes.c.node_id == node_id,
+                    pipeline_run_nodes.c.status == "running",
+                )
+                .values(
+                    status="failed",
+                    failure={"category": "pipeline_node_failed", "reason": str(error)[:500]},
+                    updated_at=func.now(),
+                )
+            )
+            _update_run_status(connection, run_id, datetime.now(UTC))
+        refresh_readiness(connection_factory, run_id)
+        raise
 
 
 class Port(BaseModel):
@@ -351,10 +801,10 @@ def _scope(
     project_id: uuid.UUID,
     permission: str = "project:read",
 ) -> str:
-    actor = str(request.state.session["user_id"])
+    actor_id = uuid.UUID(str(request.state.session["user_id"]))
     with request.app.state.engine.begin() as connection:
-        _authorized_project(connection, actor, workspace_id, project_id, permission)
-    return actor
+        _authorized_project(connection, actor_id, workspace_id, project_id, permission)
+    return str(actor_id)
 
 
 def _validate_references(
@@ -373,7 +823,7 @@ def _validate_references(
     for node in definition["nodes"]:
         asset_id = node.get("asset_id")
         recipe_id = node.get("recipe_id")
-        if asset_id and asset_id not in allowed_assets:
+        if asset_id and uuid.UUID(str(asset_id)) not in allowed_assets:
             errors.append(
                 {
                     "node_id": node["id"],

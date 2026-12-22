@@ -73,7 +73,8 @@ def execute_managed_silver(
             raise RuntimeError("Silver operation claim lost ownership")
         asset_id = operation["input_asset_id"]
         output_storage_id = operation["output_storage_id"]
-        configuration = dict(operation["request_configuration"])
+        stored_configuration = dict(operation["request_configuration"])
+        configuration = dict(stored_configuration.get("configuration", stored_configuration))
 
     try:
         result = execute_silver(
