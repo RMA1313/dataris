@@ -1,0 +1,8 @@
+{
+  "case": "validation-failure",
+  "method": "POST",
+  "path": "/api/v1/workspaces",
+  "request": { "name": "" },
+  "response_status": 422,
+  "response": { "error": { "code": "invalid_request", "message": "Request validation failed" } }
+}

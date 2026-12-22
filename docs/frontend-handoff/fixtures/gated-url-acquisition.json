@@ -1,0 +1,8 @@
+{
+  "case": "gated-url-acquisition",
+  "method": "POST",
+  "path": "/api/v1/workspaces/11111111-1111-4111-8111-111111111111/projects/22222222-2222-4222-8222-222222222222/acquisitions/url",
+  "request": { "dataset_id": "33333333-3333-4333-8333-333333333333", "source_id": "55555555-5555-4555-8555-555555555555", "url": "https://example.invalid/synthetic.csv" },
+  "response_status": 501,
+  "response": { "error": { "code": "request_error", "message": "network_acquisition_unavailable" } }
+}

@@ -1,0 +1,7 @@
+{
+  "case": "operation-running",
+  "response_status": 200,
+  "response": {
+    "operation_id": "44444444-4444-4444-8444-444444444444", "project_id": "22222222-2222-4222-8222-222222222222", "type": "bronze", "status": "running", "cancellation_requested": false, "cancellation_requested_at": null, "status_label": "Running", "status_label_key": "operation.running", "attempt": 1, "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:02Z", "dispatch_handed_off_at": "2026-01-01T00:00:01Z", "execution_started_at": "2026-01-01T00:00:01Z", "execution_completed_at": null, "airflow_run_id": "synthetic-run", "execution_id": null, "result": null, "output_asset_ids": [], "failure": {}, "current_checkpoint": null, "attempt_history": [], "progress": null, "progress_known": false, "checkpoint_available": false, "checkpoint_eligible": false, "recovery_eligible": false, "available_actions": ["cancel"], "quota_reservation_state": null, "resume_eligible": false, "restart_reason": null
+  }
+}
