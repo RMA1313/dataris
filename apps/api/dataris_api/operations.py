@@ -51,6 +51,14 @@ class SilverSubmission(BaseModel):
     recipe_revision: int
 
 
+class GoldSubmission(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    recipe_id: UUID
+    recipe_revision: int
+    inputs: list[UUID]
+    output_storage_id: UUID
+
+
 class UrlSubmission(BaseModel):
     model_config = ConfigDict(extra="forbid")
     dataset_id: UUID
@@ -289,6 +297,211 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
     except Exception as error:
         raise HTTPException(
             503, "Silver operation is queued; inspect or retry the same dispatch identity"
+        ) from error
+    return {
+        "operation_id": str(operation_id),
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": run_id,
+    }
+
+
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/gold", status_code=202)
+def submit_gold(workspace_id: UUID, project_id: UUID, body: GoldSubmission, request: Request):
+    """Persist a recipe revision and verified accepted Silver input bindings."""
+    from dataris.registry import gold_recipe_revisions, layer_acceptance_decisions
+
+    actor = request.state.session["user_id"]
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    if len(body.inputs) < 2 or len(set(body.inputs)) != len(body.inputs):
+        raise HTTPException(422, "Gold inputs must be distinct and contain at least two assets")
+    with request.app.state.engine.begin() as connection:
+        _edit(connection, actor, workspace_id, project_id)
+        revision = (
+            connection.execute(
+                select(gold_recipe_revisions).where(
+                    gold_recipe_revisions.c.recipe_id == body.recipe_id,
+                    gold_recipe_revisions.c.revision == body.recipe_revision,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        recipe = connection.execute(
+            select(recipes.c.id).where(
+                recipes.c.id == body.recipe_id,
+                recipes.c.project_id == project_id,
+                recipes.c.workspace_id == workspace_id,
+            )
+        ).scalar_one_or_none()
+        if revision is None or recipe is None:
+            raise HTTPException(404, "Gold recipe revision not found")
+        configuration = dict(revision["configuration"])
+        configured = [UUID(item["asset_id"]) for item in configuration.get("inputs", [])]
+        if configured != body.inputs:
+            raise HTTPException(422, "Input bindings must match the immutable recipe order")
+        bindings = []
+        for asset_id in body.inputs:
+            row = (
+                connection.execute(
+                    select(assets)
+                    .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                    .where(
+                        assets.c.id == asset_id,
+                        assets.c.state == "finalized",
+                        assets.c.role == "derived",
+                        assets.c.media_type == "application/vnd.apache.parquet",
+                        project_datasets.c.project_id == project_id,
+                        project_datasets.c.enabled.is_(True),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            locations = (
+                connection.execute(
+                    select(asset_locations.c.id, asset_locations.c.storage_id)
+                    .join(
+                        project_storage_locations,
+                        project_storage_locations.c.storage_id == asset_locations.c.storage_id,
+                    )
+                    .where(
+                        asset_locations.c.asset_id == asset_id,
+                        project_storage_locations.c.project_id == project_id,
+                        asset_locations.c.availability == "available",
+                        asset_locations.c.integrity_status == "verified",
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            decisions = connection.execute(
+                select(layer_acceptance_decisions.c.decision)
+                .where(layer_acceptance_decisions.c.asset_id == asset_id)
+                .order_by(layer_acceptance_decisions.c.created_at.desc())
+            ).scalars()
+            accepted = next(
+                (
+                    d
+                    for d in decisions
+                    if d.get("layer") == "Silver"
+                    and (
+                        d.get("scope") == "intrinsic"
+                        or (
+                            d.get("scope") == "project_fitness"
+                            and d.get("project_ref") == str(project_id)
+                        )
+                    )
+                ),
+                None,
+            )
+            if (
+                row is None
+                or not locations
+                or accepted is None
+                or accepted.get("decision") != "accepted"
+            ):
+                raise HTTPException(
+                    422, "Gold input must be an accepted Silver asset with verified project storage"
+                )
+            digest = row["integrity"].get("observed_sha256")
+            if not digest:
+                raise HTTPException(422, "Gold input has no verified checksum")
+            bindings.append(
+                {
+                    "asset_id": str(asset_id),
+                    "sha256": digest,
+                    "acceptance": accepted,
+                    "locations": [
+                        {"location_id": str(item.id), "storage_id": str(item.storage_id)}
+                        for item in locations
+                    ],
+                }
+            )
+        config_digest = revision["fingerprint"]
+        authorized_storage = connection.execute(
+            select(project_storage_policies.c.storage_id)
+            .join(storage_roots, storage_roots.c.id == project_storage_policies.c.storage_id)
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == "gold_outputs",
+                storage_roots.c.role == "derived_outputs",
+                storage_roots.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if authorized_storage is None:
+            raise HTTPException(409, "Project Gold output storage policy is not configured")
+        selected = connection.execute(
+            select(storage_roots.c.id)
+            .join(
+                project_storage_locations,
+                project_storage_locations.c.storage_id == storage_roots.c.id,
+            )
+            .where(
+                storage_roots.c.id == body.output_storage_id,
+                storage_roots.c.role == "derived_outputs",
+                storage_roots.c.enabled.is_(True),
+                storage_roots.c.configuration["access"]["write"].astext == "allowed",
+                project_storage_locations.c.project_id == project_id,
+            )
+            .join(
+                project_storage_policies,
+                project_storage_policies.c.storage_id == storage_roots.c.id,
+            )
+            .where(
+                project_storage_policies.c.project_id == project_id,
+                project_storage_policies.c.purpose == "gold_outputs",
+                project_storage_policies.c.storage_id == body.output_storage_id,
+            )
+        ).scalar_one_or_none()
+        if selected is None:
+            raise HTTPException(422, "Output storage is not authorized by the project Gold policy")
+        quota = (
+            connection.execute(
+                select(project_storage_quotas).where(
+                    project_storage_quotas.c.project_id == project_id
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if quota is None:
+            raise HTTPException(409, "Project quota is not configured")
+        operation_id = uuid4()
+        attempt = 1
+        run_id = _attempt_dag_run_id(operation_id, attempt)
+        from .quotas import reserve
+
+        reserve(
+            connection,
+            project_id,
+            str(operation_id),
+            "gold_outputs",
+            quota["operation_limit_bytes"],
+        )
+        connection.execute(
+            application_operations.insert().values(
+                id=operation_id,
+                project_id=project_id,
+                submitted_by=actor,
+                kind="gold",
+                input_asset_id=body.inputs[0],
+                output_storage_id=body.output_storage_id,
+                recipe_id=body.recipe_id,
+                recipe_revision=body.recipe_revision,
+                request_configuration={"configuration": configuration, "bindings": bindings},
+                configuration_fingerprint=config_digest,
+                reference_asset_ids=[str(v) for v in body.inputs[1:]],
+                airflow_run_id=run_id,
+                status="queued",
+            )
+        )
+    try:
+        _airflow_submit(request, run_id, operation_id, attempt, kind="gold")
+    except Exception as error:
+        raise HTTPException(
+            503, "Gold operation is queued; inspect or retry the same dispatch identity"
         ) from error
     return {
         "operation_id": str(operation_id),
@@ -560,6 +773,7 @@ def _operation_dag_id(kind: str) -> str:
     dag_ids = {
         "bronze": "dataris_application_bronze",
         "silver": "dataris_application_silver",
+        "gold": "dataris_application_gold",
         "url": "dataris_application_url",
         "api": "dataris_application_api",
         "crawl": "dataris_application_crawl",
@@ -898,6 +1112,52 @@ def _reference_assets(connection, project_id: UUID, asset_ids: list[UUID]) -> No
 
 
 def _authorized_worker(connection, operation):
+    if operation["kind"] == "gold":
+        from dataris.registry import gold_recipe_revisions
+
+        bound = operation["request_configuration"] or {}
+        revision = (
+            connection.execute(
+                select(gold_recipe_revisions).where(
+                    gold_recipe_revisions.c.recipe_id == operation["recipe_id"],
+                    gold_recipe_revisions.c.revision == operation["recipe_revision"],
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            revision is None
+            or revision["fingerprint"] != operation["configuration_fingerprint"]
+            or revision["configuration"] != bound.get("configuration")
+        ):
+            raise ValueError("Gold immutable recipe revision changed")
+        output = connection.execute(
+            select(project_storage_policies.c.storage_id).where(
+                project_storage_policies.c.project_id == operation["project_id"],
+                project_storage_policies.c.purpose == "gold_outputs",
+                project_storage_policies.c.storage_id == operation["output_storage_id"],
+            )
+        ).scalar_one_or_none()
+        if output is None:
+            raise ValueError("Gold output storage policy changed")
+        bindings = bound.get("bindings", [])
+        if len(bindings) != len(bound.get("configuration", {}).get("inputs", [])):
+            raise ValueError("Gold input binding set is incomplete")
+        for binding in bindings:
+            current = connection.execute(
+                select(assets.c.integrity)
+                .join(project_datasets, project_datasets.c.dataset_id == assets.c.dataset_id)
+                .where(
+                    assets.c.id == UUID(binding["asset_id"]),
+                    project_datasets.c.project_id == operation["project_id"],
+                    project_datasets.c.enabled.is_(True),
+                    assets.c.state == "finalized",
+                )
+            ).scalar_one_or_none()
+            if current is None or current.get("observed_sha256") != binding["sha256"]:
+                raise ValueError("Gold input content identity changed")
+        return
     if operation["kind"] == "silver":
         if (
             not operation["recipe_id"]

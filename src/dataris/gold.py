@@ -63,6 +63,8 @@ def execute_integration(
     *,
     output_storage_id: UUID,
     configuration: dict[str, Any],
+    operation_id: UUID | None = None,
+    attempt: int | None = None,
 ) -> dict[str, Any]:
     """Execute a constrained integration and register its immutable Gold output."""
     from dataris.validation import SchemaRegistry
@@ -84,6 +86,8 @@ def execute_integration(
             config_digest,
             inputs,
             output_root,
+            operation_id,
+            attempt,
         )
 
 
@@ -95,6 +99,8 @@ def _execute_loaded_integration(
     config_digest: str,
     inputs: list[dict[str, Any]],
     output_root,
+    application_operation_id: UUID | None = None,
+    application_attempt: int | None = None,
 ) -> dict[str, Any]:
     dependency_payload = [
         {
@@ -172,7 +178,10 @@ def _execute_loaded_integration(
             "disposition": "reused",
         }
 
-    logical_output_id, run_id, operation_id = uuid4(), uuid4(), uuid4()
+    logical_output_id, run_id, internal_operation_id = uuid4(), uuid4(), uuid4()
+    if application_operation_id is not None:
+        run_id = application_operation_id
+        internal_operation_id = application_operation_id
     remote_output = output_root.storage_type == "object_storage"
     if remote_output:
         import tempfile
@@ -182,14 +191,14 @@ def _execute_loaded_integration(
         temp_root, _ = materialization_settings()
         temp_root.mkdir(parents=True, exist_ok=True)
         owned_output = tempfile.TemporaryDirectory(
-            prefix=f"dataris-gold-{operation_id.hex}-", dir=temp_root
+            prefix=f"dataris-gold-{internal_operation_id.hex}-", dir=temp_root
         )
         staged_path = Path(owned_output.name) / "output.parquet"
         staged_path.touch(exist_ok=False)
         staged = None
     else:
         owned_output = None
-        staged = create_staging_file(output_root, operation_id=operation_id)
+        staged = create_staging_file(output_root, operation_id=internal_operation_id)
         staged_path = staged.path
     if not remote_output and staged is None:
         raise IntegrationError("Local Gold staging could not be created")
@@ -299,14 +308,23 @@ def _execute_loaded_integration(
             registry.register_asset(connection, output_document)
             registry.register_location(connection, location_document)
         asset_registered = True
-        registry.start_processing_execution(
-            connection_factory,
-            execution_id=run_id,
-            asset_id=logical_output_id,
-            configuration_identity=config_digest,
-            fingerprint=fingerprint,
-            started_at=started_at,
-        )
+        execution_arguments = {
+            "execution_id": run_id,
+            "asset_id": logical_output_id,
+            "configuration_identity": config_digest,
+            "fingerprint": fingerprint,
+            "started_at": started_at,
+        }
+        if application_operation_id is not None and application_attempt is not None:
+            registry.start_owned_processing_execution(
+                connection_factory,
+                **execution_arguments,
+                operation_id=application_operation_id,
+                attempt=application_attempt,
+                expected_kind="gold",
+            )
+        else:
+            registry.start_processing_execution(connection_factory, **execution_arguments)
         execution_recorded = True
         if remote_output:
             backend = S3StorageBackend(output_root)

@@ -807,6 +807,20 @@ processing_executions = Table(
     ),
 )
 
+gold_recipe_revisions = Table(
+    "gold_recipe_revisions",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column("recipe_id", Uuid(as_uuid=True), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("configuration", JSONB, nullable=False),
+    Column("fingerprint", String(64), nullable=False),
+    Column("input_dependencies", JSONB, nullable=False),
+    Column("created_by", Uuid(as_uuid=True), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("recipe_id", "revision", name="uq_gold_recipe_revision"),
+)
+
 application_operations = Table(
     "application_operations",
     registry_metadata,
@@ -860,13 +874,20 @@ application_operations = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
-        "kind IN ('bronze','url','api','crawl','silver')", name="ck_application_operations_kind"
+        "kind IN ('bronze','url','api','crawl','silver','gold')",
+        name="ck_application_operations_kind",
     ),
     CheckConstraint(
         "kind <> 'silver' OR (recipe_id IS NOT NULL AND recipe_revision IS NOT NULL "
         "AND configuration_fingerprint IS NOT NULL AND input_asset_id IS NOT NULL "
         "AND output_storage_id IS NOT NULL)",
         name="ck_application_operations_silver_binding",
+    ),
+    CheckConstraint(
+        "kind <> 'gold' OR (recipe_id IS NOT NULL AND recipe_revision IS NOT NULL "
+        "AND configuration_fingerprint IS NOT NULL AND request_configuration IS NOT NULL "
+        "AND output_storage_id IS NOT NULL)",
+        name="ck_application_operations_gold_binding",
     ),
     CheckConstraint(
         "status IN ('queued','running','succeeded','failed','cancelled')",

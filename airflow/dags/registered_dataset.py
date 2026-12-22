@@ -1439,6 +1439,46 @@ with DAG(
 globals()["dataris_application_silver"] = application_silver_dag
 
 
+def execute_application_gold(**context: Any) -> dict[str, Any]:
+    """Adapt an Airflow run to the application Gold worker."""
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+    from dataris.gold_worker import execute_managed_gold
+
+    conf = context["dag_run"].conf
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        return execute_managed_gold(
+            database.connect, operation_id=UUID(conf["operation_id"]), attempt=int(conf["attempt"])
+        )
+    except Exception as error:
+        raise AirflowException("Application Gold operation failed") from error
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_gold",
+    description="Execute persisted project Gold recipe operations",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=4,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=1800)},
+    tags=["dataris", "application", "gold"],
+) as application_gold_dag:
+    PythonOperator(
+        task_id="execute_registered_gold",
+        python_callable=execute_application_gold,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_gold"] = application_gold_dag
+
+
 def execute_application_url(**context: Any) -> dict[str, Any]:
     """Run one persisted project URL operation through the registered acquisition engine."""
     import shutil

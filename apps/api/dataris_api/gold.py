@@ -15,21 +15,13 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
-    Column,
-    DateTime,
-    Integer,
-    MetaData,
-    String,
-    Table,
-    Uuid,
     insert,
     select,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 
 from dataris.asset_registry import asset_locations, assets, storage_roots
-from dataris.registry import layer_acceptance_decisions, project_datasets
+from dataris.registry import gold_recipe_revisions, layer_acceptance_decisions, project_datasets
 from dataris.storage_backends import open_registered_asset
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
@@ -40,19 +32,6 @@ from .transformations import _authenticate
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(_authenticate)])
 CONTRACT = "https://dataris.invalid/schemas/gold-integration.schema.json"
-gold_recipe_metadata = MetaData()
-gold_recipe_revisions = Table(
-    "gold_recipe_revisions",
-    gold_recipe_metadata,
-    Column("id", Uuid(as_uuid=True), primary_key=True),
-    Column("recipe_id", Uuid(as_uuid=True), nullable=False),
-    Column("revision", Integer, nullable=False),
-    Column("configuration", JSONB, nullable=False),
-    Column("fingerprint", String(64), nullable=False),
-    Column("input_dependencies", JSONB, nullable=False),
-    Column("created_by", Uuid(as_uuid=True), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False),
-)
 
 
 def _gold_type(data_type) -> str:

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import duckdb
 import pyarrow as pa
@@ -17,9 +20,6 @@ from dataris.gold import (
 )
 from dataris.gold_quality import _integrated_rule
 from dataris.quality import AssessmentContext, QualityRule
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _configuration(cardinality: str = "many_to_one") -> dict:
@@ -901,9 +901,17 @@ def _registered_accepted_gold_inputs(tmp_path: Path, engine):
             policy=acceptance_policy,
         )
         assert acceptance["decision"] == "accepted"
+        with engine.connect() as connection:
+            output_asset = registry.get_asset(
+                connection, UUID(str(silver_result["output_asset_id"]))
+            )
+        assert output_asset is not None
         records.append(
             {
                 "asset_id": silver_result["output_asset_id"],
+                "sha256": output_asset.integrity["observed_sha256"],
+                "project_id": None,
+                "workspace_id": None,
                 "execution_id": silver_result["execution_id"],
                 "acceptance": acceptance,
                 "output_storage_id": output_storage_id,
@@ -960,6 +968,14 @@ def _gold_union_configuration(records: list[dict]) -> dict:
             "max_execution_seconds": 30,
         },
     }
+
+
+def _managed_gold_locations(registry, engine, asset_id: UUID) -> list[dict[str, str]]:
+    with engine.connect() as connection:
+        return [
+            {"location_id": str(location.id), "storage_id": str(location.storage_id)}
+            for location in registry.list_locations(connection, asset_id)
+        ]
 
 
 @pytest.mark.postgres
@@ -1034,6 +1050,254 @@ def test_registered_gold_union_lineage_reuse_and_dependency_change(tmp_path: Pat
                 str(item["asset_id"]) for item in records
             }
         assert all(item["source_path"].read_bytes() == item["original"] for item in records)
+    finally:
+        engine.dispose()
+        with base_engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        base_engine.dispose()
+
+
+@pytest.mark.postgres
+def test_managed_gold_worker_persists_output_and_settles_once(tmp_path: Path) -> None:
+    from sqlalchemy import select, text
+    from test_silver import _postgres_engine
+
+    from dataris.asset_registry import AssetRegistry
+    from dataris.gold_worker import execute_managed_gold
+    from dataris.registry import (
+        application_operations,
+        gold_recipe_revisions,
+        processing_executions,
+        project_datasets,
+        project_storage_locations,
+        project_storage_policies,
+        project_storage_reservations,
+        projects,
+        registry_identities,
+    )
+
+    engine, base_engine, schema = _postgres_engine(tmp_path)
+    try:
+        _registry, records = _registered_accepted_gold_inputs(tmp_path, engine)
+        configuration = _gold_union_configuration(records)
+        operation_id = uuid4()
+        actor_id = uuid4()
+        project_id, workspace_id = uuid4(), uuid4()
+        recipe_id = uuid4()
+        from dataris_api.identity import recipes, workspaces
+
+        now = datetime.now(UTC)
+
+        with engine.begin() as connection:
+            connection.execute(registry_identities.insert().values(id=project_id, kind="project"))
+            connection.execute(
+                projects.insert().values(id=project_id, name="Gold worker", configuration={})
+            )
+            connection.execute(
+                workspaces.insert().values(
+                    id=workspace_id,
+                    name="Gold worker",
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            for record in records:
+                asset = AssetRegistry().get_asset(connection, record["asset_id"])
+                connection.execute(
+                    project_datasets.insert().values(
+                        project_id=project_id, dataset_id=asset.dataset_id, enabled=True
+                    )
+                )
+                connection.execute(
+                    project_storage_locations.insert().values(
+                        project_id=project_id, storage_id=record["output_storage_id"]
+                    )
+                )
+            connection.execute(
+                project_storage_policies.insert().values(
+                    project_id=project_id,
+                    purpose="gold_outputs",
+                    storage_id=records[0]["output_storage_id"],
+                )
+            )
+            from dataris.registry import project_storage_quotas
+
+            connection.execute(
+                project_storage_quotas.insert().values(
+                    project_id=project_id,
+                    quota_bytes=10_000_000,
+                    operation_limit_bytes=1_000_000,
+                    temporary_limit_bytes=1_000_000,
+                )
+            )
+            fingerprint = hashlib.sha256(
+                json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest()
+            connection.execute(
+                recipes.insert().values(
+                    id=recipe_id,
+                    workspace_id=workspace_id,
+                    project_id=project_id,
+                    name="Managed Gold",
+                    description="synthetic",
+                    configuration=configuration,
+                    fingerprint=fingerprint,
+                    revision=1,
+                    created_by=actor_id,
+                    updated_by=actor_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            connection.execute(
+                gold_recipe_revisions.insert().values(
+                    id=uuid4(),
+                    recipe_id=recipe_id,
+                    revision=1,
+                    configuration=configuration,
+                    fingerprint=fingerprint,
+                    input_dependencies=[
+                        {"asset_id": str(item["asset_id"]), "alias": spec["alias"]}
+                        for item, spec in zip(records, configuration["inputs"], strict=True)
+                    ],
+                    created_by=actor_id,
+                    created_at=now,
+                )
+            )
+            bindings = [
+                {
+                    "asset_id": str(item["asset_id"]),
+                    "sha256": item["sha256"],
+                    "acceptance": item["acceptance"],
+                    "locations": _managed_gold_locations(
+                        _registry, engine, UUID(str(item["asset_id"]))
+                    ),
+                }
+                for item in records
+            ]
+            connection.execute(
+                application_operations.insert().values(
+                    id=operation_id,
+                    project_id=project_id,
+                    submitted_by=actor_id,
+                    kind="gold",
+                    input_asset_id=records[0]["asset_id"],
+                    output_storage_id=records[0]["output_storage_id"],
+                    recipe_id=recipe_id,
+                    recipe_revision=1,
+                    request_configuration={"configuration": configuration, "bindings": bindings},
+                    configuration_fingerprint=hashlib.sha256(
+                        json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+                    ).hexdigest(),
+                    airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
+                    status="queued",
+                    attempt=0,
+                )
+            )
+            reservation_id = uuid4()
+            connection.execute(
+                project_storage_reservations.insert().values(
+                    id=reservation_id,
+                    project_id=project_id,
+                    operation_id=str(operation_id),
+                    purpose="gold_outputs",
+                    reserved_bytes=1_000_000,
+                    state="active",
+                )
+            )
+        result = execute_managed_gold(engine.connect, operation_id=operation_id, attempt=1)
+        with engine.connect() as connection:
+            operation = (
+                connection.execute(
+                    select(application_operations).where(
+                        application_operations.c.id == operation_id
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            execution = (
+                connection.execute(
+                    select(processing_executions).where(
+                        processing_executions.c.id == operation["execution_id"]
+                    )
+                )
+                .mappings()
+                .one()
+            )
+            reservation = (
+                connection.execute(
+                    select(project_storage_reservations).where(
+                        project_storage_reservations.c.id == reservation_id
+                    )
+                )
+                .mappings()
+                .one()
+            )
+        assert operation["status"] == "succeeded"
+        assert (
+            execution["application_operation_id"] == operation_id
+            and execution["application_attempt"] == 1
+        )
+        assert (
+            reservation["state"] == "committed"
+            and reservation["actual_bytes"] == result["byte_size"]
+        )
+        with pytest.raises(RuntimeError, match="identity or ownership"):
+            execute_managed_gold(engine.connect, operation_id=operation_id, attempt=1)
+        assert result["output_record_count"] == 2
+        assert result["source_lineage"] and len(result["source_lineage"]) == len(records)
+        with engine.connect() as connection:
+            output = AssetRegistry().get_asset(connection, UUID(result["asset_id"]))
+            locations = AssetRegistry().list_locations(connection, UUID(result["asset_id"]))
+        assert output is not None
+        assert {item["asset_ref"] for item in output.relationships} == {
+            str(record["asset_id"]) for record in records
+        }
+        import pyarrow.parquet as pq
+
+        output_path = (
+            Path(records[0]["source_path"]).parents[1] / "derived" / locations[0].relative_path
+        )
+        values = pq.read_table(output_path).to_pylist()
+        assert {item["source_series"] for item in values} == {"global", "zonal_global"}
+        assert len(values) == 2
+        invalid_operation_id = uuid4()
+        invalid_bound = {
+            "configuration": configuration,
+            "bindings": [
+                {
+                    "asset_id": str(item["asset_id"]),
+                    "sha256": "0" * 64,
+                    "acceptance": item["acceptance"],
+                    "locations": _managed_gold_locations(
+                        _registry, engine, UUID(str(item["asset_id"]))
+                    ),
+                }
+                for item in records
+            ],
+        }
+        with engine.begin() as connection:
+            connection.execute(
+                application_operations.insert().values(
+                    id=invalid_operation_id,
+                    project_id=project_id,
+                    submitted_by=actor_id,
+                    kind="gold",
+                    input_asset_id=records[0]["asset_id"],
+                    output_storage_id=records[0]["output_storage_id"],
+                    recipe_id=recipe_id,
+                    recipe_revision=1,
+                    request_configuration=invalid_bound,
+                    configuration_fingerprint=fingerprint,
+                    airflow_run_id=f"dataris_{invalid_operation_id.hex}_attempt_1",
+                    status="queued",
+                    attempt=0,
+                )
+            )
+        with pytest.raises(RuntimeError, match="checksum or project registration"):
+            execute_managed_gold(engine.connect, operation_id=invalid_operation_id, attempt=1)
     finally:
         engine.dispose()
         with base_engine.begin() as connection:
