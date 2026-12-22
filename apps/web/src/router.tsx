@@ -9,6 +9,7 @@ import { ProjectStoragePage } from './features/projects/ProjectStoragePage'
 import { OperationsPage, OperationDetailPage } from './features/operations/OperationsPage'
 import { CrawlResultsPage } from './features/operations/CrawlResultsPage'
 import { TransformationPage } from './features/transformations/TransformationPage'
+import { GoldStudioPage } from './features/gold/GoldStudioPage'
 
 export const router = createBrowserRouter([
   { path: '/sign-in', element: <SignInPage /> },
@@ -26,6 +27,7 @@ export const router = createBrowserRouter([
       { path: 'workspaces/:workspaceId/projects/:projectId', element: <ProjectPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog', element: <CatalogPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/transformations', element: <TransformationPage /> },
+      { path: 'workspaces/:workspaceId/projects/:projectId/gold-studio', element: <GoldStudioPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/:kind', element: <CatalogPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/datasets/:datasetId', element: <DatasetPage /> },
       { path: 'workspaces/:workspaceId/projects/:projectId/catalog/:kind/:entityId', element: <EntityPage /> },

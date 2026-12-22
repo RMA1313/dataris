@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
-import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X, ListChecks } from 'lucide-react'
+import { Activity, ChevronLeft, ChevronRight, Database, Layers3, Menu, Moon, Settings2, Sun, Workflow, X, ListChecks, Combine } from 'lucide-react'
 import { useSystemStatus } from '../api/useSystemStatus'
 import { useIdentity } from '../../features/identity/identity-context'
 import { useState as useMenuState } from 'react'
@@ -60,6 +60,7 @@ export function AppShell() {
           <NavLink to="/workspaces" onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.workspaces')}><Layers3 size={17} /><span>{t('navigation.workspaces')}</span></NavLink>
           {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/catalog`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.dataCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title={t('navigation.selectProjectCatalog')}><Database size={17} /><span>{t('navigation.dataCatalog')}</span><span className="nav-coming">{t('navigation.selectWorkspace')}</span></div>}
           {workspaceId && projectId ? <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/operations`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`} title={t('navigation.operations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span></NavLink> : <div className="nav-item disabled" aria-disabled="true" title={t('navigation.selectProjectOperations')}><ListChecks size={17} /><span>{t('navigation.operations')}</span><span className="nav-coming">{t('navigation.selectWorkspace')}</span></div>}
+          {workspaceId && projectId && <NavLink to={`/workspaces/${workspaceId}/projects/${projectId}/gold-studio`} onClick={() => setMobileOpen(false)} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}><Combine size={17} /><span>{i18n.language.startsWith('fa') ? 'کارگاه Gold' : 'Gold Studio'}</span></NavLink>}
           {futureItems.map(({ label, icon: Icon }) => (
             <div className="nav-item disabled" key={label} aria-disabled="true" title={`${label} unavailable`}>
               <Icon size={17} /><span>{label}</span><span className="nav-coming">{t('navigation.soon')}</span>

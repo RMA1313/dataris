@@ -13,6 +13,11 @@ These rules apply to contributors and coding agents. Agents may make routine imp
 
 ## Required approach
 
+- Prioritize backend functionality and complete usable API contracts. Treat frontend code as a replaceable API consumer; avoid visual polish, layout refinement, animation, decorative components, and UX redesign unless explicitly requested. Make frontend changes only for basic functional integration.
+- Keep business logic, validation, authorization, and processing on the server. Maintain accurate typed OpenAPI contracts for independent frontend development. Reuse existing architecture, libraries, and domain services; avoid redundant layers and speculative abstractions.
+- Read only files relevant to the immediate implementation and do not repeatedly rediscover established architecture. Inspection is not a deliverable: when implementation is possible, continue through implementation, focused verification, and correction without intermediate approval. Resolve ordinary problems autonomously; after two unsuccessful attempts at the same underlying problem, isolate that blocker and continue independent work.
+- Use focused verification during development and reserve comprehensive acceptance suites for milestone boundaries. Never weaken security, authorization, data integrity, storage safety, or production safeguards to accelerate delivery.
+
 - Prefer working vertical slices over speculative horizontal completeness. Implement the smallest complete solution for current requirements, prioritize real data workflows over development tooling, and defer advanced capabilities until operational needs demonstrate them.
 - Reuse existing tools and libraries before building infrastructure. Inspect required contracts and integration boundaries before implementation; avoid repeated foundation audits, unrelated refactoring, unnecessary documentation, and task-management artifacts.
 - Names describe domain concepts, responsibilities, and behavior. Never name files, directories, modules, classes, functions, variables, fixtures, or configuration keys after development phases, milestones, task numbers, or implementation sequence. Keep task identifiers only in project-management records and relevant historical references; established lifecycle identifiers remain valid domain values.

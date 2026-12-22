@@ -24,6 +24,7 @@ from .acquisition import router as acquisition_router
 from .authorization import allowed, applicable_permissions
 from .catalog import router as catalog_router
 from .config import ApplicationSettings
+from .gold import router as gold_router
 from .identity import (
     OIDCClient,
     audit,
@@ -163,6 +164,7 @@ def create_app(
     application.include_router(operations_router)
     application.include_router(schedules_router)
     application.include_router(transformations_router)
+    application.include_router(gold_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview", locale: str = "en"):
