@@ -68,7 +68,7 @@ def publish_package(
         )
     )
     attempt_identity = str(attempt_id or uuid4())
-    transfer = rclone or RcloneTransfer()
+    transfer = rclone or RcloneTransfer(executable=os.environ.get("DATARIS_RCLONE", "rclone"))
     if destination_uri.startswith("s3://"):
         return _publish_s3(
             source,

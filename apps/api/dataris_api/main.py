@@ -38,6 +38,7 @@ from .identity import (
 from .models import HealthResponse, SystemStatusResponse
 from .operations import router as operations_router
 from .pipelines import router as pipelines_router
+from .products import router as products_router
 from .quality_evaluations import router as quality_evaluations_router
 from .quality_rules import router as quality_rules_router
 from .schedules import router as schedules_router
@@ -171,6 +172,7 @@ def create_app(
     application.include_router(quality_rules_router)
     application.include_router(quality_evaluations_router)
     application.include_router(gold_router)
+    application.include_router(products_router)
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview", locale: str = "en"):

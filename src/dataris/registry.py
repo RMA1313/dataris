@@ -1111,6 +1111,25 @@ layer_acceptance_decisions = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("asset_id", "fingerprint", name="uq_layer_acceptance_fingerprint"),
 )
+data_products = Table(
+    "data_products",
+    registry_metadata,
+    Column("id", Uuid(as_uuid=True), primary_key=True),
+    Column(
+        "project_id",
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("name", String(255), nullable=False),
+    Column("description", String(4000), nullable=False, server_default=""),
+    Column("license", String(255)),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("archived_at", DateTime(timezone=True)),
+    UniqueConstraint("project_id", "name", name="uq_data_products_project_name"),
+)
 data_product_versions = Table(
     "data_product_versions",
     registry_metadata,

@@ -282,9 +282,12 @@ def _execute_loaded_integration(
             for item in inputs
             for kind in ("parent", "input")
         ]
+        input_dataset_ids = {item["asset"].dataset_id for item in inputs}
+        output_dataset_id = next(iter(input_dataset_ids)) if len(input_dataset_ids) == 1 else None
         output_document = {
             "contract_version": "1.0",
             "asset_id": str(logical_output_id),
+            **({"dataset_ref": str(output_dataset_id)} if output_dataset_id else {}),
             "role": "derived",
             "original_filename": f"{configuration['definition_id']}.parquet",
             "media_type": "application/vnd.apache.parquet",
