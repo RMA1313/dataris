@@ -19,9 +19,12 @@ uv run --locked --no-sync --group test python scripts/verify.py --profile airflo
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario orphan-recovery airflow
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario cooperative-cancellation airflow
 uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario forced-cancellation airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario managed-api-acquisition airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario managed-url-acquisition airflow
+uv run --locked --no-sync --group test python scripts/verify.py --profile airflow --scenario crawl-acquisition-handoff airflow
 ```
 
-The supported scenario names are `probe`, `orphan-recovery`, `cooperative-cancellation`, and `forced-cancellation`. The forced scenario uses a deterministic Bronze child that ignores SIGTERM, then verifies durable cancellation and terminal settlement. The comprehensive default runs all scenarios.
+The supported scenario names include `probe`, `orphan-recovery`, `cooperative-cancellation`, `forced-cancellation`, `managed-api-acquisition`, `managed-url-acquisition`, and `crawl-acquisition-handoff`. Acquisition runtime selectors currently fail closed with a diagnostic: managed URL submission remains gated with HTTP 501, and the isolated Airflow stack has no deterministic synthetic network fixture connected to application DAGs. They are not acceptance evidence. The forced cancellation scenario uses a deterministic Bronze child that ignores SIGTERM, then verifies durable cancellation and terminal settlement. The comprehensive default runs all executable scenarios.
 
 Analyze DAGs with Airflow 3.4.0 dependencies and a Linux target using the built image:
 

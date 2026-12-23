@@ -1334,6 +1334,9 @@ AIRFLOW_SCENARIOS = frozenset(
         "browser-operations",
         "recovery-fixture",
         "managed-silver",
+        "managed-url-acquisition",
+        "managed-api-acquisition",
+        "crawl-acquisition-handoff",
     }
 )
 
@@ -2965,6 +2968,16 @@ def airflow_stack(
                     "browser-operations",
                 }
             )
+            if selected_scenarios & {
+                "managed-url-acquisition",
+                "managed-api-acquisition",
+                "crawl-acquisition-handoff",
+            }:
+                raise RuntimeError(
+                    "Acquisition runtime scenario is registered but not yet executable: "
+                    "the managed URL API remains gated (501), and no isolated synthetic "
+                    "network fixture is wired to Airflow application DAGs."
+                )
             if airflow_scenario_requested(selected_scenarios, "managed-silver"):
                 unpaused = docker_command(
                     docker,

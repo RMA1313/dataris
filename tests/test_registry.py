@@ -359,6 +359,13 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
     engine, base_engine, schema = _postgres_engine(tmp_path)
     registry = AssetRegistry()
     dataset_id, source_id, storage_id = uuid4(), uuid4(), uuid4()
+    local_http_transport = lambda: PublicHTTPTransport(
+        resolver=lambda host, port: (
+            ("127.0.0.1",)
+            if host in {"127.0.0.1", "localhost"}
+            else validate_public_url(f"http://{host}:{port}")
+        )
+    )
     distribution_ids = {
         name: uuid4()
         for name in (
@@ -421,9 +428,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     self.send_response(206)
                     self.send_header(
                         "Content-Range",
-                        f"bytes {offset + 1}-{len(resume_content) - 1}/{len(resume_content)}",
+                        f"bytes {offset}-{len(resume_content) - 1}/{len(resume_content)}",
                     )
-                    body = resume_content[offset + 1 :]
+                    body = resume_content[offset:]
                 elif requested_range and mode not in {"ignore-range", "etag-change"}:
                     offset = int(requested_range.removeprefix("bytes=").removesuffix("-"))
                     self.send_response(206)
@@ -575,13 +582,6 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["success"],
             storage_id=storage_id,
-            transport_factory=lambda: PublicHTTPTransport(
-                resolver=lambda host, port: (
-                    ("127.0.0.1",)
-                    if host in {"127.0.0.1", "localhost"}
-                    else validate_public_url(f"http://{host}:{port}")
-                )
-            ),
         )
         assert success["byte_size"] == len(content)
         assert success["sha256"] == hashlib.sha256(content).hexdigest()
@@ -591,13 +591,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["success"],
             storage_id=storage_id,
-            transport_factory=lambda: PublicHTTPTransport(
-                resolver=lambda host, port: (
-                    ("127.0.0.1",)
-                    if host in {"127.0.0.1", "localhost"}
-                    else validate_public_url(f"http://{host}:{port}")
-                )
-            ),
+            transport_factory=local_http_transport,
         )
         assert reused["asset_id"] == success["asset_id"]
         assert reused["location_id"] == success["location_id"]
@@ -737,13 +731,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             distribution_id=distribution_ids["cancel"],
             storage_id=storage_id,
             resume_cancelled=True,
-            transport_factory=lambda: PublicHTTPTransport(
-                resolver=lambda host, port: (
-                    ("127.0.0.1",)
-                    if host in {"127.0.0.1", "localhost"}
-                    else validate_public_url(f"http://{host}:{port}")
-                )
-            ),
+            transport_factory=local_http_transport,
         )
         assert counts["cancel"] == 2
         assert cancel_ranges == [None, "bytes=1048576-"]
@@ -776,18 +764,21 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["changing"],
             storage_id=storage_id,
+            transport_factory=local_http_transport,
         )
         changed_snapshot = acquire_distribution(
             registry,
             engine.connect,
             distribution_id=distribution_ids["changing"],
             storage_id=storage_id,
+            transport_factory=local_http_transport,
         )
         repeated_snapshot = acquire_distribution(
             registry,
             engine.connect,
             distribution_id=distribution_ids["changing"],
             storage_id=storage_id,
+            transport_factory=local_http_transport,
         )
         assert changed_snapshot["asset_id"] != first_snapshot["asset_id"]
         assert changed_snapshot["location_id"] != first_snapshot["location_id"]
@@ -818,7 +809,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             registry,
             engine.connect,
             candidate={
-                "url": f"{base_url}/success",
+                "url": "https://example.com/success",
                 "resource_type": "download",
                 "status": 200,
                 "content_type": "application/octet-stream",
@@ -848,7 +839,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 registry,
                 engine.connect,
                 candidate={
-                    "url": f"{base_url}/success",
+                    "url": "https://example.com/success",
                     "resource_type": "download",
                     "status": 200,
                     "content_type": "application/octet-stream",
@@ -868,6 +859,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 distribution_id=distribution_ids[name],
                 storage_id=storage_id,
                 retries=1,
+                transport_factory=local_http_transport,
             )
             assert result["byte_size"] == len(content)
             assert result["sha256"] == hashlib.sha256(content).hexdigest()
@@ -879,6 +871,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 distribution_id=distribution_ids["resume"],
                 storage_id=storage_id,
                 retries=0,
+                transport_factory=local_http_transport,
             )
         with engine.connect() as connection:
             failed_resume = (
@@ -915,6 +908,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "from sqlalchemy import create_engine\n"
             "from dataris.acquisition import acquire_distribution\n"
             "from dataris.asset_registry import AssetRegistry\n"
+            "from dataris.network_security import PublicHTTPTransport, validate_public_url\n"
             "from dataris.registry import acquisitions\n"
             "engine = create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None: os.environ['DATARIS_DATABASE_SCHEMA']})\n"
@@ -947,7 +941,10 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "   time.sleep(120)\n"
             "result = acquire_distribution(AssetRegistry(), connection_factory, "
             "distribution_id=UUID(os.environ['RESUME_DISTRIBUTION_ID']), "
-            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0)\n"
+            "storage_id=UUID(os.environ['RESUME_STORAGE_ID']), retries=0, "
+            "transport_factory=lambda: PublicHTTPTransport(resolver=lambda host, port: "
+            "('127.0.0.1',) if host in {'127.0.0.1', 'localhost'} else "
+            "validate_public_url(f'http://{host}:{port}')))\n"
             "print(json.dumps({'asset_id': str(result['asset_id']), "
             "'byte_size': result['byte_size'], "
             "'sha256': result['sha256'], 'acquisition_id': str(result['acquisition_id'])}))\n"
@@ -1085,6 +1082,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             distribution_id=distribution_ids["resume"],
             storage_id=storage_id,
             retries=0,
+            transport_factory=local_http_transport,
         )
         assert str(repeated_resume["asset_id"]) == resumed_result["asset_id"]
         assert repeated_resume["reused"] is True
@@ -1116,6 +1114,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     distribution_id=distribution_ids[name],
                     storage_id=storage_id,
                     retries=0,
+                    transport_factory=local_http_transport,
                 )
             with engine.connect() as connection:
                 interrupted_attempt = (
@@ -1142,6 +1141,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                         distribution_id=distribution_ids[name],
                         storage_id=storage_id,
                         retries=0,
+                        transport_factory=local_http_transport,
                     )
             continued = acquire_distribution(
                 registry,
@@ -1149,6 +1149,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 distribution_id=distribution_ids[name],
                 storage_id=storage_id,
                 retries=0,
+                transport_factory=local_http_transport,
             )
             assert continued["byte_size"] == len(expected_body)
             assert continued["sha256"] == hashlib.sha256(expected_body).hexdigest()
@@ -1179,6 +1180,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     storage_id=storage_id,
                     retries=0,
                     max_bytes=max_bytes,
+                    transport_factory=local_http_transport,
                 )
         with pytest.raises(ValueError, match="Maximum download size"):
             acquire_distribution(

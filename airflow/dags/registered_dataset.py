@@ -1599,7 +1599,7 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                     project_sources.c.enabled.is_(True),
                 )
             ).scalar_one()
-        registry = AssetRegistry(database)
+        registry = AssetRegistry()
 
         def cancellation_check() -> None:
             with database.connect() as connection:
@@ -1629,7 +1629,22 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
             cancellation_check=cancellation_check,
         )
         with database.begin() as connection:
-            connection.execute(
+            owner = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if (
+                owner["status"] != "running"
+                or owner["attempt"] != attempt
+                or owner["cancellation_requested_at"] is not None
+            ):
+                raise AirflowException("URL operation ownership changed before settlement")
+            changed = connection.execute(
                 update(application_operations)
                 .where(
                     application_operations.c.id == operation_id,
@@ -1643,15 +1658,36 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
+            if changed.rowcount != 1:
+                raise AirflowException("URL operation ownership changed before settlement")
+            reservation_id = connection.execute(
+                select(project_storage_reservations.c.id).where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.purpose == "bronze_outputs",
+                )
+            ).scalar_one()
+            reservation = (
+                connection.execute(
+                    select(project_storage_reservations)
+                    .where(project_storage_reservations.c.id == reservation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if (
+                reservation["state"] != "active"
+                or result["byte_size"] > reservation["reserved_bytes"]
+            ):
+                raise AirflowException("URL acquisition quota reservation is unavailable")
             connection.execute(
                 update(project_storage_reservations)
                 .where(
-                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.id == reservation_id,
                     project_storage_reservations.c.state == "active",
-                    project_storage_reservations.c.purpose == "bronze_outputs",
                 )
                 .values(
-                    state="settled",
+                    state="committed",
                     actual_bytes=result["byte_size"],
                     asset_id=result["asset_id"],
                     updated_at=__import__("sqlalchemy").func.now(),
@@ -1788,7 +1824,7 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
         query["secret_headers"] = secret_headers
         query["require_json"] = True
         result = acquire_api(
-            AssetRegistry(database),
+            AssetRegistry(),
             database.connect,
             source_id=operation["source_id"],
             dataset_id=operation["dataset_id"],
@@ -1800,28 +1836,65 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
             timeout_seconds=config.get("timeout_seconds", 30),
         )
         with database.begin() as connection:
-            connection.execute(
+            output_ids = [str(item["asset_id"]) for item in result.get("pages", [])]
+            owner = (
+                connection.execute(
+                    select(application_operations)
+                    .where(application_operations.c.id == operation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if (
+                owner["status"] != "running"
+                or owner["attempt"] != attempt
+                or owner["cancellation_requested_at"] is not None
+            ):
+                raise AirflowException("API operation ownership changed before settlement")
+            changed = connection.execute(
                 update(application_operations)
                 .where(
                     application_operations.c.id == operation_id,
                     application_operations.c.status == "running",
                     application_operations.c.attempt == attempt,
+                    application_operations.c.cancellation_requested_at.is_(None),
                 )
                 .values(
                     status="succeeded",
-                    output_asset_ids=[str(item["asset_id"]) for item in result.get("pages", [])],
+                    output_asset_ids=output_ids,
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
+            if changed.rowcount != 1:
+                raise AirflowException("API operation ownership changed before settlement")
+            reservation_id = connection.execute(
+                select(project_storage_reservations.c.id).where(
+                    project_storage_reservations.c.operation_id == str(operation_id),
+                )
+            ).scalar_one()
+            actual_bytes = sum(item["byte_size"] for item in result.get("pages", []))
+            reservation = (
+                connection.execute(
+                    select(project_storage_reservations)
+                    .where(project_storage_reservations.c.id == reservation_id)
+                    .with_for_update()
+                )
+                .mappings()
+                .one()
+            )
+            if reservation["state"] != "active" or actual_bytes > reservation["reserved_bytes"]:
+                raise AirflowException("API acquisition quota reservation is unavailable")
             connection.execute(
                 update(project_storage_reservations)
                 .where(
-                    project_storage_reservations.c.operation_id == str(operation_id),
+                    project_storage_reservations.c.id == reservation_id,
                     project_storage_reservations.c.state == "active",
                 )
                 .values(
-                    state="settled",
-                    actual_bytes=result.get("byte_size", 0),
+                    state="committed",
+                    actual_bytes=actual_bytes,
+                    asset_id=result.get("pages", [{}])[0].get("asset_id"),
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )

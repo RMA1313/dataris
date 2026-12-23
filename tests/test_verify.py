@@ -35,6 +35,9 @@ def test_cleanup_preserves_matching_name_without_ownership(monkeypatch: pytest.M
     [
         (["probe"], frozenset({"probe"})),
         (["orphan-recovery"], frozenset({"orphan-recovery"})),
+        (["managed-url-acquisition"], frozenset({"managed-url-acquisition"})),
+        (["managed-api-acquisition"], frozenset({"managed-api-acquisition"})),
+        (["crawl-acquisition-handoff"], frozenset({"crawl-acquisition-handoff"})),
         (None, verify.AIRFLOW_SCENARIOS),
     ],
 )
@@ -225,6 +228,12 @@ def test_airflow_scenario_selector_defaults_to_comprehensive_suite() -> None:
 def test_airflow_scenario_selector_accepts_independent_selection() -> None:
     assert verify.parse_airflow_scenarios(["orphan-recovery"]) == {"orphan-recovery"}
     assert verify.parse_airflow_scenarios(["probe"]) == {"probe"}
+    for scenario in (
+        "managed-url-acquisition",
+        "managed-api-acquisition",
+        "crawl-acquisition-handoff",
+    ):
+        assert verify.parse_airflow_scenarios([scenario]) == {scenario}
     assert verify.parse_airflow_scenarios(["cooperative-cancellation"]) == {
         "cooperative-cancellation"
     }

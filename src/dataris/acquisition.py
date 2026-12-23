@@ -697,4 +697,6 @@ def acquire_distribution(
         )
         if isinstance(error, (AcquisitionError, RegistryError)):
             raise
-        raise AcquisitionError("Acquisition failed; inspect the sanitized attempt record") from None
+        # Preserve the traceback for internal diagnostics. The exception itself remains
+        # sanitized at this boundary, so callers receive no transport or storage details.
+        raise AcquisitionError("Acquisition failed; inspect the sanitized attempt record") from error
