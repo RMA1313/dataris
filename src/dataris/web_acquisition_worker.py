@@ -12,10 +12,16 @@ def crawl_worker_entrypoint(
     output: Any,
     transport_factory: Any = None,
 ) -> None:
-    from scrapy.utils.reactor import install_reactor
+    try:
+        from scrapy.utils.reactor import install_reactor
 
-    install_reactor("twisted.internet.selectreactor.SelectReactor")
+        install_reactor("twisted.internet.selectreactor.SelectReactor")
 
-    from dataris.web_acquisition import _crawl_worker
+        from dataris.web_acquisition import _crawl_worker
 
-    _crawl_worker(seed_urls, limits, output_directory, output, transport_factory)
+        _crawl_worker(seed_urls, limits, output_directory, output, transport_factory)
+    except BaseException:
+        import traceback
+
+        output.put({"worker_error": traceback.format_exc()[-16_384:]})
+        raise

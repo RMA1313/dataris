@@ -460,13 +460,21 @@ def create_app(
             route = request.scope.get("route")
             route_path = getattr(route, "path", "/unmatched")
             frames = [
-                (frame.name, frame.lineno) for frame in traceback.extract_tb(error.__traceback__)
+                (frame.filename, frame.name, frame.lineno)
+                for frame in traceback.extract_tb(error.__traceback__)
             ]
+            chain = []
+            current: BaseException | None = error
+            while current is not None:
+                message = str(current).replace("\r", " ").replace("\n", " ")[:500]
+                chain.append({"type": type(current).__name__, "message": message})
+                current = current.__cause__ or current.__context__
             LOGGER.error(
-                "API request failed route=%s request_id=%s error_type=%s frames=%s",
+                "API request failed route=%s request_id=%s error_type=%s chain=%s frames=%s",
                 route_path,
                 correlation_id,
                 type(error).__name__,
+                chain,
                 frames,
             )
             response = JSONResponse(

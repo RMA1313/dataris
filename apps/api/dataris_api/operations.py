@@ -33,6 +33,7 @@ from dataris.registry import (
 
 from .authorization import allowed, scoped_permissions
 from .catalog import _authorized_project
+from .identity import workspace_projects
 from .quotas import reserve
 from .transformations import _execution_configuration, _fingerprint, recipes
 
@@ -838,7 +839,11 @@ def submit_acquisition_service(
     operation_id: UUID | None = None,
 ) -> dict:
     """Validate, persist and hand off an authorized URL/API acquisition."""
-    from dataris.network_security import validate_public_url
+    from dataris.network_security import (
+        validate_public_url,
+        verifier_fixture_http_enabled,
+        verifier_fixture_url_validator,
+    )
 
     operation_id = operation_id or uuid4()
     if kind not in {"url", "api"}:
@@ -877,7 +882,12 @@ def submit_acquisition_service(
         kind, endpoint, body.source_id, body.dataset_id, config
     )
     try:
-        validate_public_url(endpoint)
+        validator = (
+            verifier_fixture_url_validator
+            if verifier_fixture_http_enabled()
+            else validate_public_url
+        )
+        validator(endpoint)
     except ValueError as error:
         raise HTTPException(
             422, "Endpoint must resolve exclusively to public HTTP(S) addresses"
@@ -911,7 +921,9 @@ def submit_acquisition_service(
         else:
             already_created = False
         project = connection.execute(
-            select(projects.c.workspace_id).where(projects.c.id == project_id)
+            select(workspace_projects.c.workspace_id)
+            .join(projects, projects.c.id == workspace_projects.c.project_id)
+            .where(projects.c.id == project_id, workspace_projects.c.status == "active")
         ).scalar_one_or_none()
         if project is None:
             raise HTTPException(404, "Project not found")

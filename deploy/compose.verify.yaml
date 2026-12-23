@@ -76,6 +76,9 @@ services:
       DATARIS_MIGRATION_DATABASE: dataris_verify
       DATARIS_POSTGRES_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
       DATARIS_WORKFLOW_DB_PASSWORD: ${VERIFY_DB_PASSWORD:?required}
+      DATARIS_VERIFY_HTTP_FIXTURE: ${VERIFY_HTTP_FIXTURE_MODE:-disabled}
+      DATARIS_VERIFY_HTTP_HOST: synthetic-http-fixture
+      DATARIS_VERIFY_HTTP_PORT: "8765"
     volumes: &airflow-mounts
       - type: bind
         source: ${VERIFY_ROOT:?required}/dags

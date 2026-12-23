@@ -1627,6 +1627,9 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
             retries=2,
             timeout_seconds=30,
             cancellation_check=cancellation_check,
+            transport_factory=__import__(
+                "dataris.network_security", fromlist=["verifier_http_transport"]
+            ).verifier_http_transport,
             url_validator=__import__(
                 "dataris.network_security", fromlist=["verifier_fixture_url_validator"]
             ).verifier_fixture_url_validator,
@@ -1697,7 +1700,12 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                 )
             )
         return {"status": "succeeded", "asset_id": str(result["asset_id"])}
-    except Exception:
+    except Exception as error:
+        import logging
+
+        logging.getLogger("dataris.application.url").exception(
+            "URL acquisition failed operation_id=%s attempt=%s", operation_id, attempt
+        )
         with database.begin() as connection:
             connection.execute(
                 update(application_operations)
@@ -1734,7 +1742,9 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
-        raise AirflowException("Application URL acquisition failed") from None
+        raise AirflowException(
+            f"Application URL acquisition failed operation_id={operation_id} attempt={attempt}"
+        ) from error
     finally:
         database.dispose()
 
@@ -1837,6 +1847,9 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
             retries=config.get("retries", 2),
             max_bytes=config.get("max_bytes", 10_000_000),
             timeout_seconds=config.get("timeout_seconds", 30),
+            transport_factory=__import__(
+                "dataris.network_security", fromlist=["verifier_http_transport"]
+            ).verifier_http_transport,
             url_validator=__import__(
                 "dataris.network_security", fromlist=["verifier_fixture_url_validator"]
             ).verifier_fixture_url_validator,
@@ -1905,7 +1918,12 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
                 )
             )
         return {"status": "succeeded", "pages": result.get("page_count", 0)}
-    except Exception:
+    except Exception as error:
+        import logging
+
+        logging.getLogger("dataris.application.api").exception(
+            "API acquisition failed operation_id=%s attempt=%s", operation_id, attempt
+        )
         with database.begin() as connection:
             connection.execute(
                 update(application_operations)
@@ -1933,7 +1951,9 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
-        raise AirflowException("Application API acquisition failed") from None
+        raise AirflowException(
+            f"Application API acquisition failed operation_id={operation_id} attempt={attempt}"
+        ) from error
     finally:
         database.dispose()
 
@@ -2049,7 +2069,9 @@ def execute_application_crawl(**context: Any) -> dict[str, Any]:
                 ).verifier_fixture_http_enabled(),
             ),
             _test_transport_factory=(
-                (lambda: None)
+                __import__(
+                    "dataris.network_security", fromlist=["verifier_http_transport"]
+                ).verifier_http_transport
                 if __import__(
                     "dataris.network_security",
                     fromlist=["verifier_fixture_http_enabled"],
@@ -2105,7 +2127,12 @@ def execute_application_crawl(**context: Any) -> dict[str, Any]:
                 .values(status="succeeded", updated_at=__import__("sqlalchemy").func.now())
             )
         return {"status": "succeeded", "discovered": len(result.get("resources", []))}
-    except Exception:
+    except Exception as error:
+        import logging
+
+        logging.getLogger("dataris.application.crawl").exception(
+            "Crawl failed operation_id=%s attempt=%s", operation_id, attempt
+        )
         with database.begin() as connection:
             connection.execute(
                 update(web_crawl_runs)
@@ -2125,7 +2152,9 @@ def execute_application_crawl(**context: Any) -> dict[str, Any]:
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
-        raise AirflowException("Application crawl failed") from None
+        raise AirflowException(
+            f"Application crawl failed operation_id={operation_id} attempt={attempt}"
+        ) from error
     finally:
         database.dispose()
 

@@ -114,6 +114,11 @@ class PublicHTTPTransport(httpx.HTTPTransport):
             self._resolver,
         )
 
+    @staticmethod
+    def _resolve_host(host: str, port: int) -> tuple[str, ...]:
+        scheme = "https" if port == 443 else "http"
+        return validate_public_url(f"{scheme}://{host}:{port}")
+
 
 def verifier_http_transport() -> httpx.HTTPTransport:
     """Use the isolated verifier's fixed fixture endpoint when explicitly enabled."""
@@ -174,12 +179,6 @@ def verifier_fixture_http_enabled() -> bool:
     import os
 
     return os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") == "enabled"
-
-    @staticmethod
-    def _resolve_host(host: str, port: int) -> tuple[str, ...]:
-        scheme = "https" if port == 443 else "http"
-        return validate_public_url(f"{scheme}://{host}:{port}")
-
 
 def public_http_client(
     *, timeout: httpx.Timeout | float, headers: dict[str, str] | None = None

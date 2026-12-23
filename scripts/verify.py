@@ -43,6 +43,7 @@ RUSTFS_IMAGE = (
 DOCKER_TIMEOUT_SECONDS = 30
 DOCKER_BUILD_TIMEOUT_SECONDS = 900
 READINESS_TIMEOUT_SECONDS = 90
+COMPOSE_STARTUP_TIMEOUT_SECONDS = 180
 VERIFICATION_COMPOSE_FILE = ROOT / "deploy" / "compose.verify.yaml"
 
 
@@ -870,7 +871,7 @@ with engine.begin() as connection:
     connection.execute(insert(projects).values(id=project_id,name=project_config['name'],configuration=project_config))
     connection.execute(insert(project_datasets).values(project_id=project_id,dataset_id=dataset_id,enabled=True))
     source_id = uuid.uuid4()
-    source_config = {'contract_version':'1.0','id':str(source_id),'kind':'source','name':'Synthetic API','access_method':'api','access_locations':['https://127.0.0.1:8765/api'],'refresh':{'policy':'manual'},'acquisition_strategy':'full','enabled':False}
+    source_config = {'contract_version':'1.0','id':str(source_id),'kind':'source','name':'Synthetic API','access_method':'api','access_locations':['http://synthetic-http-fixture:8765/file.csv','http://synthetic-http-fixture:8765/api/page/1','http://synthetic-http-fixture:8765/crawl/data.csv'],'refresh':{'policy':'manual'},'acquisition_strategy':'full','enabled':False}
     Registry().register(connection,'source',source_config)
     connection.execute(insert(project_sources).values(project_id=project_id,source_id=source_id,enabled=True))
     connection.execute(insert(workspace_projects).values(workspace_id=workspace_id,project_id=project_id,created_at=now))
@@ -1261,10 +1262,20 @@ from types import SimpleNamespace
 from uuid import UUID
 from starlette.requests import Request
 from dataris_api.operations import CrawlSubmission,submit_crawl_for_test
-from dataris_api.main import app
-scope={{"type":"http","method":"POST","path":"/","headers":[],"app":app}}
+from dataris_api.main import app,_load_database_engine
+from dataris_api.config import ApplicationSettings
+from dataris_api.identity import digest
+from dataris_api import operations
+from dataris.network_security import verifier_fixture_url_validator
+operations.validate_public_url=verifier_fixture_url_validator
+scope={{"type":"http","method":"POST","path":"/","headers":[
+ (b"cookie",({json.dumps(f"dataris_csrf={fixture['csrf']}")}).encode()),
+ (b"x-csrf-token",({json.dumps(str(fixture["csrf"]))}).encode())],"app":app}}
 request=Request(scope)
-request.state.session={{"user_id":UUID({json.dumps(str(fixture["user_id"]))})}}
+app.state.engine=_load_database_engine(ApplicationSettings.from_environment())
+app.state.settings=ApplicationSettings.from_environment()
+request.state.session={{"user_id":UUID({json.dumps(str(fixture["user_id"]))}),
+ "csrf_hash":digest({json.dumps(str(fixture["csrf"]))})}}
 body=CrawlSubmission(source_id=UUID({json.dumps(str(fixture["source_id"]))}),
  seed_urls=["http://synthetic-http-fixture:8765/crawl/"],
  allowed_domains=["synthetic-http-fixture"],max_depth=2,max_requests=10,obey_robots_txt=True)
@@ -1286,9 +1297,6 @@ def run_managed_acquisition_scenario(
     scenario: str,
 ) -> dict:
     """Run and inspect one isolated managed acquisition DAG end to end."""
-    from dataris.network_security import verifier_fixture_url_validator
-
-    verifier_fixture_url_validator("http://synthetic-http-fixture:8765/file.csv")
     base = f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}"
     dag = {
         "managed-url-acquisition": "dataris_application_url",
@@ -1379,6 +1387,15 @@ def run_managed_acquisition_scenario(
         observed = wait_for_managed_operation(docker, project, fixture, operation_id)
     if observed.get("status") != "succeeded":
         raise RuntimeError(f"Managed acquisition failed: {observed}")
+    output_ids = observed.get("output_asset_ids")
+    expected_outputs = 2 if scenario == "managed-api-acquisition" else 1
+    if not isinstance(output_ids, list) or len(output_ids) != expected_outputs:
+        raise RuntimeError(
+            f"Managed acquisition persisted {len(output_ids or [])} assets; "
+            f"expected {expected_outputs} for {scenario}"
+        )
+    if observed.get("quota_reservation_state") != "committed":
+        raise RuntimeError(f"Managed acquisition quota was not committed: {observed}")
     print(f"Actual DAG {dag} succeeded for operation {operation_id}.")
     return observed
 
@@ -2906,6 +2923,7 @@ def airflow_stack(
                     else []
                 ),
                 env_file=env_file,
+                timeout=COMPOSE_STARTUP_TIMEOUT_SECONDS + 30,
             )
             if started.returncode:
                 raise RuntimeError(f"Compose service startup failed: {started.stderr.strip()}")
@@ -2917,7 +2935,7 @@ def airflow_stack(
                     "-d",
                     "--wait",
                     "--wait-timeout",
-                    str(READINESS_TIMEOUT_SECONDS),
+                    str(COMPOSE_STARTUP_TIMEOUT_SECONDS),
                     "airflow-api-server",
                 ],
                 env_file=env_file,
@@ -2933,7 +2951,7 @@ def airflow_stack(
                         "-d",
                         "--wait",
                         "--wait-timeout",
-                        str(READINESS_TIMEOUT_SECONDS),
+                        str(COMPOSE_STARTUP_TIMEOUT_SECONDS),
                         "application-api",
                     ],
                     env_file=env_file,
@@ -3207,8 +3225,23 @@ def airflow_stack(
                 "managed-api-acquisition",
                 "crawl-acquisition-handoff",
             }:
-                scenario = next(iter(selected_scenarios))
-                run_managed_acquisition_scenario(docker, project, scheduler, fixture, scenario)
+                scenario_errors = []
+                for scenario in (
+                    "managed-url-acquisition",
+                    "managed-api-acquisition",
+                    "crawl-acquisition-handoff",
+                ):
+                    if scenario not in selected_scenarios:
+                        continue
+                    try:
+                        run_managed_acquisition_scenario(
+                            docker, project, scheduler, fixture, scenario
+                        )
+                    except Exception as error:
+                        scenario_errors.append(f"{scenario}: {error}")
+                        print(f"Scenario failed; continuing: {scenario}: {error}", file=sys.stderr)
+                if scenario_errors:
+                    raise RuntimeError("; ".join(scenario_errors))
                 raise AirflowScenarioCompleteError
             if airflow_scenario_requested(selected_scenarios, "managed-silver"):
                 unpaused = docker_command(
@@ -3420,8 +3453,13 @@ def airflow_stack(
                 )
                 print(details.stdout.strip(), file=sys.stderr)
                 tail = docker_command(docker, ["logs", "--tail=100", container_id])
-                if tail.stdout:
-                    print(tail.stdout[-5000:], file=sys.stderr)
+                combined_logs = tail.stdout + tail.stderr
+                if combined_logs:
+                    print(combined_logs[-5000:], file=sys.stderr)
+                    safe_name = details.stdout.strip().split()[0].strip("/")
+                    log_path = directory / f"{safe_name}.log"
+                    log_path.write_text(combined_logs, encoding="utf-8")
+                    print(f"Retained verifier diagnostics at {log_path}.", file=sys.stderr)
         finally:
             preserve_browser_stack = (
                 (browser and airflow_scenario_requested(selected_scenarios, "browser-operations"))
@@ -3466,12 +3504,23 @@ def airflow_stack(
             or selected_scenarios == frozenset({"recovery-fixture"})
             and result == 0
         )
+        preserve_failed_diagnostics = result != 0 and bool(
+            selected_scenarios
+            & {
+                "managed-url-acquisition",
+                "managed-api-acquisition",
+                "crawl-acquisition-handoff",
+            }
+        )
         if not preserve_browser_stack:
             if not remove_owned_network(docker, f"dataris-verify-{execution_id}", execution_id):
                 result = 3
-            scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
-            if not scratch_mounts_clean or not remove_verification_directory(directory):
-                result = 3
+            if preserve_failed_diagnostics:
+                print(f"Retained failed scenario diagnostics at {directory}.", file=sys.stderr)
+            else:
+                scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
+                if not scratch_mounts_clean or not remove_verification_directory(directory):
+                    result = 3
         return result
     except (OSError, RuntimeError) as error:
         print(f"Could not prepare Airflow verification: {error}", file=sys.stderr)

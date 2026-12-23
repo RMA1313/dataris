@@ -77,7 +77,12 @@ class SecureHTTPDownloadHandler:
         self.timeout = settings.getfloat("DOWNLOAD_TIMEOUT")
         self.max_bytes = settings.getint("DOWNLOAD_MAXSIZE")
         factory = (
-            verifier_http_transport
+            settings.get("DATARIS_TEST_TRANSPORT_FACTORY")
+            or (
+                verifier_http_transport
+                if os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") == "enabled"
+                else PublicHTTPTransport
+            )
             if settings.getbool("DATARIS_TEST_LOOPBACK_TRANSPORT", False)
             else PublicHTTPTransport
         )
@@ -410,6 +415,8 @@ def discover_web_resources(
             raise ValueError("Every seed URL must be inside the explicitly allowed domains")
         if verifier_fixture_http_enabled():
             _validate_verifier_fixture_url(seed)
+        elif limits.allow_private_destinations:
+            validate_public_url(seed, allow_private=True)
         else:
             validate_public_url(seed, allow_private=limits.allow_private_destinations)
     if _test_transport_factory is not None and not (
@@ -422,7 +429,9 @@ def discover_web_resources(
     ):
         raise RuntimeError("Web discovery is disabled until security acceptance passes")
 
-    context = multiprocessing.get_context("spawn")
+    # Airflow tasks run under the airflow CLI, which spawn would re-execute as
+    # __main__ in the child and initialize an unrelated metadata database.
+    context = multiprocessing.get_context("fork" if os.name == "posix" else "spawn")
     temp_directory = tempfile.TemporaryDirectory(prefix="dataris-web-")
     output = context.Queue(maxsize=1)
     process = context.Process(
@@ -452,6 +461,8 @@ def discover_web_resources(
     output.close()
     if process.exitcode != 0 or result is None:
         temp_directory.cleanup()
+        if isinstance(result, dict) and isinstance(result.get("worker_error"), str):
+            raise RuntimeError(f"Web crawler worker failed: {result['worker_error']}")
         raise RuntimeError("Web crawler failed before returning acquisition evidence")
     result["_temporary_directory"] = temp_directory
     return result
@@ -484,6 +495,7 @@ def _crawl_worker(
     settings = _crawler_settings(limits)
     if transport_factory is not None:
         settings.set("DATARIS_TEST_LOOPBACK_TRANSPORT", transport_factory is not None)
+        settings.set("DATARIS_TEST_TRANSPORT_FACTORY", transport_factory)
     runner = CrawlerRunner(settings=settings)
     result: dict[str, Any] = {}
 

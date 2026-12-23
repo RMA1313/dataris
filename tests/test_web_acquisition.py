@@ -165,6 +165,7 @@ def test_secure_handler_preserves_scrapy_response_contracts(web_site) -> None:  
                 "DOWNLOAD_TIMEOUT": 5,
                 "DOWNLOAD_MAXSIZE": 100_000,
                 "DATARIS_TEST_LOOPBACK_TRANSPORT": True,
+                "DATARIS_TEST_TRANSPORT_FACTORY": _loopback_transport,
             }
         )
     )
@@ -178,6 +179,22 @@ def test_secure_handler_preserves_scrapy_response_contracts(web_site) -> None:  
         assert archive.body == b"PK\x03\x04raw archive bytes\x00"
     finally:
         handler._client.close()
+
+
+def test_spawned_crawl_worker_receives_test_transport_factory(web_site) -> None:  # type: ignore[no-untyped-def]
+    base, counts = web_site
+    result = discover_web_resources(
+        [base + "/"],
+        limits=_limits("127.0.0.1", max_requests=1),
+        _test_transport_factory=_loopback_transport,
+    )
+    try:
+        assert result["request_count"] == 1
+        assert counts["/"] == 1
+    finally:
+        from dataris.web_acquisition import close_web_crawl
+
+        close_web_crawl(result)
 
 
 def test_production_crawl_gate_stays_closed(monkeypatch: pytest.MonkeyPatch, web_site) -> None:  # type: ignore[no-untyped-def]
