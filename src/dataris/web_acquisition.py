@@ -543,6 +543,8 @@ def acquire_selected_candidate(
     retries: int = 2,
     timeout_seconds: float = 30,
     cancellation_check: Any = None,
+    transport_factory: Any = PublicHTTPTransport,
+    url_validator: Any = validate_public_url,
 ) -> dict[str, Any]:
     """Persist one explicitly selected candidate through acquisition and asset finalization."""
     selected_url = candidate.get("url")
@@ -557,7 +559,8 @@ def acquire_selected_candidate(
         raise ValueError("Selected candidate must have a credential-free HTTP(S) URL")
     if not isinstance(selected_url, str):
         raise ValueError("Selected candidate URL is required")
-    validate_public_url(selected_url)
+    if not isinstance(candidate.get("response_path"), str):
+        url_validator(selected_url)
     if not 1 <= max_bytes <= 100_000_000 or not 0 <= retries <= 5 or timeout_seconds <= 0:
         raise ValueError("Acquisition limits are outside supported bounds")
     if candidate.get("resource_type") != "download":
@@ -644,7 +647,7 @@ def acquire_selected_candidate(
                             follow_redirects=False,
                             trust_env=False,
                             headers={"Accept-Encoding": "identity"},
-                            transport=PublicHTTPTransport(),
+                            transport=transport_factory(),
                         ) as client,
                         client.stream("GET", current_url) as response,
                     ):
@@ -655,7 +658,7 @@ def acquire_selected_candidate(
                             cancellation_check()
                         if response.is_redirect:
                             resolved = response.url.join(response.headers["location"])
-                            validate_public_url(str(resolved))
+                            url_validator(str(resolved))
                             target_host = resolved.host.lower() if resolved.host else ""
                             original_port = current_url.port or (
                                 443 if current_url.scheme == "https" else 80

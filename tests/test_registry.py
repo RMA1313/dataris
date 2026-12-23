@@ -359,13 +359,16 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
     engine, base_engine, schema = _postgres_engine(tmp_path)
     registry = AssetRegistry()
     dataset_id, source_id, storage_id = uuid4(), uuid4(), uuid4()
-    local_http_transport = lambda: PublicHTTPTransport(
-        resolver=lambda host, port: (
-            ("127.0.0.1",)
-            if host in {"127.0.0.1", "localhost"}
-            else validate_public_url(f"http://{host}:{port}")
+
+    def local_http_transport() -> PublicHTTPTransport:
+        return PublicHTTPTransport(
+            resolver=lambda host, port: (
+                ("127.0.0.1",)
+                if host in {"127.0.0.1", "localhost"}
+                else validate_public_url(f"http://{host}:{port}")
+            )
         )
-    )
+
     distribution_ids = {
         name: uuid4()
         for name in (
@@ -428,9 +431,9 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                     self.send_response(206)
                     self.send_header(
                         "Content-Range",
-                        f"bytes {offset}-{len(resume_content) - 1}/{len(resume_content)}",
+                        f"bytes {offset + 1}-{len(resume_content) - 1}/{len(resume_content)}",
                     )
-                    body = resume_content[offset:]
+                    body = resume_content[offset + 1 :]
                 elif requested_range and mode not in {"ignore-range", "etag-change"}:
                     offset = int(requested_range.removeprefix("bytes=").removesuffix("-"))
                     self.send_response(206)
@@ -582,6 +585,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["success"],
             storage_id=storage_id,
+            transport_factory=local_http_transport,
         )
         assert success["byte_size"] == len(content)
         assert success["sha256"] == hashlib.sha256(content).hexdigest()
@@ -809,7 +813,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             registry,
             engine.connect,
             candidate={
-                "url": "https://example.com/success",
+                "url": f"{base_url}/success",
                 "resource_type": "download",
                 "status": 200,
                 "content_type": "application/octet-stream",
@@ -819,6 +823,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             dataset_id=dataset_id,
             storage_id=storage_id,
             distribution_id=distribution_ids["success"],
+            transport_factory=local_http_transport,
         )
         assert selected["byte_size"] == len(content)
         assert selected["sha256"] == hashlib.sha256(content).hexdigest()
@@ -849,6 +854,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
                 dataset_id=dataset_id,
                 storage_id=storage_id,
                 max_bytes=10,
+                transport_factory=local_http_transport,
             )
         assert not list((root / ".dataris-staging").iterdir())
         oversized_response.unlink(missing_ok=True)

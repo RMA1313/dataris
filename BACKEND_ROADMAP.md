@@ -21,7 +21,7 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 ## Baseline and blockers
 
-The development baseline is READY. DTR-102 and DTR-103 are DONE; OpenAPI export, generated TypeScript schema, PostgreSQL lineage evidence and handoff updates are recorded in `BACKLOG.csv`. DTR-101 is unresolved on acquisition retry/resume accounting and independent Airflow acquisition acceptance. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
+The development baseline is READY. DTR-102 and DTR-103 are DONE; OpenAPI export, generated TypeScript schema, PostgreSQL lineage evidence and handoff updates are recorded in `BACKLOG.csv`. DTR-101 direct HTTP retry/resume and accounting assertions pass, while managed URL/API/crawl Airflow execution and quota settlement remain unverified. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
 
 ## Initial execution queue
 
