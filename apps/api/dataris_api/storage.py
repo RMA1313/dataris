@@ -24,7 +24,7 @@ from dataris.registry import (
     project_storage_quotas,
     storage_transfers,
 )
-from dataris.storage_backends import S3StorageBackend, capabilities_for
+from dataris.storage_backends import S3StorageBackend, UnsupportedStorageOperation, capabilities_for
 from dataris.storage_lifecycle import (
     reconcile_bronze_outputs,
     reconcile_project_operations,
@@ -82,6 +82,36 @@ class RecoveryRequest(BaseModel):
     dry_run: bool = True
 
 
+def _capabilities(root: StorageRootRecord) -> dict:
+    read_only = root.configuration.get("access", {}).get("write") == "denied"
+    if root.storage_type == "object_storage":
+        backend = S3StorageBackend(root)
+        if root.configuration.get("access", {}).get("read") != "allowed":
+            return capabilities_for(root.storage_type, read_only=True).__dict__
+        try:
+            return backend.validate_connectivity().__dict__
+        except UnsupportedStorageOperation:
+            raise
+        except Exception:
+            return capabilities_for(root.storage_type, read_only=read_only).__dict__
+    return capabilities_for(root.storage_type, read_only=read_only).__dict__
+
+
+class StorageCapabilitiesResponse(BaseModel):
+    mode: str
+    direct_read: bool
+    direct_write: bool
+    random_access: bool
+    range_read: bool
+    conditional_create: bool
+    atomic_rename: bool
+    exclusive_create: bool
+    resumable_transfer: bool
+    listing_consistency: str
+    read_only: bool
+    verification: str
+
+
 def authenticate_request(request: Request) -> None:
     request.app.state.authenticate_session(request)
 
@@ -124,7 +154,7 @@ def _storage_admin(connection, actor: UUID, workspace_id: UUID) -> None:
         raise HTTPException(404, "Resource not found")
 
 
-@router.post("/workspaces/{workspace_id}/storage/registered", status_code=201)
+@router.post("/workspaces/{workspace_id}/storage/registered", status_code=201, response_model=dict)
 def register_storage(workspace_id: UUID, body: StorageRegistration, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -158,7 +188,7 @@ def register_storage(workspace_id: UUID, body: StorageRegistration, request: Req
         "role": root.role,
         "configuration": _safe_configuration(root.configuration),
         "enabled": True,
-        "capabilities": capabilities_for(root.storage_type).__dict__,
+        "capabilities": _capabilities(root),
     }
 
 
@@ -307,10 +337,11 @@ def list_registered_storage(workspace_id: UUID, request: Request):
                 "type": root["storage_type"],
                 "role": root["role"],
                 "configuration": _safe_configuration(root["configuration"]),
-                "capabilities": capabilities_for(
-                    root["storage_type"],
-                    read_only=root["configuration"].get("access", {}).get("write") == "denied",
-                ).__dict__,
+                "capabilities": _capabilities(
+                    StorageRootRecord(
+                        root["id"], root["storage_type"], root["role"], root["configuration"]
+                    )
+                ),
             }
             for root in roots
         ]
@@ -352,10 +383,11 @@ def list_project_storage(workspace_id: UUID, project_id: UUID, request: Request)
                 "active": row["enabled"],
                 "configuration": _safe_configuration(row["configuration"]),
                 "selected_for": row["purpose"],
-                "capabilities": capabilities_for(
-                    row["storage_type"],
-                    read_only=row["configuration"].get("access", {}).get("write") == "denied",
-                ).__dict__,
+                "capabilities": _capabilities(
+                    StorageRootRecord(
+                        row["id"], row["storage_type"], row["role"], row["configuration"]
+                    )
+                ),
             }
             for row in rows
         ]
@@ -520,7 +552,13 @@ def validate_storage_location(
             raise HTTPException(409, "Storage location is inactive")
         root = StorageRootRecord(storage_id, row["storage_type"], row["role"], row["configuration"])
     if root.storage_type == "object_storage":
-        capabilities = S3StorageBackend(root).validate_connectivity()
+        try:
+            capabilities = S3StorageBackend(root).validate_connectivity()
+        except UnsupportedStorageOperation as error:
+            raise HTTPException(
+                501,
+                detail={"code": error.code, "message": "Storage operation is unsupported"},
+            ) from error
         capacity = {"state": "unknown"}
     else:
         resolved = resolve_local_path(root, "dataris-connectivity-check", allow_missing=True)

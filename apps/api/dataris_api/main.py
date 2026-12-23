@@ -46,7 +46,7 @@ from .quality_evaluations import router as quality_evaluations_router
 from .quality_rules import router as quality_rules_router
 from .schedules import router as schedules_router
 from .status import DatabaseReadiness, StatusService
-from .storage import router as storage_router
+from .storage import StorageCapabilitiesResponse, router as storage_router
 from .transformations import router as transformations_router
 from .workspaces import router as workspace_router
 
@@ -223,6 +223,21 @@ def create_app(
         schema["components"]["schemas"]["ErrorResponse"] = ErrorResponse.model_json_schema(
             ref_template="#/components/schemas/{model}"
         )
+        schema["components"]["schemas"]["StorageCapabilities"] = (
+            StorageCapabilitiesResponse.model_json_schema()
+        )
+        for path, methods in schema["paths"].items():
+            if path.endswith("/storage/registered") or path.endswith("/storage"):
+                for operation in methods.values():
+                    if not isinstance(operation, dict) or "responses" not in operation:
+                        continue
+                    for response in operation["responses"].values():
+                        for media in response.get("content", {}).values():
+                            response_schema = media.get("schema", {})
+                            if response_schema.get("type") == "object":
+                                response_schema.setdefault("properties", {})[
+                                    "capabilities"
+                                ] = {"$ref": "#/components/schemas/StorageCapabilities"}
         for path in schema["paths"].values():
             for operation in path.values():
                 if isinstance(operation, dict) and "responses" in operation:

@@ -31,3 +31,5 @@
 
 ## Storage and administration
 Workspace/project members, roles, registered roots, location policies, quota, transfer and recovery have dedicated endpoints. Require confirmation for destructive archive/role/policy actions and rely on server errors for final authorization. No generic comments/approval workflow exists.
+
+Storage records include a `capabilities` object. `verification` distinguishes tested local semantics (`local_semantics`), runtime verified endpoint behavior (`runtime_verified`), and provider-dependent S3 semantics (`provider_unverified`). Do not infer conditional creation, atomic rename, consistent listing, or resumable transfer from S3 compatibility alone. Unsupported backend operations use the structured `unsupported_operation` error code; transport and endpoint failures remain operational errors. Each storage ID has its own endpoint, credentials references, and network configuration.

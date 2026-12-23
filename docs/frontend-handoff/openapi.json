@@ -1560,7 +1560,6 @@
               "source_dataset",
               "acquired_asset",
               "operation_input",
-              "operation_execution",
               "operation_output",
               "product_version_asset"
             ],
@@ -3317,6 +3316,74 @@
           "recipe_revision"
         ],
         "title": "SilverSubmission",
+        "type": "object"
+      },
+      "StorageCapabilities": {
+        "properties": {
+          "atomic_rename": {
+            "title": "Atomic Rename",
+            "type": "boolean"
+          },
+          "conditional_create": {
+            "title": "Conditional Create",
+            "type": "boolean"
+          },
+          "direct_read": {
+            "title": "Direct Read",
+            "type": "boolean"
+          },
+          "direct_write": {
+            "title": "Direct Write",
+            "type": "boolean"
+          },
+          "exclusive_create": {
+            "title": "Exclusive Create",
+            "type": "boolean"
+          },
+          "listing_consistency": {
+            "title": "Listing Consistency",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "random_access": {
+            "title": "Random Access",
+            "type": "boolean"
+          },
+          "range_read": {
+            "title": "Range Read",
+            "type": "boolean"
+          },
+          "read_only": {
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "resumable_transfer": {
+            "title": "Resumable Transfer",
+            "type": "boolean"
+          },
+          "verification": {
+            "title": "Verification",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "direct_read",
+          "direct_write",
+          "random_access",
+          "range_read",
+          "conditional_create",
+          "atomic_rename",
+          "exclusive_create",
+          "resumable_transfer",
+          "listing_consistency",
+          "read_only",
+          "verification"
+        ],
+        "title": "StorageCapabilitiesResponse",
         "type": "object"
       },
       "StoragePolicy": {
@@ -14362,7 +14429,12 @@
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
-                  "description": "Open-ended JSON object; fields are defined by the runtime domain record.",
+                  "properties": {
+                    "capabilities": {
+                      "$ref": "#/components/schemas/StorageCapabilities"
+                    }
+                  },
+                  "title": "Response Register Storage Api V1 Workspaces  Workspace Id  Storage Registered Post",
                   "type": "object"
                 }
               }

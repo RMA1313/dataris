@@ -37,6 +37,12 @@ from dataris.local_storage import (
 StorageMode = Literal["direct", "transfer_only", "unavailable"]
 
 
+class UnsupportedStorageOperation(StorageAccessError):
+    """The selected backend cannot perform the requested operation."""
+
+    code = "unsupported_operation"
+
+
 @dataclass(frozen=True)
 class StorageCapabilities:
     """Explicitly describe supported semantics; callers must not infer them."""
@@ -52,6 +58,7 @@ class StorageCapabilities:
     resumable_transfer: bool = False
     listing_consistency: Literal["strong", "eventual", "unknown", "none"] = "none"
     read_only: bool = True
+    verification: Literal["local_semantics", "provider_unverified", "runtime_verified"] = "local_semantics"
 
 
 LOCAL_FILESYSTEM = StorageCapabilities(
@@ -92,6 +99,7 @@ S3_OBJECT_STORAGE = StorageCapabilities(
     resumable_transfer=True,
     listing_consistency="unknown",
     read_only=False,
+    verification="provider_unverified",
 )
 
 
@@ -114,12 +122,16 @@ def capabilities_for(storage_type: str, *, read_only: bool = False) -> StorageCa
             )
         )
     if storage_type == "object_storage":
-        return (
-            S3_OBJECT_STORAGE
-            if not read_only
-            else StorageCapabilities(
-                mode="direct", direct_read=True, range_read=True, listing_consistency="unknown"
-            )
+        return StorageCapabilities(
+            mode="direct",
+            direct_read=True,
+            direct_write=not read_only,
+            range_read=True,
+            conditional_create=False,
+            resumable_transfer=False,
+            listing_consistency="unknown",
+            read_only=read_only,
+            verification="provider_unverified",
         )
     if storage_type == "rclone_remote":
         return RCLONE_REMOTE
@@ -139,6 +151,8 @@ class ResolvedAsset:
     def open(self, *, byte_range: tuple[int, int] | None = None):
         if self.backend is None:
             if byte_range is not None:
+                if not capabilities_for(self.root.storage_type).range_read:
+                    raise UnsupportedStorageOperation("Backend does not support byte-range reads")
                 with open_local_asset(self.root, self.location.relative_path) as stream:
                     stream.seek(byte_range[0])
                     yield _LimitedStream(stream, byte_range[1] - byte_range[0] + 1)
@@ -147,7 +161,7 @@ class ResolvedAsset:
                     yield stream
         else:
             if byte_range is not None and not self.backend.capabilities.range_read:
-                raise StorageAccessError("Registered backend does not support byte-range reads")
+                raise UnsupportedStorageOperation("Backend does not support byte-range reads")
             with self.backend.open(self.location.relative_path, byte_range=byte_range) as stream:
                 yield stream
 
@@ -342,9 +356,25 @@ class S3StorageBackend:
                 raise ValueError("Invalid object byte range")
             request["Range"] = f"bytes={start}-{end}"
         try:
-            return self.client.get_object(**request)["Body"]
+            response = self.client.get_object(**request)
+            if byte_range is not None and not (
+                response.get("ContentRange") or response.get("Content-Range")
+            ):
+                try:
+                    response["Body"].close()
+                finally:
+                    raise UnsupportedStorageOperation(
+                        "S3 provider did not confirm byte-range read support"
+                    )
+            return response["Body"]
+        except UnsupportedStorageOperation:
+            raise
         except Exception as error:
             raise StorageAccessError("S3 object read failed") from error
+
+    def unsupported_operation(self, operation: str) -> None:
+        """Raise a typed error for operations outside this direct S3 adapter contract."""
+        raise UnsupportedStorageOperation(f"S3 adapter does not support {operation}")
 
     def stat(self, relative_path: str) -> dict[str, object]:
         if self.configuration.get("access", {}).get("read") != "allowed":

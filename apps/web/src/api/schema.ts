@@ -3054,7 +3054,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "source_dataset" | "acquired_asset" | "operation_input" | "operation_execution" | "operation_output" | "product_version_asset";
+            kind: "source_dataset" | "acquired_asset" | "operation_input" | "operation_output" | "product_version_asset";
             /** Source */
             source: string;
             /** Target */
@@ -3801,6 +3801,33 @@ export interface components {
             recipe_id: string;
             /** Recipe Revision */
             recipe_revision: number;
+        };
+        /** StorageCapabilitiesResponse */
+        StorageCapabilities: {
+            /** Atomic Rename */
+            atomic_rename: boolean;
+            /** Conditional Create */
+            conditional_create: boolean;
+            /** Direct Read */
+            direct_read: boolean;
+            /** Direct Write */
+            direct_write: boolean;
+            /** Exclusive Create */
+            exclusive_create: boolean;
+            /** Listing Consistency */
+            listing_consistency: string;
+            /** Mode */
+            mode: string;
+            /** Random Access */
+            random_access: boolean;
+            /** Range Read */
+            range_read: boolean;
+            /** Read Only */
+            read_only: boolean;
+            /** Resumable Transfer */
+            resumable_transfer: boolean;
+            /** Verification */
+            verification: string;
         };
         /** StoragePolicy */
         StoragePolicy: {
@@ -9988,6 +10015,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        capabilities?: components["schemas"]["StorageCapabilities"];
+                    } & {
                         [key: string]: unknown;
                     };
                 };

@@ -44,7 +44,7 @@ def test_backend_capabilities_do_not_conflate_filesystem_and_transfer_semantics(
     assert mounted.direct_write and not mounted.atomic_rename
     assert transfer.mode == "transfer_only" and not transfer.direct_read
     assert s3.range_read and s3.direct_write and not s3.read_only
-    assert s3.conditional_create
+    assert not s3.conditional_create and s3.verification == "provider_unverified"
     reader = capabilities_for("object_storage", read_only=True)
     assert reader.range_read and reader.read_only and not reader.direct_write
 
@@ -59,6 +59,47 @@ def test_s3_object_keys_reject_filesystem_escape_shapes(path: str) -> None:
 def test_s3_prefix_and_asset_key_remain_separate() -> None:
     backend = S3StorageBackend(_object_root(), client=object())
     assert backend.key("nested/data.csv") == "project/nested/data.csv"
+
+
+def test_s3_independent_endpoints_keep_identity_and_connection_configuration_separate(monkeypatch) -> None:
+    roots = []
+    for endpoint, bucket, access_ref in [
+        ("https://one.invalid", "one", "ONE_ACCESS"),
+        ("https://two.invalid", "two", "TWO_ACCESS"),
+    ]:
+        root = _object_root()
+        root.configuration["root"].update(
+            endpoint_url=endpoint,
+            bucket=bucket,
+            access_key_environment_variable=access_ref,
+            secret_key_environment_variable=access_ref.replace("ACCESS", "SECRET"),
+        )
+        monkeypatch.setenv(access_ref, "synthetic-access")
+        monkeypatch.setenv(access_ref.replace("ACCESS", "SECRET"), "synthetic-secret")
+        roots.append((root, S3StorageBackend(root)))
+    assert roots[0][1].root.id != roots[1][1].root.id
+    assert roots[0][1].client.meta.endpoint_url == "https://one.invalid"
+    assert roots[1][1].client.meta.endpoint_url == "https://two.invalid"
+    assert roots[0][1].bucket == "one" and roots[1][1].bucket == "two"
+
+
+def test_s3_range_read_requires_provider_confirmation() -> None:
+    class Body:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    body = Body()
+
+    class Client:
+        def get_object(self, **kwargs):
+            assert kwargs["Range"] == "bytes=1-2"
+            return {"Body": body}
+
+    with pytest.raises(Exception, match="did not confirm byte-range"):
+        S3StorageBackend(_object_root(), client=Client()).open("file.csv", byte_range=(1, 2))
+    assert body.closed
 
 
 def test_s3_client_uses_endpoint_addressing_and_trusted_ca(tmp_path, monkeypatch) -> None:
