@@ -125,6 +125,36 @@ class RestrictedAcquisition(BaseModel):
     url: str = Field(min_length=1, max_length=2048)
 
 
+class AcquisitionPageResponse(BaseModel):
+    items: list[dict[str, Any]]
+    limit: int
+    offset: int
+    has_more: bool
+
+
+class UploadSessionResponse(BaseModel):
+    id: UUID
+    offset: int
+    expected_size: int
+    status: str
+    expires_at: datetime
+
+
+class UploadChunkResponse(BaseModel):
+    id: UUID
+    offset: int
+    expected_size: int
+    status: str
+
+
+class FinalizedUploadResponse(BaseModel):
+    asset_id: UUID
+    location_id: UUID | None = None
+    byte_size: int | None = None
+    sha256: str | None = None
+    status: str
+
+
 def _authenticate(request: Request) -> None:
     request.app.state.authenticate_session(request)
 
@@ -360,7 +390,9 @@ def upload_asset(
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions", status_code=201
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions",
+    status_code=201,
+    response_model=UploadSessionResponse,
 )
 def create_upload_session(
     workspace_id: UUID,
@@ -462,7 +494,8 @@ def create_upload_session(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}"
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}",
+    response_model=UploadSessionResponse,
 )
 def get_upload_session(workspace_id: UUID, project_id: UUID, session_id: UUID, request: Request):
     actor = request.state.session["user_id"]
@@ -520,7 +553,8 @@ def get_upload_session(workspace_id: UUID, project_id: UUID, session_id: UUID, r
 
 
 @router.patch(
-    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}"
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}",
+    response_model=UploadChunkResponse,
 )
 async def append_upload_chunk(
     workspace_id: UUID,
@@ -655,7 +689,8 @@ async def append_upload_chunk(
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}/finalize"
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions/upload-sessions/{session_id}/finalize",
+    response_model=FinalizedUploadResponse,
 )
 def finalize_upload_session(
     workspace_id: UUID, project_id: UUID, session_id: UUID, request: Request
@@ -841,7 +876,10 @@ def submit_url_acquisition(
         )
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/acquisitions")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/acquisitions",
+    response_model=AcquisitionPageResponse,
+)
 def acquisition_history(workspace_id: UUID, project_id: UUID, request: Request, limit: int = 50):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:

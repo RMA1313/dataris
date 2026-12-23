@@ -112,6 +112,19 @@ class CatalogSearchResponse(BaseModel):
     offset: int
 
 
+class CatalogPageResponse(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+    limit: int
+    offset: int
+
+
+class CatalogCapabilitiesResponse(BaseModel):
+    can_associate: bool
+    can_update: bool
+    can_read_asset_content: bool
+
+
 class DescriptiveMetadataResponse(BaseModel):
     id: UUID
     name: str
@@ -252,7 +265,10 @@ def _safe_row(row: dict[str, Any], kind: Entity) -> dict[str, Any]:
     return row
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/capabilities",
+    response_model=CatalogCapabilitiesResponse,
+)
 def catalog_capabilities(workspace_id: UUID, project_id: UUID, request: Request) -> dict[str, bool]:
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -456,7 +472,10 @@ def search_catalog(
     return {"items": [dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/{kind}",
+    response_model=CatalogPageResponse,
+)
 def list_entities(
     workspace_id: UUID,
     project_id: UUID,

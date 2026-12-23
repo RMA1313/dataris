@@ -145,6 +145,13 @@ class OperationList(BaseModel):
     has_more: bool
 
 
+class OperationSubmissionResponse(BaseModel):
+    operation_id: UUID
+    status: str
+    attempt: int
+    airflow_run_id: str
+
+
 def authenticate_request(request: Request) -> None:
     request.app.state.authenticate_session(request)
 
@@ -152,7 +159,11 @@ def authenticate_request(request: Request) -> None:
 router.dependencies.append(Depends(authenticate_request))
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/silver", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/silver",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, request: Request):
     """Persist an immutable recipe-bound Silver operation and dispatch its dedicated DAG."""
     actor = request.state.session["user_id"]
@@ -306,7 +317,11 @@ def submit_silver(workspace_id: UUID, project_id: UUID, body: SilverSubmission, 
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/gold", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/gold",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_gold(workspace_id: UUID, project_id: UUID, body: GoldSubmission, request: Request):
     """Persist a recipe revision and verified accepted Silver input bindings."""
     from dataris.registry import gold_recipe_revisions, layer_acceptance_decisions
@@ -1453,7 +1468,11 @@ def _airflow_task_states(
     return [str(item["state"]) for item in instances]
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/bronze", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/bronze",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -1579,7 +1598,11 @@ def submit_bronze(workspace_id: UUID, project_id: UUID, body: BronzeSubmission, 
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/url", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/url",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_url(workspace_id: UUID, project_id: UUID, body: UrlSubmission, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -1598,7 +1621,11 @@ def submit_url(workspace_id: UUID, project_id: UUID, body: UrlSubmission, reques
     )
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/operations/api", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/operations/api",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_api(workspace_id: UUID, project_id: UUID, body: ApiSubmission, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):

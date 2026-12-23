@@ -48,6 +48,38 @@
         "title": "AcceptanceDecisionInput",
         "type": "object"
       },
+      "AcquisitionPageResponse": {
+        "properties": {
+          "has_more": {
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset",
+          "has_more"
+        ],
+        "title": "AcquisitionPageResponse",
+        "type": "object"
+      },
       "ApiSubmission": {
         "additionalProperties": false,
         "properties": {
@@ -369,6 +401,61 @@
           "registry_api"
         ],
         "title": "CapabilitiesStatus",
+        "type": "object"
+      },
+      "CatalogCapabilitiesResponse": {
+        "properties": {
+          "can_associate": {
+            "title": "Can Associate",
+            "type": "boolean"
+          },
+          "can_read_asset_content": {
+            "title": "Can Read Asset Content",
+            "type": "boolean"
+          },
+          "can_update": {
+            "title": "Can Update",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_associate",
+          "can_update",
+          "can_read_asset_content"
+        ],
+        "title": "CatalogCapabilitiesResponse",
+        "type": "object"
+      },
+      "CatalogPageResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "CatalogPageResponse",
         "type": "object"
       },
       "CatalogSearchItem": {
@@ -744,6 +831,59 @@
           "rule_set_revision"
         ],
         "title": "EvaluationSubmission",
+        "type": "object"
+      },
+      "FinalizedUploadResponse": {
+        "properties": {
+          "asset_id": {
+            "format": "uuid",
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "byte_size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Byte Size"
+          },
+          "location_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location Id"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "asset_id",
+          "status"
+        ],
+        "title": "FinalizedUploadResponse",
         "type": "object"
       },
       "GoldPreviewRequest": {
@@ -1374,6 +1514,35 @@
           "has_more"
         ],
         "title": "OperationList",
+        "type": "object"
+      },
+      "OperationSubmissionResponse": {
+        "properties": {
+          "airflow_run_id": {
+            "title": "Airflow Run Id",
+            "type": "string"
+          },
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "status",
+          "attempt",
+          "airflow_run_id"
+        ],
+        "title": "OperationSubmissionResponse",
         "type": "object"
       },
       "PackageSubmit": {
@@ -2413,6 +2582,70 @@
           "type"
         ],
         "title": "TransformationStep",
+        "type": "object"
+      },
+      "UploadChunkResponse": {
+        "properties": {
+          "expected_size": {
+            "title": "Expected Size",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "offset",
+          "expected_size",
+          "status"
+        ],
+        "title": "UploadChunkResponse",
+        "type": "object"
+      },
+      "UploadSessionResponse": {
+        "properties": {
+          "expected_size": {
+            "title": "Expected Size",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "offset",
+          "expected_size",
+          "status",
+          "expires_at"
+        ],
+        "title": "UploadSessionResponse",
         "type": "object"
       },
       "UrlSubmission": {
@@ -3591,7 +3824,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionPageResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -3707,7 +3942,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSessionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -3816,7 +4053,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSessionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -3898,7 +4137,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/UploadChunkResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -3956,7 +4197,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FinalizedUploadResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -4585,11 +4828,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "boolean"
-                  },
-                  "title": "Response Catalog Capabilities Api V1 Workspaces  Workspace Id  Projects  Project Id  Catalog Capabilities Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CatalogCapabilitiesResponse"
                 }
               }
             },
@@ -5483,7 +5722,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogPageResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -7025,7 +7266,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -7083,7 +7326,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -7200,7 +7445,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -7259,7 +7506,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -7317,7 +7566,9 @@
           "202": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/OperationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"

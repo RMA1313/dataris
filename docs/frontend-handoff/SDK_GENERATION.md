@@ -1,17 +1,17 @@
 # SDK generation
 
-`openapi.json` is exported from `dataris_api.main.create_app()` using the locked `.venv-app` environment and current application settings. To refresh it from the repository root in PowerShell:
+`openapi.json` is the canonical generated HTTP contract. Export and verify it with the repository script and locked `.venv-app` environment:
 
 ```powershell
-$env:PYTHONPATH = (Resolve-Path 'src').Path + ';' + (Resolve-Path 'apps/api').Path
 $env:UV_PROJECT_ENVIRONMENT = (Resolve-Path '.venv-app').Path
-uv run --locked --no-sync --group test python -c "import json; from dataris_api.main import create_app; from dataris_api.config import ApplicationSettings; print(json.dumps(create_app(ApplicationSettings.from_environment()).openapi(), indent=2, sort_keys=True))" | Set-Content -Encoding utf8 docs/frontend-handoff/openapi.json
+uv run --locked --no-sync --group test python scripts/api_contract.py export
+uv run --locked --no-sync --group test python scripts/api_contract.py check
 ```
 
-A sharing/export pipeline may generate a TypeScript client with an already approved OpenAPI Generator or `openapi-typescript` tool. Neither is currently a repository dependency, so generation is intentionally documented rather than installed. Pin the chosen generator externally and record its version/config in the frontend project before relying on generated files. Example command when `openapi-typescript` is already available:
+Generate a reproducible TypeScript schema client with the existing frontend toolchain. Pin `openapi-typescript` to `7.10.1` in the frontend project lockfile, then run:
 
 ```sh
-npx --no-install openapi-typescript docs/frontend-handoff/openapi.json -o src/api/schema.ts
+npx --no-install openapi-typescript@7.10.1 docs/frontend-handoff/openapi.json -o src/api/schema.ts
 ```
 
-First validate JSON and OpenAPI references; generated clients do not replace runtime server validation or API behavior review. Treat operation-specific error shapes and untyped free-form evidence fields as contract limitations.
+The contract check rejects stale exports, removed operations/responses, and changed existing response schemas. New response models make the selected catalog, acquisition, and operation contracts explicit; remaining dictionary payloads and operation-specific error bodies remain represented as generated JSON schemas and need follow-up typed models where frontend use demonstrates value. Authentication uses HttpOnly session plus CSRF cookie/header; protected resources may return 404 on denied access. List pagination is route-specific: catalog entity lists return `items,total,limit,offset`, catalog search uses the same envelope, while acquisition history currently returns `items` and caps `limit` at 100. Query parameters and filters are defined per operation in OpenAPI.
