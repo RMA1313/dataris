@@ -44,6 +44,7 @@ from .pipelines import router as pipelines_router
 from .products import router as products_router
 from .quality_evaluations import router as quality_evaluations_router
 from .quality_rules import router as quality_rules_router
+from .requirements import router as requirements_router
 from .schedules import router as schedules_router
 from .status import DatabaseReadiness, StatusService
 from .storage import StorageCapabilitiesResponse
@@ -180,7 +181,7 @@ def create_app(
     application = FastAPI(
         title="Dataris API",
         version=selected_settings.application_version,
-        description="Dataris application identity and safe status endpoints.",
+        description="Dataris project data and operational APIs.",
         lifespan=lifespan,
         docs_url="/docs",
         redoc_url="/redoc",
@@ -204,6 +205,7 @@ def create_app(
     application.include_router(transformations_router)
     application.include_router(pipelines_router)
     application.include_router(quality_rules_router)
+    application.include_router(requirements_router)
     application.include_router(quality_evaluations_router)
     application.include_router(gold_router)
     application.include_router(products_router)

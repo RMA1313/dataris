@@ -1,0 +1,23 @@
+{
+  "requirement": {
+    "identifier": "rainfall",
+    "version": 1,
+    "description": "Daily rainfall by region",
+    "priority": "high",
+    "owner": "hydrology",
+    "status": "active",
+    "acceptance_criteria": ["daily values cover all regions"],
+    "information_need": {
+      "subject": "rainfall",
+      "variables": ["precipitation_mm"],
+      "temporal_coverage": {"from": "2000-01-01"},
+      "spatial_coverage": "all regions",
+      "granularity": "daily",
+      "update_frequency": "annual"
+    }
+  },
+  "coverage_examples": [
+    {"status": "unknown", "evidence": [], "decision": "No review recorded"},
+    {"status": "missing", "evidence": [{"reference": "synthetic source review"}], "decision": "No dataset covers the required period"}
+  ]
+}
