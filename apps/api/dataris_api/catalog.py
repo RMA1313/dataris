@@ -125,6 +125,30 @@ class CatalogCapabilitiesResponse(BaseModel):
     can_read_asset_content: bool
 
 
+class AssetProfileResponse(BaseModel):
+    execution_id: UUID | None
+    completed_at: str | None
+    discovery: dict[str, Any] | None
+    is_current: bool
+
+
+class CatalogIdentityEntity(BaseModel):
+    id: UUID
+    name: str
+
+
+class CatalogIdentityCandidate(CatalogIdentityEntity):
+    reasons: list[str]
+
+
+class CatalogIdentityResponse(BaseModel):
+    outcome: Literal["none", "exact", "candidate", "conflict"]
+    entity: CatalogIdentityEntity | None
+    candidates: list[CatalogIdentityCandidate]
+    conflicts: list[CatalogIdentityEntity] = Field(default_factory=list)
+    automatic_merge: bool = False
+
+
 class DescriptiveMetadataResponse(BaseModel):
     id: UUID
     name: str
@@ -947,7 +971,7 @@ def get_entity(
     return result
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile", response_model=AssetProfileResponse)
 def asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, request: Request):
     """Return the latest persisted discovery evidence for one visible asset."""
     actor = request.state.session["user_id"]
@@ -1540,7 +1564,7 @@ def discover_entities(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/resolve/{kind}")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/resolve/{kind}", response_model=CatalogIdentityResponse)
 def resolve_catalog_reference(
     workspace_id: UUID,
     project_id: UUID,
@@ -1604,7 +1628,7 @@ def resolve_catalog_reference(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/{kind}/{identity}")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/{kind}/{identity}", response_model=CatalogIdentityResponse)
 def resolve_catalog_identity(
     workspace_id: UUID,
     project_id: UUID,

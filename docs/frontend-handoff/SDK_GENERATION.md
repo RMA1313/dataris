@@ -8,10 +8,10 @@ uv run --locked --no-sync --group test python scripts/api_contract.py export
 uv run --locked --no-sync --group test python scripts/api_contract.py check
 ```
 
-Generate a reproducible TypeScript schema client with the existing frontend toolchain. Pin `openapi-typescript` to `7.10.1` in the frontend project lockfile, then run:
+Generate a reproducible TypeScript schema client with the existing frontend toolchain. `openapi-typescript` is pinned to `7.10.1` in the frontend package and lockfiles. Run from `apps/web`:
 
 ```sh
-npx --no-install openapi-typescript@7.10.1 docs/frontend-handoff/openapi.json -o src/api/schema.ts
+npx --no-install openapi-typescript@7.10.1 ../../docs/frontend-handoff/openapi.json -o src/api/schema.ts
 ```
 
-The contract check rejects stale exports, removed operations/responses, and changed existing response schemas. New response models make the selected catalog, acquisition, and operation contracts explicit; remaining dictionary payloads and operation-specific error bodies remain represented as generated JSON schemas and need follow-up typed models where frontend use demonstrates value. Authentication uses HttpOnly session plus CSRF cookie/header; protected resources may return 404 on denied access. List pagination is route-specific: catalog entity lists return `items,total,limit,offset`, catalog search uses the same envelope, while acquisition history currently returns `items` and caps `limit` at 100. Query parameters and filters are defined per operation in OpenAPI.
+The contract check rejects stale exports, removed operations/responses, and changed existing response schemas. Typed responses cover identity, catalog identity resolution, quality and remaining stable dictionary-based payloads as they are adopted. Validation failures are normalized at runtime to `{error:{code,message}}`; auth uses an HttpOnly session plus CSRF cookie/header, and protected resources may return 404 on denied access. Pagination is route-specific: catalog lists return `items,total,limit,offset`; acquisition history returns `items` and caps `limit` at 100. Query parameters and filters are defined per operation in OpenAPI. `src/api/schema.ts` is generated output; regenerate it after exporting OpenAPI and review the diff.

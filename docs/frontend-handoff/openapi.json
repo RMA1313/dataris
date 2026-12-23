@@ -48,6 +48,74 @@
         "title": "AcceptanceDecisionInput",
         "type": "object"
       },
+      "AcceptanceDecisionResponse": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "created_at"
+        ],
+        "title": "AcceptanceDecisionResponse",
+        "type": "object"
+      },
+      "AcceptanceEligibilityResponse": {
+        "properties": {
+          "automatic_decision": {
+            "title": "Automatic Decision",
+            "type": "boolean"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible",
+          "reasons",
+          "automatic_decision"
+        ],
+        "title": "AcceptanceEligibilityResponse",
+        "type": "object"
+      },
+      "AcceptanceHistoryResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "AcceptanceHistoryResponse",
+        "type": "object"
+      },
       "AcquisitionPageResponse": {
         "properties": {
           "has_more": {
@@ -213,6 +281,57 @@
         "title": "ApplicationStatus",
         "type": "object"
       },
+      "AssetProfileResponse": {
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "discovery": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery"
+          },
+          "execution_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Id"
+          },
+          "is_current": {
+            "title": "Is Current",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "completed_at",
+          "discovery",
+          "is_current"
+        ],
+        "title": "AssetProfileResponse",
+        "type": "object"
+      },
       "Association": {
         "additionalProperties": false,
         "properties": {
@@ -249,6 +368,19 @@
           "enabled"
         ],
         "title": "AssociationUpdate",
+        "type": "object"
+      },
+      "AuthorizationProbeResponse": {
+        "properties": {
+          "authorized": {
+            "title": "Authorized",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "authorized"
+        ],
+        "title": "AuthorizationProbeResponse",
         "type": "object"
       },
       "Body_create_upload_session_api_v1_workspaces__workspace_id__projects__project_id__acquisitions_upload_sessions_post": {
@@ -424,6 +556,102 @@
           "can_read_asset_content"
         ],
         "title": "CatalogCapabilitiesResponse",
+        "type": "object"
+      },
+      "CatalogIdentityCandidate": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "reasons"
+        ],
+        "title": "CatalogIdentityCandidate",
+        "type": "object"
+      },
+      "CatalogIdentityEntity": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "CatalogIdentityEntity",
+        "type": "object"
+      },
+      "CatalogIdentityResponse": {
+        "properties": {
+          "automatic_merge": {
+            "default": false,
+            "title": "Automatic Merge",
+            "type": "boolean"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogIdentityCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "conflicts": {
+            "items": {
+              "$ref": "#/components/schemas/CatalogIdentityEntity"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "entity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CatalogIdentityEntity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "enum": [
+              "none",
+              "exact",
+              "candidate",
+              "conflict"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome",
+          "entity",
+          "candidates"
+        ],
+        "title": "CatalogIdentityResponse",
         "type": "object"
       },
       "CatalogPageResponse": {
@@ -666,6 +894,38 @@
         "title": "DatabaseStatus",
         "type": "object"
       },
+      "DatasetQualitySummaryResponse": {
+        "properties": {
+          "exact_dataset_statistics": {
+            "title": "Exact Dataset Statistics",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "sampled": {
+            "title": "Sampled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "sampled",
+          "exact_dataset_statistics"
+        ],
+        "title": "DatasetQualitySummaryResponse",
+        "type": "object"
+      },
       "Definition": {
         "additionalProperties": false,
         "properties": {
@@ -807,6 +1067,73 @@
         "title": "EngineStatus",
         "type": "object"
       },
+      "EvaluationComparisonResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "EvaluationComparisonResponse",
+        "type": "object"
+      },
+      "EvaluationDetailResponse": {
+        "properties": {
+          "evaluation": {
+            "additionalProperties": true,
+            "title": "Evaluation",
+            "type": "object"
+          },
+          "results": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "evaluation",
+          "results"
+        ],
+        "title": "EvaluationDetailResponse",
+        "type": "object"
+      },
+      "EvaluationHistoryResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset"
+        ],
+        "title": "EvaluationHistoryResponse",
+        "type": "object"
+      },
       "EvaluationSubmission": {
         "additionalProperties": false,
         "properties": {
@@ -831,6 +1158,30 @@
           "rule_set_revision"
         ],
         "title": "EvaluationSubmission",
+        "type": "object"
+      },
+      "EvaluationSubmissionResponse": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "outcome"
+        ],
+        "title": "EvaluationSubmissionResponse",
         "type": "object"
       },
       "FinalizedUploadResponse": {
@@ -1077,6 +1428,48 @@
           "value"
         ],
         "title": "IdentityInput",
+        "type": "object"
+      },
+      "IdentityResponse": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "email_verified": {
+            "title": "Email Verified",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "email",
+          "email_verified"
+        ],
+        "title": "IdentityResponse",
+        "type": "object"
+      },
+      "LogoutResponse": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "LogoutResponse",
         "type": "object"
       },
       "MappingPreviewRequest": {
@@ -1559,6 +1952,22 @@
         "title": "PackageSubmit",
         "type": "object"
       },
+      "PermissionsResponse": {
+        "properties": {
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "permissions"
+        ],
+        "title": "PermissionsResponse",
+        "type": "object"
+      },
       "PermittedLocations": {
         "properties": {
           "storage_ids": {
@@ -1876,6 +2285,200 @@
           "destination_id"
         ],
         "title": "PublishRequest",
+        "type": "object"
+      },
+      "QualityAssignmentResponse": {
+        "properties": {
+          "asset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Asset Id"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "rule_set_id": {
+            "format": "uuid",
+            "title": "Rule Set Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rule_set_id",
+          "revision",
+          "dataset_id",
+          "asset_id"
+        ],
+        "title": "QualityAssignmentResponse",
+        "type": "object"
+      },
+      "QualityCapabilitiesResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "QualityCapabilitiesResponse",
+        "type": "object"
+      },
+      "QualityRuleDetailResponse": {
+        "properties": {
+          "revision": {
+            "additionalProperties": true,
+            "title": "Revision",
+            "type": "object"
+          },
+          "rule": {
+            "additionalProperties": true,
+            "title": "Rule",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rule",
+          "revision"
+        ],
+        "title": "QualityRuleDetailResponse",
+        "type": "object"
+      },
+      "QualityRuleListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "QualityRuleListResponse",
+        "type": "object"
+      },
+      "QualityRuleMutationResponse": {
+        "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "QualityRuleMutationResponse",
+        "type": "object"
+      },
+      "QualityRuleSetDetailResponse": {
+        "properties": {
+          "revision": {
+            "additionalProperties": true,
+            "title": "Revision",
+            "type": "object"
+          },
+          "rule_set": {
+            "additionalProperties": true,
+            "title": "Rule Set",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rule_set",
+          "revision"
+        ],
+        "title": "QualityRuleSetDetailResponse",
+        "type": "object"
+      },
+      "QualityValidationResponse": {
+        "properties": {
+          "errors": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "errors"
+        ],
+        "title": "QualityValidationResponse",
         "type": "object"
       },
       "QuotaConfiguration": {
@@ -2344,6 +2947,32 @@
         "title": "ScheduleInput",
         "type": "object"
       },
+      "SchemaDriftResponse": {
+        "properties": {
+          "after_asset_id": {
+            "format": "uuid",
+            "title": "After Asset Id",
+            "type": "string"
+          },
+          "before_asset_id": {
+            "format": "uuid",
+            "title": "Before Asset Id",
+            "type": "string"
+          },
+          "drift": {
+            "additionalProperties": true,
+            "title": "Drift",
+            "type": "object"
+          }
+        },
+        "required": [
+          "before_asset_id",
+          "after_asset_id",
+          "drift"
+        ],
+        "title": "SchemaDriftResponse",
+        "type": "object"
+      },
       "SilverSubmission": {
         "additionalProperties": false,
         "properties": {
@@ -2802,6 +3431,38 @@
         "title": "VersionCreate",
         "type": "object"
       },
+      "ViolationPageResponse": {
+        "properties": {
+          "bounded": {
+            "title": "Bounded",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "limit",
+          "offset",
+          "bounded"
+        ],
+        "title": "ViolationPageResponse",
+        "type": "object"
+      },
       "WorkspaceInput": {
         "properties": {
           "description": {
@@ -2956,7 +3617,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -2975,7 +3638,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -2994,7 +3659,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PermissionsResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -3013,7 +3680,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorizationProbeResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -4514,7 +5183,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AssetProfileResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -5242,7 +5913,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogIdentityResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -5313,7 +5986,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogIdentityResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9515,7 +10190,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptanceHistoryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9571,7 +10248,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptanceDecisionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9639,7 +10318,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptanceEligibilityResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9687,7 +10368,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityCapabilitiesResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9755,7 +10438,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationComparisonResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9825,7 +10510,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetQualitySummaryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9896,7 +10583,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationHistoryResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -9952,7 +10641,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationSubmissionResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10010,7 +10701,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationDetailResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10101,7 +10794,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ViolationPageResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10149,7 +10844,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleListResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10205,7 +10902,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10263,7 +10962,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityValidationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10321,7 +11022,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleSetDetailResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10387,7 +11090,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10445,7 +11150,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10553,7 +11260,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityAssignmentResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10611,7 +11320,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleListResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10659,7 +11370,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleListResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10715,7 +11428,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10773,7 +11488,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleDetailResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10839,7 +11556,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10897,7 +11616,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleMutationResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -10955,7 +11676,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/QualityRuleListResponse"
+                }
               }
             },
             "description": "Successful Response"
@@ -11023,7 +11746,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/SchemaDriftResponse"
+                }
               }
             },
             "description": "Successful Response"

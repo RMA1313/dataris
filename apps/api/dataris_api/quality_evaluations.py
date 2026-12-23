@@ -59,6 +59,63 @@ class AcceptanceDecisionInput(BaseModel):
         return value
 
 
+class EvaluationSubmissionResponse(BaseModel):
+    id: uuid.UUID
+    status: str
+    outcome: str
+
+
+class EvaluationHistoryResponse(BaseModel):
+    items: list[dict[str, Any]]
+    limit: int
+    offset: int
+
+
+class EvaluationDetailResponse(BaseModel):
+    evaluation: dict[str, Any]
+    results: list[dict[str, Any]]
+
+
+class ViolationPageResponse(BaseModel):
+    items: list[dict[str, Any]]
+    limit: int
+    offset: int
+    bounded: bool
+
+
+class DatasetQualitySummaryResponse(BaseModel):
+    items: list[dict[str, Any]]
+    limit: int
+    sampled: bool
+    exact_dataset_statistics: bool
+
+
+class EvaluationComparisonResponse(BaseModel):
+    items: list[dict[str, Any]]
+
+
+class SchemaDriftResponse(BaseModel):
+    before_asset_id: uuid.UUID
+    after_asset_id: uuid.UUID
+    drift: dict[str, Any]
+
+
+class AcceptanceEligibilityResponse(BaseModel):
+    eligible: bool
+    reasons: list[str]
+    automatic_decision: bool
+
+
+class AcceptanceDecisionResponse(BaseModel):
+    id: uuid.UUID
+    decision: str
+    created_at: datetime
+
+
+class AcceptanceHistoryResponse(BaseModel):
+    items: list[dict[str, Any]]
+
+
 def _asset_in_project(connection, project_id: uuid.UUID, asset_id: uuid.UUID):
     return (
         connection.execute(
@@ -128,7 +185,8 @@ def _project(request: Request, workspace_id: uuid.UUID, project_id: uuid.UUID) -
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations", status_code=201
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations", status_code=201,
+    response_model=EvaluationSubmissionResponse,
 )
 def submit_evaluation(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: EvaluationSubmission, request: Request
@@ -334,7 +392,7 @@ def submit_evaluation(
     return {"id": evaluation_id, "status": "failed" if error else "succeeded", "outcome": final}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations", response_model=EvaluationHistoryResponse)
 def evaluation_history(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
@@ -358,7 +416,7 @@ def evaluation_history(
     return {"items": [dict(row) for row in rows], "limit": limit, "offset": offset}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations/{evaluation_id}")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations/{evaluation_id}", response_model=EvaluationDetailResponse)
 def evaluation_detail(
     workspace_id: uuid.UUID, project_id: uuid.UUID, evaluation_id: uuid.UUID, request: Request
 ):
@@ -389,7 +447,8 @@ def evaluation_detail(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations/{evaluation_id}/results/{rule_id}/violations"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/evaluations/{evaluation_id}/results/{rule_id}/violations",
+    response_model=ViolationPageResponse,
 )
 def rule_violations(
     workspace_id: uuid.UUID,
@@ -429,7 +488,8 @@ def rule_violations(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/datasets/{dataset_id}/summary"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/datasets/{dataset_id}/summary",
+    response_model=DatasetQualitySummaryResponse,
 )
 def dataset_quality_summary(
     workspace_id: uuid.UUID,
@@ -471,7 +531,8 @@ def dataset_quality_summary(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/comparisons/{left_id}/{right_id}"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/comparisons/{left_id}/{right_id}",
+    response_model=EvaluationComparisonResponse,
 )
 def compare_evaluations(
     workspace_id: uuid.UUID,
@@ -556,7 +617,8 @@ def compare_evaluations(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/schema-drift/{before_id}/{after_id}"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/schema-drift/{before_id}/{after_id}",
+    response_model=SchemaDriftResponse,
 )
 def schema_drift(
     workspace_id: uuid.UUID,
@@ -581,7 +643,8 @@ def schema_drift(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-eligibility/{asset_id}/{evaluation_id}"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-eligibility/{asset_id}/{evaluation_id}",
+    response_model=AcceptanceEligibilityResponse,
 )
 def acceptance_eligibility(
     workspace_id: uuid.UUID,
@@ -633,7 +696,8 @@ def acceptance_eligibility(
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-decisions", status_code=201
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-decisions", status_code=201,
+    response_model=AcceptanceDecisionResponse,
 )
 def create_acceptance_decision(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: AcceptanceDecisionInput, request: Request
@@ -698,7 +762,7 @@ def create_acceptance_decision(
     return {"id": identity, "decision": body.decision, "created_at": now}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-decisions")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/acceptance-decisions", response_model=AcceptanceHistoryResponse)
 def acceptance_history(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,

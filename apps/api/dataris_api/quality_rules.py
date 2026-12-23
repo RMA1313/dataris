@@ -131,6 +131,44 @@ class RuleSetDefinition(BaseModel):
     bindings: list[dict[str, Any]]
 
 
+class QualityCapabilitiesResponse(BaseModel):
+    items: list[dict[str, Any]]
+
+
+class QualityRuleMutationResponse(BaseModel):
+    id: uuid.UUID
+    revision: int | None = None
+    fingerprint: str | None = None
+    archived: bool | None = None
+
+
+class QualityRuleListResponse(BaseModel):
+    items: list[dict[str, Any]]
+
+
+class QualityRuleDetailResponse(BaseModel):
+    rule: dict[str, Any]
+    revision: dict[str, Any]
+
+
+class QualityRuleSetDetailResponse(BaseModel):
+    rule_set: dict[str, Any]
+    revision: dict[str, Any]
+
+
+class QualityAssignmentResponse(BaseModel):
+    id: uuid.UUID
+    rule_set_id: uuid.UUID
+    revision: int
+    dataset_id: uuid.UUID | None
+    asset_id: uuid.UUID | None
+
+
+class QualityValidationResponse(BaseModel):
+    valid: bool
+    errors: list[dict[str, Any]]
+
+
 def _authorized(
     request: Request,
     workspace_id: uuid.UUID,
@@ -284,7 +322,7 @@ def _insert_rule_revision(
     )
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/capabilities")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/capabilities", response_model=QualityCapabilitiesResponse)
 def capabilities(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request):
     _authorized(request, workspace_id, project_id)
     return {
@@ -310,7 +348,7 @@ def capabilities(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Reques
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rules", status_code=201)
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rules", status_code=201, response_model=QualityRuleMutationResponse)
 def create_rule(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: RuleDefinition, request: Request
 ):
@@ -355,7 +393,7 @@ def create_rule(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules", response_model=QualityRuleListResponse)
 def list_rules(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request):
     _authorized(request, workspace_id, project_id)
     with request.app.state.engine.begin() as connection:
@@ -373,7 +411,7 @@ def list_rules(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request)
     return {"items": [dict(row) for row in rows]}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}", response_model=QualityRuleDetailResponse)
 def get_rule(workspace_id: uuid.UUID, project_id: uuid.UUID, rule_id: uuid.UUID, request: Request):
     _authorized(request, workspace_id, project_id)
     with request.app.state.engine.begin() as connection:
@@ -401,7 +439,7 @@ def get_rule(workspace_id: uuid.UUID, project_id: uuid.UUID, rule_id: uuid.UUID,
     return {"rule": dict(row), "revision": dict(revision)}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}/history")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}/history", response_model=QualityRuleListResponse)
 def rule_history(
     workspace_id: uuid.UUID, project_id: uuid.UUID, rule_id: uuid.UUID, request: Request
 ):
@@ -426,7 +464,7 @@ def rule_history(
     return {"items": [dict(row) for row in rows]}
 
 
-@router.put("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}")
+@router.put("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}", response_model=QualityRuleMutationResponse)
 def revise_rule(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
@@ -473,7 +511,7 @@ def revise_rule(
     return {"id": rule_id, "revision": revision}
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}/archive")
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rules/{rule_id}/archive", response_model=QualityRuleMutationResponse)
 def archive_rule(
     workspace_id: uuid.UUID, project_id: uuid.UUID, rule_id: uuid.UUID, request: Request
 ):
@@ -498,7 +536,7 @@ def archive_rule(
     return {"id": rule_id, "archived": True}
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets", status_code=201)
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets", status_code=201, response_model=QualityRuleMutationResponse)
 def create_rule_set(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: RuleSetDefinition, request: Request
 ):
@@ -600,7 +638,7 @@ def validate_rule_set(
     return errors
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/validate")
+@router.post("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/validate", response_model=QualityValidationResponse)
 def validate_set(
     workspace_id: uuid.UUID, project_id: uuid.UUID, body: RuleSetDefinition, request: Request
 ):
@@ -609,7 +647,7 @@ def validate_set(
     return {"valid": not errors, "errors": errors}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets", response_model=QualityRuleListResponse)
 def list_rule_sets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request):
     _authorized(request, workspace_id, project_id)
     with request.app.state.engine.begin() as connection:
@@ -628,7 +666,7 @@ def list_rule_sets(workspace_id: uuid.UUID, project_id: uuid.UUID, request: Requ
     return {"items": [dict(row) for row in rows]}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}")
+@router.get("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}", response_model=QualityRuleSetDetailResponse)
 def get_rule_set(
     workspace_id: uuid.UUID, project_id: uuid.UUID, rule_set_id: uuid.UUID, request: Request
 ):
@@ -660,7 +698,8 @@ def get_rule_set(
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/history"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/history",
+    response_model=QualityRuleListResponse,
 )
 def rule_set_history(
     workspace_id: uuid.UUID, project_id: uuid.UUID, rule_set_id: uuid.UUID, request: Request
@@ -686,7 +725,7 @@ def rule_set_history(
     return {"items": [dict(row) for row in rows]}
 
 
-@router.put("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}")
+@router.put("/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}", response_model=QualityRuleMutationResponse)
 def revise_rule_set(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
@@ -743,7 +782,8 @@ def revise_rule_set(
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/archive"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/archive",
+    response_model=QualityRuleMutationResponse,
 )
 def archive_rule_set(
     workspace_id: uuid.UUID, project_id: uuid.UUID, rule_set_id: uuid.UUID, request: Request
@@ -770,7 +810,8 @@ def archive_rule_set(
 
 
 @router.post(
-    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/assign"
+    "/workspaces/{workspace_id}/projects/{project_id}/quality/rule-sets/{rule_set_id}/assign",
+    response_model=QualityAssignmentResponse,
 )
 def assign_rule_set(
     workspace_id: uuid.UUID,

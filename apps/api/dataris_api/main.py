@@ -14,6 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel
 from sqlalchemy import select, update
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -54,6 +55,25 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger("dataris.api")
 api = APIRouter(prefix="/api/v1")
+
+
+class IdentityResponse(BaseModel):
+    id: uuid.UUID
+    display_name: str
+    email: str
+    email_verified: bool
+
+
+class PermissionsResponse(BaseModel):
+    permissions: list[str]
+
+
+class AuthorizationProbeResponse(BaseModel):
+    authorized: bool
+
+
+class LogoutResponse(BaseModel):
+    status: str
 
 
 def _load_database_engine(settings: ApplicationSettings) -> Engine | None:
@@ -279,7 +299,7 @@ def create_app(
     application.state.authenticate_session = authenticate_session
     application.state.csrf_valid = _csrf_valid
 
-    @application.get("/api/v1/auth/me", tags=["identity"])
+    @application.get("/api/v1/auth/me", response_model=IdentityResponse, tags=["identity"])
     async def me(request: Request):
         session = authenticated(request)
         return {
@@ -289,13 +309,13 @@ def create_app(
             "email_verified": session["email_verified"],
         }
 
-    @application.get("/api/v1/auth/permissions", tags=["identity"])
+    @application.get("/api/v1/auth/permissions", response_model=PermissionsResponse, tags=["identity"])
     def get_permissions(request: Request):
         session = authenticated(request)
         with request.app.state.engine.begin() as connection:
             return {"permissions": applicable_permissions(connection, session["user_id"])}
 
-    @application.get("/api/v1/auth/protected", tags=["authorization"])
+    @application.get("/api/v1/auth/protected", response_model=AuthorizationProbeResponse, tags=["authorization"])
     def protected(request: Request):
         session = authenticated(request)
         with request.app.state.engine.begin() as connection:
@@ -303,7 +323,7 @@ def create_app(
                 raise HTTPException(403, detail="Permission denied")
         return {"authorized": True}
 
-    @application.post("/api/v1/auth/logout", tags=["identity"])
+    @application.post("/api/v1/auth/logout", response_model=LogoutResponse, tags=["identity"])
     def logout(request: Request, response: Response):
         session = authenticated(request)
         if not _csrf_valid(request, session):
