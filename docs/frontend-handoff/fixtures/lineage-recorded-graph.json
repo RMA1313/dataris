@@ -1,0 +1,30 @@
+{
+  "project_id": "4d99e6da-ea6f-4d18-bcb5-224155eeb302",
+  "direction": "downstream",
+  "root": "source:4d99e6da-ea6f-4d18-bcb5-224155eeb303",
+  "nodes": [
+    {
+      "id": "dataset:4d99e6da-ea6f-4d18-bcb5-224155eeb304",
+      "kind": "dataset",
+      "layer": null,
+      "attributes": {"name": "Synthetic observations"}
+    },
+    {
+      "id": "source:4d99e6da-ea6f-4d18-bcb5-224155eeb303",
+      "kind": "source",
+      "layer": null,
+      "attributes": {"name": "Synthetic station feed"}
+    }
+  ],
+  "edges": [
+    {
+      "id": "source_dataset:source:4d99e6da-ea6f-4d18-bcb5-224155eeb303>dataset:4d99e6da-ea6f-4d18-bcb5-224155eeb304",
+      "source": "source:4d99e6da-ea6f-4d18-bcb5-224155eeb303",
+      "target": "dataset:4d99e6da-ea6f-4d18-bcb5-224155eeb304",
+      "kind": "source_dataset",
+      "evidence": {"recorded": true}
+    }
+  ],
+  "truncated": false,
+  "limit": 100
+}

@@ -6,7 +6,7 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 | Area | Outcome | Current focus and exit condition |
 |---|---|---|
-| Core stabilization | Reliable, authorized registry and operational workflows | DTR-101 acquisition quota/retry and DTR-121 managed processing remain unresolved; DTR-102 lineage is independently actionable. Keep operational gates closed until their own acceptance passes. |
+| Core stabilization | Reliable, authorized registry and operational workflows | DTR-102 authorized lineage traversal is DONE. DTR-101 acquisition quota/retry and DTR-121 managed processing remain unresolved; keep their operational gates closed until their own acceptance passes. |
 | Architecture, adapters, and standards | Modular monolith with stable contracts, portable adapters, explicit standards mappings | Preserve Python/PostgreSQL/Airflow/storage stack. DTR-103 is DONE. DTR-104 establishes tested adapter capabilities and limitations. DTR-136 selects and maps a bounded metadata profile using maintained standards. |
 | Requirements and discovery | Versioned requirements, source candidates, provenance and coverage | DTR-105 distinguishes unmet from unknown; DTR-117 adds reviewed source/access/license evidence and depends on DTR-105 and DTR-115. |
 | Catalog and metadata intelligence | Authorized search, metadata completeness, comparison and evidence | DTR-119 builds on DTR-136. DTR-106 consumes accepted APIs and preserves authorization boundaries. |
@@ -21,13 +21,13 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 ## Baseline and blockers
 
-The development baseline is READY. DTR-103 is DONE; its OpenAPI export, generated TypeScript schema, pinned generation procedure, and focused contract evidence remain recorded in `BACKLOG.csv`. DTR-101 is unresolved on acquisition retry/resume accounting and independent Airflow acquisition acceptance. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-102, DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
+The development baseline is READY. DTR-102 and DTR-103 are DONE; OpenAPI export, generated TypeScript schema, PostgreSQL lineage evidence and handoff updates are recorded in `BACKLOG.csv`. DTR-101 is unresolved on acquisition retry/resume accounting and independent Airflow acquisition acceptance. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
 
 ## Initial execution queue
 
 One active backend task at a time:
 
-1. **DTR-102 — authorized lineage traversal.** Depends on completed DTR-103 for API contract delivery. Handoff documentation confirms complete lineage graph APIs are absent. Deliver bounded upstream/downstream traversal, deterministic truncation, cycle handling, cross-project authorization, OpenAPI/client updates and synthetic fixtures.
+1. **DTR-102 — authorized lineage traversal.** DONE. Bounded upstream/downstream traversal, deterministic truncation, cycle protection, project authorization, OpenAPI/client updates and synthetic fixture are delivered.
 2. **DTR-104 — storage adapter conformance.** Depends on retained R03-A1 processing evidence and completed DTR-103. Establish a capability matrix with independent local and S3-access tests; distinguish provider-specific evidence from general support and state unsupported semantics.
 3. **DTR-136 — metadata standards profile and crosswalk.** Depends on DTR-103 and the existing partial `docs/frontend-handoff/STANDARDS_MAPPING.md`. Review maintained standards, select a bounded version/profile, map existing fields, define unknown/extension/identifier behavior, and document compatibility limits with synthetic fixtures. Do not claim conformance without evidence.
 4. **DTR-105 — requirements registry and coverage.** Depends on DTR-103. It is independent of DTR-101, DTR-121, storage, and metadata comparison. Version requirements, link evidence and datasets, and distinguish unmet from unknown.

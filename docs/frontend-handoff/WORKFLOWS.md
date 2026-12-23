@@ -17,6 +17,7 @@
 3. Validate and preview a Silver or Gold recipe against selected assets; save a versioned recipe.
 4. Submit supported Bronze/Silver/Gold or pipeline run, retain returned operation/run ID, and poll detail/history. Use server `available_actions` or endpoint capability before cancellation/retry/recovery.
 5. On failure show safe failure code/message, request ID, and eligible recovery actions. Retrying creates/advances an attempt according to operation family; don't submit blindly after timeout.
+6. For recorded lineage, request the project-scoped lineage route with a node kind and ID plus `direction=upstream|downstream` and bounded `limit`. Render returned nodes/edges and provenance evidence only; `truncated=true` means traversal stopped at the node limit, while omitted edges mean no relationship was recorded.
 
 ## Quality and acceptance
 1. Configure rules/rule set; validate and assign it to applicable dataset/layer.

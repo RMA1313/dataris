@@ -1543,6 +1543,153 @@
         "title": "IdentityResponse",
         "type": "object"
       },
+      "LineageEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "additionalProperties": true,
+            "title": "Evidence",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "source_dataset",
+              "acquired_asset",
+              "operation_input",
+              "operation_execution",
+              "operation_output",
+              "product_version_asset"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "target",
+          "kind",
+          "evidence"
+        ],
+        "title": "LineageEdge",
+        "type": "object"
+      },
+      "LineageNode": {
+        "additionalProperties": false,
+        "properties": {
+          "attributes": {
+            "additionalProperties": true,
+            "title": "Attributes",
+            "type": "object"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "source",
+              "dataset",
+              "asset",
+              "acquisition",
+              "processing_execution",
+              "data_product",
+              "product_version"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "layer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "bronze",
+                  "silver",
+                  "gold"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "attributes"
+        ],
+        "title": "LineageNode",
+        "type": "object"
+      },
+      "LineageResponse": {
+        "properties": {
+          "direction": {
+            "enum": [
+              "upstream",
+              "downstream"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/LineageEdge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/LineageNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "project_id": {
+            "format": "uuid",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "root": {
+            "title": "Root",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id",
+          "direction",
+          "root",
+          "nodes",
+          "edges",
+          "truncated",
+          "limit"
+        ],
+        "title": "LineageResponse",
+        "type": "object"
+      },
       "LogoutResponse": {
         "properties": {
           "status": {
@@ -8120,6 +8267,110 @@
           }
         },
         "summary": "Validate"
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/lineage/{node_kind}/{node_id}": {
+      "get": {
+        "operationId": "traverse_lineage_api_v1_workspaces__workspace_id__projects__project_id__lineage__node_kind___node_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "node_kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "source",
+                "dataset",
+                "asset",
+                "acquisition",
+                "processing_execution",
+                "data_product",
+                "product_version"
+              ],
+              "title": "Node Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "default": "upstream",
+              "enum": [
+                "upstream",
+                "downstream"
+              ],
+              "title": "Direction",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LineageResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Traverse Lineage"
       }
     },
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/members": {

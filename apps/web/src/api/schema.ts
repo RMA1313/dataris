@@ -966,6 +966,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/lineage/{node_kind}/{node_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Traverse Lineage */
+        get: operations["traverse_lineage_api_v1_workspaces__workspace_id__projects__project_id__lineage__node_kind___node_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/members": {
         parameters: {
             query?: never;
@@ -3024,6 +3041,63 @@ export interface components {
              * Format: uuid
              */
             id: string;
+        };
+        /** LineageEdge */
+        LineageEdge: {
+            /** Evidence */
+            evidence: {
+                [key: string]: unknown;
+            };
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "source_dataset" | "acquired_asset" | "operation_input" | "operation_execution" | "operation_output" | "product_version_asset";
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+        };
+        /** LineageNode */
+        LineageNode: {
+            /** Attributes */
+            attributes: {
+                [key: string]: unknown;
+            };
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "source" | "dataset" | "asset" | "acquisition" | "processing_execution" | "data_product" | "product_version";
+            /** Layer */
+            layer?: ("bronze" | "silver" | "gold") | null;
+        };
+        /** LineageResponse */
+        LineageResponse: {
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "upstream" | "downstream";
+            /** Edges */
+            edges: components["schemas"]["LineageEdge"][];
+            /** Limit */
+            limit: number;
+            /** Nodes */
+            nodes: components["schemas"]["LineageNode"][];
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Root */
+            root: string;
+            /** Truncated */
+            truncated: boolean;
         };
         /** LogoutResponse */
         LogoutResponse: {
@@ -6417,6 +6491,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoldValidationResponse"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    traverse_lineage_api_v1_workspaces__workspace_id__projects__project_id__lineage__node_kind___node_id__get: {
+        parameters: {
+            query?: {
+                direction?: "upstream" | "downstream";
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+                project_id: string;
+                node_kind: "source" | "dataset" | "asset" | "acquisition" | "processing_execution" | "data_product" | "product_version";
+                node_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LineageResponse"];
                 };
             };
             /** @description Request validation failed */

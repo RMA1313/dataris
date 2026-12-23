@@ -13,8 +13,8 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from starlette.middleware.sessions import SessionMiddleware
@@ -37,6 +37,7 @@ from .identity import (
     sessions,
     users,
 )
+from .lineage import router as lineage_router
 from .models import HealthResponse, SystemStatusResponse
 from .operations import router as operations_router
 from .pipelines import router as pipelines_router
@@ -205,6 +206,7 @@ def create_app(
     application.include_router(quality_evaluations_router)
     application.include_router(gold_router)
     application.include_router(products_router)
+    application.include_router(lineage_router)
 
     def custom_openapi() -> dict[str, Any]:
         if application.openapi_schema is not None:
