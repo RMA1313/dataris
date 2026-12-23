@@ -57,6 +57,15 @@
   "validation": {
     "structural_profile_document": "example only; no conformance result",
     "unknown_values_preserved": true,
-    "ownership_or_license_inferred": false
+    "ownership_or_license_inferred": false,
+    "completeness": {
+      "state": "incomplete",
+      "unknown_fields": ["publisher", "data_service"],
+      "unsupported_fields": ["rdf_serialization", "external_validation"]
+    },
+    "release_comparison": {
+      "outcome": "incomparable",
+      "reason": "version_unknown"
+    }
   }
 }

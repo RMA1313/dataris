@@ -665,6 +665,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/metadata-completeness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Metadata Completeness
+         * @description Report recorded metadata coverage without inferring absent profile terms.
+         */
+        get: operations["metadata_completeness_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__metadata_completeness_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/release-comparison": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Compare Releases
+         * @description Compare explicitly recorded profile metadata for two known releases.
+         */
+        get: operations["compare_releases_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__release_comparison_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/discovery/{kind}/candidates": {
         parameters: {
             query?: never;
@@ -3366,6 +3406,30 @@ export interface components {
              */
             user_id: string;
         };
+        /** MetadataCompletenessResponse */
+        MetadataCompletenessResponse: {
+            /**
+             * Completeness
+             * @enum {string}
+             */
+            completeness: "complete" | "incomplete";
+            /**
+             * Dataset Id
+             * Format: uuid
+             */
+            dataset_id: string;
+            /** Known Fields */
+            known_fields: string[];
+            /**
+             * Profile
+             * @constant
+             */
+            profile: "dataris-catalog/1.0";
+            /** Unknown Fields */
+            unknown_fields: string[];
+            /** Unsupported Fields */
+            unsupported_fields: string[];
+        };
         /** Node */
         Node: {
             /** Asset Id */
@@ -3856,6 +3920,40 @@ export interface components {
             document: {
                 [key: string]: unknown;
             };
+        };
+        /** ReleaseComparisonResponse */
+        ReleaseComparisonResponse: {
+            /** Changes */
+            changes: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Dataset Id
+             * Format: uuid
+             */
+            dataset_id: string;
+            /**
+             * Left Release Id
+             * Format: uuid
+             */
+            left_release_id: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "comparable" | "incomparable";
+            /**
+             * Profile
+             * @constant
+             */
+            profile: "dataris-catalog/1.0";
+            /** Reason */
+            reason: ("release_not_found" | "version_unknown" | "profile_mismatch") | null;
+            /**
+             * Right Release Id
+             * Format: uuid
+             */
+            right_release_id: string;
         };
         /** RequirementInput */
         RequirementInput: {
@@ -5993,6 +6091,75 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    metadata_completeness_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__metadata_completeness_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                project_id: string;
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetadataCompletenessResponse"];
+                };
+            };
+            /** @description Request validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    compare_releases_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__release_comparison_get: {
+        parameters: {
+            query: {
+                left_release_id: string;
+                right_release_id: string;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+                project_id: string;
+                dataset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseComparisonResponse"];
                 };
             };
             /** @description Request validation failed */

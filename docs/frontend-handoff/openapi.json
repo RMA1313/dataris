@@ -2021,6 +2021,59 @@
         "title": "MemberInput",
         "type": "object"
       },
+      "MetadataCompletenessResponse": {
+        "properties": {
+          "completeness": {
+            "enum": [
+              "complete",
+              "incomplete"
+            ],
+            "title": "Completeness",
+            "type": "string"
+          },
+          "dataset_id": {
+            "format": "uuid",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "known_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Known Fields",
+            "type": "array"
+          },
+          "profile": {
+            "const": "dataris-catalog/1.0",
+            "title": "Profile",
+            "type": "string"
+          },
+          "unknown_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unknown Fields",
+            "type": "array"
+          },
+          "unsupported_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unsupported Fields",
+            "type": "array"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "profile",
+          "completeness",
+          "known_fields",
+          "unknown_fields",
+          "unsupported_fields"
+        ],
+        "title": "MetadataCompletenessResponse",
+        "type": "object"
+      },
       "Node": {
         "additionalProperties": false,
         "properties": {
@@ -3233,6 +3286,73 @@
           "document"
         ],
         "title": "Registration",
+        "type": "object"
+      },
+      "ReleaseComparisonResponse": {
+        "properties": {
+          "changes": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "array"
+          },
+          "dataset_id": {
+            "format": "uuid",
+            "title": "Dataset Id",
+            "type": "string"
+          },
+          "left_release_id": {
+            "format": "uuid",
+            "title": "Left Release Id",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "comparable",
+              "incomparable"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "profile": {
+            "const": "dataris-catalog/1.0",
+            "title": "Profile",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "release_not_found",
+                  "version_unknown",
+                  "profile_mismatch"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "right_release_id": {
+            "format": "uuid",
+            "title": "Right Release Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataset_id",
+          "profile",
+          "outcome",
+          "reason",
+          "left_release_id",
+          "right_release_id",
+          "changes"
+        ],
+        "title": "ReleaseComparisonResponse",
         "type": "object"
       },
       "RequirementInput": {
@@ -7023,6 +7143,148 @@
           }
         },
         "summary": "Dataset Evidence"
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/metadata-completeness": {
+      "get": {
+        "description": "Report recorded metadata coverage without inferring absent profile terms.",
+        "operationId": "metadata_completeness_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__metadata_completeness_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetadataCompletenessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Metadata Completeness"
+      }
+    },
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/release-comparison": {
+      "get": {
+        "description": "Compare explicitly recorded profile metadata for two known releases.",
+        "operationId": "compare_releases_api_v1_workspaces__workspace_id__projects__project_id__catalog_datasets__dataset_id__release_comparison_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "left_release_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Left Release Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "right_release_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Right Release Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseComparisonResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Compare Releases"
       }
     },
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/catalog/discovery/{kind}/candidates": {

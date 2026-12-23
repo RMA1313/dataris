@@ -125,6 +125,25 @@ class CatalogCapabilitiesResponse(BaseModel):
     can_read_asset_content: bool
 
 
+class MetadataCompletenessResponse(BaseModel):
+    dataset_id: UUID
+    profile: Literal["dataris-catalog/1.0"]
+    completeness: Literal["complete", "incomplete"]
+    known_fields: list[str]
+    unknown_fields: list[str]
+    unsupported_fields: list[str]
+
+
+class ReleaseComparisonResponse(BaseModel):
+    dataset_id: UUID
+    profile: Literal["dataris-catalog/1.0"]
+    outcome: Literal["comparable", "incomparable"]
+    reason: Literal["release_not_found", "version_unknown", "profile_mismatch"] | None
+    left_release_id: UUID
+    right_release_id: UUID
+    changes: list[dict[str, Any]]
+
+
 class AssetProfileResponse(BaseModel):
     execution_id: UUID | None
     completed_at: str | None
@@ -308,6 +327,135 @@ def catalog_capabilities(workspace_id: UUID, project_id: UUID, request: Request)
             or "project:update" in permissions
             or allowed(connection, actor, "asset:content:read"),
         }
+
+
+_PROFILE_METADATA_FIELDS = (
+    "license",
+    "accessRights",
+    "temporal",
+    "spatial",
+    "accrualPeriodicity",
+    "language",
+)
+_UNSUPPORTED_PROFILE_FIELDS = ("data_service", "rdf_serialization", "external_validation")
+
+
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/metadata-completeness",
+    response_model=MetadataCompletenessResponse,
+)
+def metadata_completeness(
+    workspace_id: UUID, project_id: UUID, dataset_id: UUID, request: Request
+) -> dict[str, Any]:
+    """Report recorded metadata coverage without inferring absent profile terms."""
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        row = (
+            connection.execute(
+                select(datasets.c.name, datasets.c.description, datasets.c.metadata).where(
+                    datasets.c.id == dataset_id,
+                    datasets.c.id.in_(
+                        select(project_datasets.c.dataset_id).where(
+                            project_datasets.c.project_id == project_id,
+                            project_datasets.c.enabled.is_(True),
+                        )
+                    ),
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise HTTPException(404, "Resource not found")
+    metadata = row["metadata"] if isinstance(row["metadata"], dict) else {}
+    fields = {"title": row["name"], "description": row["description"], **metadata}
+    known = [name for name, value in fields.items() if value is not None and value != ""]
+    unknown = [
+        name for name in ("title", "description", *_PROFILE_METADATA_FIELDS) if name not in known
+    ]
+    return {
+        "dataset_id": dataset_id,
+        "profile": "dataris-catalog/1.0",
+        "completeness": "complete" if not unknown else "incomplete",
+        "known_fields": sorted(known),
+        "unknown_fields": unknown,
+        "unsupported_fields": list(_UNSUPPORTED_PROFILE_FIELDS),
+    }
+
+
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/datasets/{dataset_id}/release-comparison",
+    response_model=ReleaseComparisonResponse,
+)
+def compare_releases(
+    workspace_id: UUID,
+    project_id: UUID,
+    dataset_id: UUID,
+    request: Request,
+    left_release_id: UUID,
+    right_release_id: UUID,
+) -> dict[str, Any]:
+    """Compare explicitly recorded profile metadata for two known releases."""
+    actor = request.state.session["user_id"]
+    with request.app.state.engine.begin() as connection:
+        _authorized_project(connection, actor, workspace_id, project_id)
+        visible = connection.execute(
+            select(project_datasets.c.dataset_id).where(
+                project_datasets.c.project_id == project_id,
+                project_datasets.c.dataset_id == dataset_id,
+                project_datasets.c.enabled.is_(True),
+            )
+        ).scalar_one_or_none()
+        if visible is None:
+            raise HTTPException(404, "Resource not found")
+        rows = (
+            connection.execute(
+                select(dataset_releases).where(
+                    dataset_releases.c.dataset_id == dataset_id,
+                    dataset_releases.c.id.in_([left_release_id, right_release_id]),
+                )
+            )
+            .mappings()
+            .all()
+        )
+    by_id = {row["id"]: row for row in rows}
+    reason = None
+    outcome: Literal["comparable", "incomparable"] = "comparable"
+    changes: list[dict[str, Any]] = []
+    if len(by_id) != 2:
+        outcome, reason = "incomparable", "release_not_found"
+    elif not all(
+        by_id[release_id]["version_known"] for release_id in (left_release_id, right_release_id)
+    ):
+        outcome, reason = "incomparable", "version_unknown"
+    else:
+        left_meta = by_id[left_release_id]["metadata"] or {}
+        right_meta = by_id[right_release_id]["metadata"] or {}
+        if not isinstance(left_meta, dict) or not isinstance(right_meta, dict):
+            outcome, reason = "incomparable", "profile_mismatch"
+        for field in sorted(set(left_meta) | set(right_meta)) if outcome == "comparable" else []:
+            left_value, right_value = left_meta.get(field), right_meta.get(field)
+            if (
+                field not in left_meta
+                or field not in right_meta
+                or left_value is None
+                or right_value is None
+            ):
+                outcome, reason = "incomparable", "profile_mismatch"
+                changes = []
+                break
+            if left_value != right_value:
+                changes.append({"field": field, "left": left_value, "right": right_value})
+    return {
+        "dataset_id": dataset_id,
+        "profile": "dataris-catalog/1.0",
+        "outcome": outcome,
+        "reason": reason,
+        "left_release_id": left_release_id,
+        "right_release_id": right_release_id,
+        "changes": changes,
+    }
 
 
 @router.get(
@@ -971,7 +1119,10 @@ def get_entity(
     return result
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile", response_model=AssetProfileResponse)
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/assets/{asset_id}/profile",
+    response_model=AssetProfileResponse,
+)
 def asset_profile(workspace_id: UUID, project_id: UUID, asset_id: UUID, request: Request):
     """Return the latest persisted discovery evidence for one visible asset."""
     actor = request.state.session["user_id"]
@@ -1564,7 +1715,10 @@ def discover_entities(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/resolve/{kind}", response_model=CatalogIdentityResponse)
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/resolve/{kind}",
+    response_model=CatalogIdentityResponse,
+)
 def resolve_catalog_reference(
     workspace_id: UUID,
     project_id: UUID,
@@ -1628,7 +1782,10 @@ def resolve_catalog_reference(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/{kind}/{identity}", response_model=CatalogIdentityResponse)
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/catalog/identity/{kind}/{identity}",
+    response_model=CatalogIdentityResponse,
+)
 def resolve_catalog_identity(
     workspace_id: UUID,
     project_id: UUID,
