@@ -21,7 +21,11 @@ from sqlalchemy import (
 )
 
 from dataris.asset_registry import asset_locations, assets, storage_roots
-from dataris.registry import gold_recipe_revisions, layer_acceptance_decisions, project_datasets
+from dataris.registry import (
+    gold_recipe_revisions,
+    layer_acceptance_decisions,
+    project_datasets,
+)
 from dataris.storage_backends import open_registered_asset
 from dataris.validation import InstanceValidationError, SchemaRegistry
 
@@ -31,6 +35,7 @@ from .identity import recipes
 from .transformations import _authenticate
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(_authenticate)])
+gold_recipe_metadata = gold_recipe_revisions.metadata
 CONTRACT = "https://dataris.invalid/schemas/gold-integration.schema.json"
 
 
@@ -64,6 +69,17 @@ class GoldValidationResponse(BaseModel):
     errors: list[dict[str, Any]]
 
 
+class GoldPreviewResponse(BaseModel):
+    valid: bool
+    errors: list[dict[str, Any]]
+    schema_: list[dict[str, Any]] = Field(alias="schema")
+    rows: list[dict[str, Any]]
+    sample: dict[str, Any]
+    diagnostics: dict[str, Any]
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class GoldPreviewRequest(GoldValidationRequest):
     inputs: list[dict[str, UUID]] = Field(min_length=2, max_length=2)
     rows: int = Field(default=25, ge=1, le=100)
@@ -76,7 +92,10 @@ class GoldRecipeInput(BaseModel):
     configuration: dict[str, Any]
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/capabilities")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/capabilities",
+    response_model=dict[str, Any],
+)
 def capabilities(
     workspace_id: uuid.UUID, project_id: uuid.UUID, request: Request
 ) -> dict[str, Any]:
@@ -91,7 +110,9 @@ def capabilities(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/inputs")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/inputs", response_model=dict[str, Any]
+)
 def inputs(
     workspace_id: uuid.UUID,
     project_id: uuid.UUID,
@@ -167,7 +188,10 @@ def inputs(
     return {"items": eligible, "offset": offset, "limit": limit}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/inputs/{asset_id}/schema")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/inputs/{asset_id}/schema",
+    response_model=dict[str, Any],
+)
 def input_schema(
     workspace_id: uuid.UUID, project_id: uuid.UUID, asset_id: uuid.UUID, request: Request
 ) -> dict[str, Any]:
@@ -246,7 +270,10 @@ def validate(
     return {"valid": True, "errors": []}
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/gold/preview")
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/preview",
+    response_model=GoldPreviewResponse,
+)
 def preview(workspace_id: UUID, project_id: UUID, body: GoldPreviewRequest, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -496,7 +523,9 @@ def _input_dependencies(configuration: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/recipes")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes", response_model=dict[str, Any]
+)
 def list_recipes(workspace_id: UUID, project_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -513,7 +542,11 @@ def list_recipes(workspace_id: UUID, project_id: UUID, request: Request):
         return {"items": [_recipe(row) for row in rows]}
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/gold/recipes", status_code=201)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes",
+    status_code=201,
+    response_model=dict[str, Any],
+)
 def create_recipe(workspace_id: UUID, project_id: UUID, body: GoldRecipeInput, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -563,7 +596,10 @@ def create_recipe(workspace_id: UUID, project_id: UUID, body: GoldRecipeInput, r
         return _recipe(row)
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}",
+    response_model=dict[str, Any],
+)
 def get_recipe(workspace_id: UUID, project_id: UUID, recipe_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -595,7 +631,10 @@ def get_recipe(workspace_id: UUID, project_id: UUID, recipe_id: UUID, request: R
         return {**_recipe(row), "revision_record": dict(revision) if revision else None}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}/revisions")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}/revisions",
+    response_model=dict[str, Any],
+)
 def list_recipe_revisions(workspace_id: UUID, project_id: UUID, recipe_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -618,7 +657,8 @@ def list_recipe_revisions(workspace_id: UUID, project_id: UUID, recipe_id: UUID,
 
 
 @router.get(
-    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}/revisions/{revision}"
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}/revisions/{revision}",
+    response_model=dict[str, Any],
 )
 def get_recipe_revision(
     workspace_id: UUID, project_id: UUID, recipe_id: UUID, revision: int, request: Request
@@ -645,7 +685,10 @@ def get_recipe_revision(
         return dict(row)
 
 
-@router.put("/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}")
+@router.put(
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}",
+    response_model=dict[str, Any],
+)
 def revise_recipe(
     workspace_id: UUID, project_id: UUID, recipe_id: UUID, body: GoldRecipeInput, request: Request
 ):
@@ -703,7 +746,9 @@ def revise_recipe(
 
 
 @router.delete(
-    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}", status_code=204
+    "/workspaces/{workspace_id}/projects/{project_id}/gold/recipes/{recipe_id}",
+    status_code=204,
+    response_model=None,
 )
 def archive_recipe(workspace_id: UUID, project_id: UUID, recipe_id: UUID, request: Request):
     actor = request.state.session["user_id"]

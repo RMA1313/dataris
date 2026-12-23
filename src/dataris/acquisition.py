@@ -56,6 +56,7 @@ def acquire_distribution(
     max_bytes: int = 100_000_000,
     execution_timeout: float = 900,
     client_factory: Any = httpx.Client,
+    transport_factory: Callable[[], httpx.BaseTransport] = PublicHTTPTransport,
 ) -> dict[str, Any]:
     """Acquire a registered distribution; cancelled checkpoints resume only by explicit opt-in."""
     if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0 or execution_timeout <= 0:
@@ -237,7 +238,7 @@ def acquire_distribution(
                     follow_redirects=False,
                     trust_env=False,
                     headers={"Accept-Encoding": "identity"},
-                    transport=PublicHTTPTransport(),
+                    transport=transport_factory(),
                 ) as client:
                     while True:
                         if time.monotonic() >= deadline:
@@ -404,7 +405,9 @@ def acquire_distribution(
                             with staging.path.open("ab" if resumed else "wb") as target:
                                 for block in response.iter_bytes(1024 * 1024):
                                     if time.monotonic() >= deadline:
-                                        raise AcquisitionError("Acquisition execution time limit exceeded")
+                                        raise AcquisitionError(
+                                            "Acquisition execution time limit exceeded"
+                                        )
                                     registry.check_acquisition_cancellation(
                                         connection_factory, acquisition_id
                                     )

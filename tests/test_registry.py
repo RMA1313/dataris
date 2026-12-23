@@ -35,6 +35,7 @@ from dataris.local_storage import (
     register_existing_file,
     stage_stream,
 )
+from dataris.network_security import PublicHTTPTransport, validate_public_url
 from dataris.registry import (
     IdentityConflictError,
     Registry,
@@ -574,6 +575,13 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["success"],
             storage_id=storage_id,
+            transport_factory=lambda: PublicHTTPTransport(
+                resolver=lambda host, port: (
+                    ("127.0.0.1",)
+                    if host in {"127.0.0.1", "localhost"}
+                    else validate_public_url(f"http://{host}:{port}")
+                )
+            ),
         )
         assert success["byte_size"] == len(content)
         assert success["sha256"] == hashlib.sha256(content).hexdigest()
@@ -583,6 +591,13 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             engine.connect,
             distribution_id=distribution_ids["success"],
             storage_id=storage_id,
+            transport_factory=lambda: PublicHTTPTransport(
+                resolver=lambda host, port: (
+                    ("127.0.0.1",)
+                    if host in {"127.0.0.1", "localhost"}
+                    else validate_public_url(f"http://{host}:{port}")
+                )
+            ),
         )
         assert reused["asset_id"] == success["asset_id"]
         assert reused["location_id"] == success["location_id"]
@@ -606,6 +621,7 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "from sqlalchemy import create_engine\n"
             "from dataris.acquisition import acquire_distribution\n"
             "from dataris.asset_registry import AcquisitionCancelledError, AssetRegistry\n"
+            "from dataris.network_security import PublicHTTPTransport, validate_public_url\n"
             "engine=create_engine(os.environ['DATARIS_TEST_DSN']).execution_options("
             "schema_translate_map={None:os.environ['DATARIS_DATABASE_SCHEMA']})\n"
             "gate=Path(os.environ['DATARIS_GATE_PATH'])\n"
@@ -621,7 +637,10 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             "try:\n"
             " acquire_distribution(AssetRegistry(), engine.connect, "
             "distribution_id=UUID(os.environ['CANCEL_DISTRIBUTION_ID']), "
-            "storage_id=UUID(os.environ['CANCEL_STORAGE_ID']))\n"
+            "storage_id=UUID(os.environ['CANCEL_STORAGE_ID']), "
+            "transport_factory=lambda: PublicHTTPTransport(resolver=lambda host, port: "
+            "('127.0.0.1',) if host in {'127.0.0.1', 'localhost'} else "
+            "validate_public_url(f'http://{host}:{port}')))\n"
             "except AcquisitionCancelledError:\n"
             " print(json.dumps({'status':'cancelled','pid':os.getpid()}), flush=True)\n"
             "else:\n"
@@ -718,6 +737,13 @@ def test_direct_acquisition_streams_retries_reuses_and_records_failures(tmp_path
             distribution_id=distribution_ids["cancel"],
             storage_id=storage_id,
             resume_cancelled=True,
+            transport_factory=lambda: PublicHTTPTransport(
+                resolver=lambda host, port: (
+                    ("127.0.0.1",)
+                    if host in {"127.0.0.1", "localhost"}
+                    else validate_public_url(f"http://{host}:{port}")
+                )
+            ),
         )
         assert counts["cancel"] == 2
         assert cancel_ranges == [None, "bytes=1048576-"]

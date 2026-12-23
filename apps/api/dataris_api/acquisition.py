@@ -138,6 +138,8 @@ class UploadSessionResponse(BaseModel):
     expected_size: int
     status: str
     expires_at: datetime
+    asset_id: UUID | None = None
+    sha256: str | None = None
 
 
 class UploadChunkResponse(BaseModel):
@@ -490,6 +492,8 @@ def create_upload_session(
         "expected_size": expected_size,
         "status": "active",
         "expires_at": (datetime.now(UTC) + UPLOAD_SESSION_TTL).isoformat(),
+        "asset_id": str(session_id),
+        "sha256": None,
     }
 
 
@@ -547,6 +551,7 @@ def get_upload_session(workspace_id: UUID, project_id: UUID, session_id: UUID, r
         "offset": row["committed_offset"],
         "expected_size": row["expected_size"],
         "status": row["status"],
+        "expires_at": row["expires_at"].isoformat(),
         "asset_id": str(row["asset_id"]) if row["asset_id"] else None,
         "sha256": row["sha256"],
     }

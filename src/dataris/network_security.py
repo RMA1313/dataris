@@ -102,7 +102,11 @@ class _PinnedNetworkBackend:
 class PublicHTTPTransport(httpx.HTTPTransport):
     """httpx transport that validates and pins each resolved connection target."""
 
-    def __init__(self, *, resolver: Callable[[str, int], tuple[str, ...]] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        resolver: Callable[[str, int], tuple[str, ...]] | None = None,
+    ) -> None:
         super().__init__(retries=0, trust_env=False)
         self._resolver = resolver or self._resolve_host
         self._pool._network_backend = _PinnedNetworkBackend(

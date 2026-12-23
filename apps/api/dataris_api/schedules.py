@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -52,6 +53,20 @@ class ScheduleInput(BaseModel):
         return self
 
 
+class ScheduleResponse(BaseModel):
+    id: UUID
+    next_run_at: datetime
+
+
+class ScheduleListResponse(BaseModel):
+    items: list[dict[str, Any]]
+
+
+class ScheduleHistoryResponse(BaseModel):
+    items: list[dict[str, Any]]
+    total: int
+
+
 def _next_run(body: ScheduleInput, after: datetime | None = None) -> datetime:
     zone = ZoneInfo(body.timezone)
     now = (after or datetime.now(UTC)).astimezone(zone)
@@ -70,13 +85,12 @@ router.dependencies.append(Depends(_auth))
 
 
 def dispatch_due_schedules(engine, airflow_submit, *, now: datetime | None = None) -> int:
-    """Scheduled acquisition execution is deferred."""
+    """Scheduled acquisition execution remains deferred."""
     del engine, airflow_submit, now
     raise HTTPException(503, "Scheduled acquisition execution is deferred")
 
 
 def _dispatch_due_schedules_disabled(engine, airflow_submit, *, now: datetime | None = None) -> int:
-    """Retained historical implementation; this function is not an execution entry point."""
     from dataris.registry import application_operations
 
     from .operations import submit_acquisition_service
@@ -318,7 +332,10 @@ def _dispatch_due_schedules_disabled(engine, airflow_submit, *, now: datetime | 
     return dispatched
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/schedules")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/schedules",
+    response_model=ScheduleListResponse,
+)
 def list_schedules(workspace_id: UUID, project_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -341,7 +358,10 @@ def list_schedules(workspace_id: UUID, project_id: UUID, request: Request):
     return {"items": result}
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}/history")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}/history",
+    response_model=ScheduleHistoryResponse,
+)
 def schedule_history(workspace_id: UUID, project_id: UUID, schedule_id: UUID, request: Request):
     from dataris.registry import application_operations
 
@@ -386,7 +406,11 @@ def schedule_history(workspace_id: UUID, project_id: UUID, schedule_id: UUID, re
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/schedules", status_code=201)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/schedules",
+    status_code=201,
+    response_model=ScheduleResponse,
+)
 def create_schedule(workspace_id: UUID, project_id: UUID, body: ScheduleInput, request: Request):
     if not request.app.state.csrf_valid(request, request.state.session):
         raise HTTPException(403, "CSRF validation failed")
@@ -417,7 +441,10 @@ def create_schedule(workspace_id: UUID, project_id: UUID, body: ScheduleInput, r
     return {"id": str(schedule_id), "next_run_at": next_run.isoformat()}
 
 
-@router.put("/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}")
+@router.put(
+    "/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}",
+    response_model=ScheduleResponse,
+)
 def update_schedule(
     workspace_id: UUID, project_id: UUID, schedule_id: UUID, body: ScheduleInput, request: Request
 ):
@@ -454,7 +481,9 @@ def update_schedule(
 
 
 @router.delete(
-    "/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}", status_code=204
+    "/workspaces/{workspace_id}/projects/{project_id}/schedules/{schedule_id}",
+    status_code=204,
+    response_model=None,
 )
 def delete_schedule(workspace_id: UUID, project_id: UUID, schedule_id: UUID, request: Request):
     if not request.app.state.csrf_valid(request, request.state.session):

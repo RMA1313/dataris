@@ -72,7 +72,24 @@ class PublishRequest(BaseModel):
     destination_id: UUID
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/products/capabilities")
+class OperationSubmissionResponse(BaseModel):
+    operation_id: UUID
+    status: str
+    attempt: int
+    airflow_run_id: str
+
+
+class PackageStatusResponse(BaseModel):
+    id: UUID
+    status: str
+    manifest: dict[str, Any]
+    integrity_verified: bool
+
+
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/products/capabilities",
+    response_model=dict[str, Any],
+)
 def capabilities(workspace_id: UUID, project_id: UUID, request: Request) -> dict[str, Any]:
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -84,7 +101,11 @@ def capabilities(workspace_id: UUID, project_id: UUID, request: Request) -> dict
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/products", status_code=201)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/products",
+    status_code=201,
+    response_model=dict[str, Any],
+)
 def create_product(workspace_id: UUID, project_id: UUID, body: ProductCreate, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -113,7 +134,9 @@ def create_product(workspace_id: UUID, project_id: UUID, body: ProductCreate, re
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/products")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/products", response_model=dict[str, Any]
+)
 def list_products(workspace_id: UUID, project_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -140,7 +163,10 @@ def list_products(workspace_id: UUID, project_id: UUID, request: Request):
     }
 
 
-@router.patch("/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}")
+@router.patch(
+    "/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}",
+    response_model=dict[str, Any],
+)
 def update_product(
     workspace_id: UUID, project_id: UUID, product_id: UUID, body: ProductUpdate, request: Request
 ):
@@ -163,7 +189,10 @@ def update_product(
     return {"id": str(product_id), **body.model_dump()}
 
 
-@router.delete("/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}")
+@router.delete(
+    "/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}",
+    response_model=dict[str, Any],
+)
 def archive_product(workspace_id: UUID, project_id: UUID, product_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -187,6 +216,7 @@ def archive_product(workspace_id: UUID, project_id: UUID, product_id: UUID, requ
 @router.post(
     "/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}/versions",
     status_code=201,
+    response_model=dict[str, Any],
 )
 def create_version(
     workspace_id: UUID, project_id: UUID, product_id: UUID, body: VersionCreate, request: Request
@@ -230,7 +260,10 @@ def create_version(
     return result
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}/versions")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/products/{product_id}/versions",
+    response_model=dict[str, Any],
+)
 def versions(workspace_id: UUID, project_id: UUID, product_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -245,7 +278,11 @@ def versions(workspace_id: UUID, project_id: UUID, product_id: UUID, request: Re
         return {"items": get_product_version(connection, product_id)}
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/packages", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/packages",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_package(workspace_id: UUID, project_id: UUID, body: PackageSubmit, request: Request):
     actor = request.state.session["user_id"]
     if not request.app.state.csrf_valid(request, request.state.session):
@@ -351,7 +388,10 @@ def submit_package(workspace_id: UUID, project_id: UUID, body: PackageSubmit, re
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/packages/{package_id}")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/packages/{package_id}",
+    response_model=PackageStatusResponse,
+)
 def package_status(workspace_id: UUID, project_id: UUID, package_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:
@@ -384,7 +424,11 @@ def package_status(workspace_id: UUID, project_id: UUID, package_id: UUID, reque
     }
 
 
-@router.post("/workspaces/{workspace_id}/projects/{project_id}/publications", status_code=202)
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/publications",
+    status_code=202,
+    response_model=OperationSubmissionResponse,
+)
 def submit_publication(
     workspace_id: UUID, project_id: UUID, body: PublishRequest, request: Request
 ):
@@ -536,7 +580,9 @@ def submit_publication(
     }
 
 
-@router.get("/workspaces/{workspace_id}/projects/{project_id}/publications")
+@router.get(
+    "/workspaces/{workspace_id}/projects/{project_id}/publications", response_model=dict[str, Any]
+)
 def publication_history(workspace_id: UUID, project_id: UUID, request: Request):
     actor = request.state.session["user_id"]
     with request.app.state.engine.begin() as connection:

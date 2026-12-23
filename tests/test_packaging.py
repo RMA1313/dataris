@@ -647,7 +647,7 @@ def test_managed_publication_worker_completes_and_fences_attempts(package_assets
     for source in (Path(package["location"]) / "manifest-sha256.txt",):
         assert (
             hashlib.sha256(source.read_bytes()).digest()
-            == hashlib.sha256((published / "package" / source.name).read_bytes()).digest()
+            == hashlib.sha256((published / source.name).read_bytes()).digest()
         )
     with engine.connect() as connection:
         assert (

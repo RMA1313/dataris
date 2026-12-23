@@ -14,6 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.openapi.utils import get_openapi
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from starlette.middleware.sessions import SessionMiddleware
@@ -74,6 +75,15 @@ class AuthorizationProbeResponse(BaseModel):
 
 class LogoutResponse(BaseModel):
     status: str
+
+
+class StructuredError(BaseModel):
+    code: str
+    message: str
+
+
+class ErrorResponse(BaseModel):
+    error: StructuredError
 
 
 def _load_database_engine(settings: ApplicationSettings) -> Engine | None:
@@ -174,6 +184,8 @@ def create_app(
         redoc_url="/redoc",
         openapi_url="/openapi.json",
     )
+
+    application.openapi_schema = None
     application.add_middleware(
         SessionMiddleware,
         secret_key=selected_settings.session_secret or secrets.token_urlsafe(32),
@@ -193,6 +205,45 @@ def create_app(
     application.include_router(quality_evaluations_router)
     application.include_router(gold_router)
     application.include_router(products_router)
+
+    def custom_openapi() -> dict[str, Any]:
+        if application.openapi_schema is not None:
+            return application.openapi_schema
+        schema = get_openapi(
+            title=application.title,
+            version=application.version,
+            description=application.description,
+            routes=application.routes,
+        )
+        schema["components"]["schemas"]["StructuredError"] = StructuredError.model_json_schema(
+            ref_template="#/components/schemas/{model}"
+        )
+        schema["components"]["schemas"]["ErrorResponse"] = ErrorResponse.model_json_schema(
+            ref_template="#/components/schemas/{model}"
+        )
+        for path in schema["paths"].values():
+            for operation in path.values():
+                if isinstance(operation, dict) and "responses" in operation:
+                    for response in operation["responses"].values():
+                        for media in response.get("content", {}).values():
+                            if media.get("schema") == {}:
+                                media["schema"] = {
+                                    "type": "object",
+                                    "additionalProperties": True,
+                                    "description": "Open-ended JSON object; fields are defined by the runtime domain record.",
+                                }
+                    operation["responses"]["422"] = {
+                        "description": "Request validation failed",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/ErrorResponse"}
+                            }
+                        },
+                    }
+        application.openapi_schema = schema
+        return schema
+
+    application.openapi = custom_openapi
 
     @application.get("/api/v1/auth/login", tags=["identity"])
     async def login(request: Request, next: str = "/overview", locale: str = "en"):

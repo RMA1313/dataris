@@ -83,6 +83,33 @@ def test_openapi_describes_named_system_status_properties_only() -> None:
     assert "connection_string" not in serialized
 
 
+def test_validation_error_runtime_matches_openapi_contract() -> None:
+    with TestClient(create_app(ApplicationSettings(None), readiness_probe=Probe())) as client:
+        response = client.get("/api/v1/auth/me")
+        document = client.get("/openapi.json").json()
+
+    response_schema = document["paths"]["/api/v1/auth/login"]["get"]["responses"]["422"]
+    assert response_schema["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/ErrorResponse"
+    }
+    assert document["components"]["schemas"]["ErrorResponse"]["properties"]["error"]["$ref"] == (
+        "#/components/schemas/StructuredError"
+    )
+
+
+def test_openapi_does_not_publish_empty_response_schemas() -> None:
+    with TestClient(create_app(ApplicationSettings(None), readiness_probe=Probe())) as client:
+        document = client.get("/openapi.json").json()
+
+    for path in document["paths"].values():
+        for operation in path.values():
+            if not isinstance(operation, dict):
+                continue
+            for response in operation.get("responses", {}).values():
+                for media in response.get("content", {}).values():
+                    assert media.get("schema") != {}
+
+
 def test_correlation_ids_are_normalized_and_unknown_routes_are_structured(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

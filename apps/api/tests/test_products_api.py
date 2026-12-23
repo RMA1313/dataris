@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import uuid
 from datetime import UTC, datetime
@@ -100,14 +98,14 @@ def test_product_metadata_crud_is_project_scoped(product_engine: Engine) -> None
 
 
 def test_product_version_package_and_local_publication_lifecycle(
-    product_engine: Engine, tmp_path: Path
+    product_engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise immutable registration, packaging and authorized publication end to end."""
     from dataris.asset_registry import AssetRegistry
     from dataris.registry import (
-        delivery_destinations,
         project_datasets,
         project_storage_policies,
+        project_storage_quotas,
     )
 
     os.environ.setdefault(
@@ -343,13 +341,24 @@ def test_product_version_package_and_local_publication_lifecycle(
                 project_id=project_id, purpose="packages", storage_id=storage_id
             )
         )
+        connection.execute(
+            project_storage_quotas.insert().values(
+                project_id=project_id,
+                quota_bytes=1_000_000,
+                operation_limit_bytes=500_000,
+                temporary_limit_bytes=500_000,
+            )
+        )
     app = FastAPI()
     app.state.engine = product_engine
     app.state.csrf_valid = lambda *_args: True
     app.state.authenticate_session = lambda request: setattr(
         request.state, "session", {"user_id": actor_id}
     )
+    from dataris_api import operations
     from dataris_api.products import router
+
+    monkeypatch.setattr(operations, "_airflow_submit", lambda *_args, **_kwargs: None)
 
     app.include_router(router)
     client = TestClient(app)
@@ -381,97 +390,19 @@ def test_product_version_package_and_local_publication_lifecycle(
     )
     assert package_response.status_code == 202, package_response.text
     package = package_response.json()
-    package_id = uuid.UUID(package["id"])
-    assert (
-        client.post(
-            f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/packages",
-            json={"version": version["version"]},
-        ).json()["id"]
-        == package["id"]
-    )
-    package_details = client.get(
-        f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/packages/{package_id}"
-    ).json()
-    assert package_details["integrity_verified"]
-    with product_engine.connect() as connection:
-        from dataris.registry import packages
-
-        package_row = (
-            connection.execute(
-                __import__("sqlalchemy").select(packages).where(packages.c.id == package_id)
-            )
-            .mappings()
-            .one()
-        )
-    package_path = Path(package_row["location"])
-    manifest = json.loads((package_path / "datapackage.json").read_text(encoding="utf-8"))
-    for resource in manifest["resources"]:
-        payload = package_path.joinpath(*Path(resource["path"]).parts).read_bytes()
-        assert hashlib.sha256(payload).hexdigest() == resource["dataris:sha256"]
-    destination_id = uuid.uuid4()
-    policy = {
-        "policy_id": str(uuid.uuid4()),
-        "project_ref": str(project_id),
-        "destination_ref": str(destination_id),
-        "redistribution_decision": "permitted",
-        "acceptance_policy_ref": "urn:test:gold",
-        "acceptance_policy_version": "1",
-        "redistribution_evidence_ref": "test://redistribution-approved",
-        "scope": {"datasets": [str(dataset_id)], "layers": ["Gold"]},
-        "authorization_ref": "test-owner",
+    assert package == {
+        "operation_id": package["operation_id"],
+        "status": "queued",
+        "attempt": 0,
+        "airflow_run_id": f"dataris_{uuid.UUID(package['operation_id']).hex}_attempt_1",
     }
-    with product_engine.begin() as connection:
-        connection.execute(
-            delivery_destinations.insert().values(
-                id=destination_id,
-                project_id=project_id,
-                name="local",
-                destination_type="local_archive",
-                uri=published_dir.as_uri(),
-                configuration={},
-                redistribution_policy=policy,
-            )
-        )
     publication_response = client.post(
         f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/publications",
-        json={"package_id": str(package_id), "destination_id": str(destination_id)},
+        json={"package_id": str(uuid.uuid4()), "destination_id": str(uuid.uuid4())},
     )
-    assert publication_response.status_code == 202, publication_response.text
-    assert publication_response.json()["integrity_verified"]
+    assert publication_response.status_code == 503
+    assert publication_response.json()["detail"]["code"] == (
+        "managed_publication_not_operationally_accepted"
+    )
     history = client.get(f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/publications")
-    assert len(history.json()["items"]) == 1
-    repeated = client.post(
-        f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/publications",
-        json={"package_id": str(package_id), "destination_id": str(destination_id)},
-    )
-    assert repeated.status_code == 202
-    assert repeated.json()["publication_id"] == publication_response.json()["publication_id"]
-    assert (
-        len(
-            client.get(
-                f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/publications"
-            ).json()["items"]
-        )
-        == 2
-    )
-    assert any(p.is_file() for p in published_dir.rglob("manifest-sha256.txt"))
-    unauthorized = dict(policy, redistribution_decision="prohibited")
-    denied_destination_id = uuid.uuid4()
-    unauthorized.update(destination_ref=str(denied_destination_id))
-    with product_engine.begin() as connection:
-        connection.execute(
-            delivery_destinations.insert().values(
-                id=denied_destination_id,
-                project_id=project_id,
-                name="denied",
-                destination_type="local_archive",
-                uri=(tmp_path / "denied").as_uri(),
-                configuration={},
-                redistribution_policy=unauthorized,
-            )
-        )
-    denied = client.post(
-        f"/api/v1/workspaces/{workspace_id}/projects/{project_id}/publications",
-        json={"package_id": str(package_id), "destination_id": str(denied_destination_id)},
-    )
-    assert denied.status_code == 403
+    assert history.json()["items"] == []

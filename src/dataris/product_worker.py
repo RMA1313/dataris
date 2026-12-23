@@ -113,7 +113,13 @@ def _claim(factory: Any, operation_id: UUID, attempt: int, kind: str) -> dict:
                 .mappings()
                 .one_or_none()
             )
-            if package is None or package["subject"] != config["subject"]:
+            if package is None:
+                raise RuntimeError("Publication package binding changed")
+            submitted_subject = config["subject"]
+            package_subject = package["subject"]
+            if package_subject.get("id") != submitted_subject.get("id") or package_subject.get(
+                "version"
+            ) != submitted_subject.get("version"):
                 raise RuntimeError("Publication package binding changed")
             subject = config["subject"]
             version = (
