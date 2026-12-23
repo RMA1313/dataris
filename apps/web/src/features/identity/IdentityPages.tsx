@@ -3,15 +3,17 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { CircleAlert, LogIn, ShieldCheck } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
+import { PreviewBadge } from '../../shared/ui/PreviewBadge'
+import { safeInternalPath } from '../../shared/security/url'
 
 export function SignInPage() {
   const { t, i18n } = useTranslation()
   const [params] = useSearchParams()
-  const destination = params.get('next')
-  const safeDestination = destination?.startsWith('/') && !destination.startsWith('//') && !destination.startsWith('/api/') ? destination : '/overview'
+  const safeDestination = safeInternalPath(params.get('next'), '/overview')
   return <main className="identity-page"><section className="identity-card" aria-labelledby="sign-in-title">
     <img src="/branding/icon.png" alt="" className="identity-logo" />
-    <span className="identity-eyebrow">DATARIS WORKBENCH</span><h1 id="sign-in-title">{t('identity.signIn')}</h1>
+    <PreviewBadge />
+    <span className="identity-eyebrow">Dataris workbench</span><h1 id="sign-in-title">{t('identity.signIn')}</h1>
     <p>{t('identity.intro')}</p>
     {params.has('error') && <div role="alert" className="identity-error"><CircleAlert size={17} />{t('identity.failed')}</div>}
     <a className="identity-signin" href={`/api/v1/auth/login?next=${encodeURIComponent(safeDestination)}&locale=${i18n.language.startsWith('fa') ? 'fa' : 'en'}`}><LogIn size={17} />{t('identity.continue')}</a>
@@ -26,16 +28,15 @@ export function AuthCallbackPage() {
   const failed = params.has('error')
   useEffect(() => {
     if (failed) return
-    const destination = params.get('next')
-    const safeDestination = destination?.startsWith('/') && !destination.startsWith('//') && !destination.startsWith('/api/') ? destination : '/overview'
+    const safeDestination = safeInternalPath(params.get('next'), '/overview')
     navigate(safeDestination, { replace: true })
   }, [failed, navigate, params])
-  return <main className="identity-page"><section className="identity-card" role={failed ? 'alert' : 'status'}><span className={failed ? undefined : 'spinner'} /><h1>{failed ? t('identity.callbackTitle') : t('identity.returning')}</h1><p>{failed ? t('identity.callbackError') : t('identity.completing')}</p></section></main>
+  return <main className="identity-page"><section className="identity-card" role={failed ? 'alert' : 'status'}><PreviewBadge /><span className={failed ? undefined : 'spinner'} /><h1>{failed ? t('identity.callbackTitle') : t('identity.returning')}</h1><p>{failed ? t('identity.callbackError') : t('identity.completing')}</p></section></main>
 }
 
 export function AccessDeniedPage() {
   const { t } = useTranslation()
-  return <section className="page-stack access-denied" role="alert"><div className="page-heading"><div className="breadcrumbs"><span>{t('common.workbench')}</span><span aria-hidden="true">/</span><strong>{t('identity.denied')}</strong></div></div><CircleAlert size={27} /><h1>{t('identity.required')}</h1><p>{t('identity.deniedCopy')}</p></section>
+  return <section className="page-stack access-denied" role="alert"><div className="page-heading"><div className="breadcrumbs"><span>{t('common.workbench')}</span><span aria-hidden="true">/</span><strong>{t('identity.denied')}</strong></div></div><PreviewBadge /><CircleAlert size={27} /><h1>{t('identity.required')}</h1><p>{t('identity.deniedCopy')}</p></section>
 }
 
 export function AuthorizationPage() {

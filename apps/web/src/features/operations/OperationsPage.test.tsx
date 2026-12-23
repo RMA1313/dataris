@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { OperationDetailPage, OperationsPage } from './OperationsPage'
@@ -73,10 +73,11 @@ describe('operation detail and actions', () => {
       return jsonResponse({ operation_id: operationId, status: 'running', cancellation_requested: true })
     }).mockResolvedValue(jsonResponse(detailBody(makeOperation({ cancellation_requested: true, cancellation_requested_at: '2026-01-01T00:02:00Z' }))))
     vi.stubGlobal('fetch', fetch)
-    vi.stubGlobal('confirm', vi.fn(() => true))
     renderRoute(`/workspaces/w/projects/p/operations/${operationId}`)
     const cancel = await screen.findByRole('button', { name: 'Cancel operation' })
     fireEvent.click(cancel)
+    const cancelDialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(cancelDialog).getByRole('button', { name: 'Cancel operation' }))
     expect(await screen.findByText(/Cancellation requested\. The operation has not yet confirmed cancellation/)).toBeInTheDocument()
     expect(fetch.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(1)
     const terminal = makeOperation({ status: 'cancelled', status_label: 'Cancelled', cancellation_requested: true, available_actions: [] })
@@ -92,10 +93,11 @@ describe('operation detail and actions', () => {
       const operation = makeOperation(fields)
       const fetch = vi.fn().mockResolvedValueOnce(jsonResponse(detailBody(operation))).mockResolvedValueOnce(jsonResponse({ operation_id: operationId, status: 'queued', attempt: 2 })).mockResolvedValue(jsonResponse(detailBody(makeOperation({ status: 'queued', status_label: 'Queued', attempt: 2, available_actions: ['cancel'] }))))
       vi.stubGlobal('fetch', fetch)
-      vi.stubGlobal('confirm', vi.fn(() => true))
       const view = renderRoute(`/workspaces/w/projects/p/operations/${operationId}`)
       const name = action === 'retry' ? 'Retry operation' : 'Recover operation'
       fireEvent.click(await screen.findByRole('button', { name }))
+      const dialog = await screen.findByRole('alertdialog')
+      fireEvent.click(within(dialog).getByRole('button', { name }))
       await waitFor(() => expect(fetch.mock.calls.some((call) => String(call[0]).endsWith(`/${action}`) && call[1]?.method === 'POST')).toBe(true))
       view.unmount()
     }

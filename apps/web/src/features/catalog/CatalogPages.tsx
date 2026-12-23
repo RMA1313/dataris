@@ -1,32 +1,32 @@
+import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import i18n from '../../shared/i18n'
-import { TransformationPage } from '../transformations/TransformationPage'
-
-type EntityKind = 'datasets' | 'sources' | 'publishers' | 'collectors' | 'assets' | 'releases' | 'snapshots' | 'distributions'
-type CatalogEntity = { id: string; name?: string | null; description?: string | null; dataset_id?: string; source_id?: string | null; byte_size?: number; original_filename?: string | null; format?: string | null; media_type?: string | null; metadata?: Record<string, unknown>; locations?: { id: string; storage_id: string; availability: string; integrity_status: string; verification?: Record<string, unknown> | null }[]; [key: string]: unknown }
-type Page<T> = { items: T[]; total: number; limit: number; offset: number }
-type CatalogCapabilities = { can_associate: boolean; can_update: boolean; can_read_asset_content: boolean }
-const sections: { kind: EntityKind; label: string; title: keyof CatalogEntity }[] = [
-  { kind: 'datasets', label: 'Datasets', title: 'name' }, { kind: 'sources', label: 'Sources', title: 'name' },
-  { kind: 'publishers', label: 'Publishers', title: 'name' }, { kind: 'releases', label: 'Releases', title: 'version' },
-  { kind: 'collectors', label: 'Collectors', title: 'name' },
-  { kind: 'snapshots', label: 'Snapshots', title: 'id' },
-  { kind: 'distributions', label: 'Distributions', title: 'format' }, { kind: 'assets', label: 'Assets', title: 'original_filename' },
-]
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const csrf = document.cookie.split('; ').find((part) => part.startsWith('dataris_csrf='))?.split('=').slice(1).join('=')
-  const response = await fetch(`/api/v1${path}`, { credentials: 'same-origin', ...init, headers: { ...(init?.body ? { 'Content-Type': 'application/json' } : {}), ...(csrf ? { 'X-CSRF-Token': decodeURIComponent(csrf) } : {}), ...init?.headers } })
-  if (!response.ok) {
-    const code = response.status === 404 ? 'not_found' : response.status === 403 ? 'forbidden' : response.status === 409 ? 'conflict' : 'unavailable'
-    throw new Error(i18n.t(`apiErrors.${code}`))
-  }
-  return response.json() as Promise<T>
-}
-function root(workspaceId: string, projectId: string) { return `/workspaces/${workspaceId}/projects/${projectId}/catalog` }
-function labelOf(item: CatalogEntity, kind: EntityKind) { return String(item.name || item.original_filename || item.version || item.format || item.media_type || `${kind.slice(0, -1)} record`) }
+import { isItemsEnvelope, isTotalPaginatedEnvelope } from '../../shared/api/http'
+import { formatBytes, formatCount } from '../../shared/format'
+import { PageHeader } from '../../shared/ui/PageHeader'
+import {
+  catalogApi,
+  catalogRoot,
+  catalogSections,
+  labelOf,
+  type CatalogCapabilities,
+  type CatalogEntity,
+  type EntityKind,
+} from './catalog-api'
+import { AssetEngineeringWorkspace } from './AssetEngineeringWorkspace'
+import { AssetStorageManagement } from './AssetStorageManagement'
+import {
+  AssetPreview,
+  AssociationControls,
+  AssociationPanel,
+  BronzeOperations,
+  Evidence,
+  IdentityResolver,
+  MetadataEditor,
+  RegistrationPanel,
+  Related,
+} from './CatalogRecordControls'
 
 export function CatalogPage() {
   const { t, i18n } = useTranslation()
@@ -38,175 +38,550 @@ export function CatalogPage() {
   const q = params.get('q') ?? ''
   const offset = Number(params.get('offset') ?? 0)
   const sort = params.get('sort') ?? 'name'
-  const base = root(workspaceId, projectId)
-  const result = useQuery({ queryKey: ['catalog', workspaceId, projectId, kind, q, offset, sort], queryFn: () => api<Page<CatalogEntity>>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}?q=${encodeURIComponent(q)}&limit=50&offset=${offset}&sort=${sort}`) })
-  const capabilities = useQuery({ queryKey: ['catalog-capabilities', workspaceId, projectId], queryFn: () => api<CatalogCapabilities>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/capabilities`) })
-  const updateQuery = (changes: Record<string, string>) => { const next = new URLSearchParams(params); Object.entries(changes).forEach(([key, value]) => value ? next.set(key, value) : next.delete(key)); setParams(next) }
-  const rows = result.data?.items ?? []
-  return <main className="page-stack">
-    <div className="breadcrumbs"><Link to={`/workspaces/${workspaceId}/projects/${projectId}`}>{t('common.project')}</Link> / <strong>{t('catalog.title')}</strong></div>
-    <header className="overview-intro"><div><h1>{t('catalog.title')}</h1><p>{t('catalog.summary')}</p></div><div><Link className="ui-button ui-button-default" to={`/workspaces/${workspaceId}/projects/${projectId}/acquisitions`}>{t('catalog.addData')}</Link></div></header>
-    <nav className="catalog-tabs" aria-label={t('catalog.title')}>{sections.map((item) => <button key={item.kind} className={`ui-button ${kind === item.kind ? 'ui-button-default' : 'ui-button-ghost'}`} aria-current={kind === item.kind ? 'page' : undefined} onClick={() => { const next = new URLSearchParams(params); next.delete('view'); next.delete('offset'); navigate(`${base}/${item.kind}${next.size ? `?${next}` : ''}`) }}>{t(`catalog.${item.kind}`)}</button>)}</nav>
-    <form className="project-form catalog-search" role="search" onSubmit={(event) => { event.preventDefault(); updateQuery({ q: search, offset: '' }) }}><label htmlFor="catalog-search">{t('catalog.search')}</label><div><input id="catalog-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t('catalog.searchPlaceholder')} /><button className="ui-button ui-button-default">{t('catalog.search')}</button></div><label htmlFor="catalog-sort">{i18n.language.startsWith('fa') ? 'مرتب‌سازی بر اساس' : 'Sort by'}</label><select id="catalog-sort" value={sort} onChange={(event) => updateQuery({ sort: event.target.value, offset: '' })}><option value="name">{t('common.name')}</option><option value="version">{i18n.language.startsWith('fa') ? 'نسخه' : 'Version'}</option><option value="published_at">{i18n.language.startsWith('fa') ? 'تاریخ انتشار' : 'Published'}</option><option value="format">{i18n.language.startsWith('fa') ? 'قالب' : 'Format'}</option><option value="original_filename">{i18n.language.startsWith('fa') ? 'نام فایل' : 'Filename'}</option><option value="media_type">{i18n.language.startsWith('fa') ? 'نوع رسانه' : 'Media type'}</option><option value="updated_at">{i18n.language.startsWith('fa') ? 'آخرین به‌روزرسانی' : 'Recently updated'}</option><option value="created_at">{i18n.language.startsWith('fa') ? 'تاریخ ایجاد' : 'Created'}</option><option value="registered_at">{i18n.language.startsWith('fa') ? 'تاریخ ثبت' : 'Registered'}</option><option value="observed_at">{i18n.language.startsWith('fa') ? 'تاریخ مشاهده' : 'Observed'}</option><option value="byte_size">{i18n.language.startsWith('fa') ? 'اندازه فایل' : 'File size'}</option></select></form>
-    {result.isPending ? <div role="status">{t('catalog.loading')}</div> : result.isError ? <div role="alert" className="notice notice-error">{result.error.message}</div> : rows.length ? <>
-      <div className="catalog-table-wrap"><table className="catalog-table"><thead><tr><th>{t(`catalog.${kind}`)}</th><th>{i18n.language.startsWith('fa') ? 'توضیحات / قالب' : 'Description / format'}</th><th>{i18n.language.startsWith('fa') ? 'شناسه مرجع' : 'Canonical ID'}</th><th>{t('catalog.details')}</th></tr></thead><tbody>{rows.map((item) => <tr key={item.id}><td><strong>{labelOf(item, kind)}</strong></td><td>{item.description || item.format || item.media_type || (item.byte_size != null ? `${new Intl.NumberFormat(i18n.language).format(item.byte_size)} ${i18n.language.startsWith('fa') ? 'بایت' : 'bytes'}` : '—')}</td><td><code>{item.id}</code></td><td><Link to={`${base}/${kind}/${item.id}`}>{i18n.language.startsWith('fa') ? 'مشاهده' : 'Open'}</Link></td></tr>)}</tbody></table></div>
-      <div className="catalog-pagination"><span>{i18n.language.startsWith('fa') ? `${new Intl.NumberFormat(i18n.language).format(result.data.total)} رکورد · نمایش ${offset + 1} تا ${Math.min(offset + rows.length, result.data.total)}` : `${result.data.total} records · showing ${offset + 1}–${Math.min(offset + rows.length, result.data.total)}`}</span><div><button className="ui-button ui-button-secondary" disabled={!offset} onClick={() => updateQuery({ offset: String(Math.max(0, offset - 50)) })}>{t('common.previous')}</button><button className="ui-button ui-button-secondary" disabled={offset + rows.length >= result.data.total} onClick={() => updateQuery({ offset: String(offset + 50) })}>{t('common.next')}</button></div></div>
-    </> : <div className="empty-panel">{t('catalog.empty')}</div>}
-    {capabilities.data?.can_associate && <RegistrationPanel workspaceId={workspaceId} projectId={projectId} onSaved={() => void result.refetch()} />}
-  </main>
+  const base = catalogRoot(workspaceId, projectId)
+
+  const result = useQuery({
+    queryKey: ['catalog', workspaceId, projectId, kind, q, offset, sort],
+    queryFn: async () => {
+      const payload = await catalogApi<unknown>(
+        `/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}?q=${encodeURIComponent(q)}&limit=50&offset=${offset}&sort=${sort}`,
+      )
+      if (!isTotalPaginatedEnvelope<CatalogEntity>(payload)) {
+        throw new Error(t('apiErrors.invalid_response'))
+      }
+      return payload
+    },
+  })
+  const capabilities = useQuery({
+    queryKey: ['catalog-capabilities', workspaceId, projectId],
+    queryFn: () =>
+      catalogApi<CatalogCapabilities>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/capabilities`),
+  })
+
+  const updateQuery = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(params)
+    Object.entries(changes).forEach(([key, value]) => (value ? next.set(key, value) : next.delete(key)))
+    setParams(next)
+  }
+
+  const rows = Array.isArray(result.data?.items) ? result.data.items : []
+  const total = result.data?.total ?? 0
+
+  return (
+    <div className="page-canvas page-canvas-wide">
+      <PageHeader
+        breadcrumbs={[{ label: t('common.project'), to: `/workspaces/${workspaceId}/projects/${projectId}` }, { label: t('catalog.title') }]}
+        title={t('catalog.title')}
+        description={t('catalog.summary')}
+        actions={
+          <Link className="ui-button ui-button-default" to={`/workspaces/${workspaceId}/projects/${projectId}/acquisitions`}>
+            {t('catalog.addData')}
+          </Link>
+        }
+      />
+      <nav className="catalog-tabs" aria-label={t('catalog.title')}>
+        {catalogSections.map((item) => (
+          <button
+            key={item.kind}
+            className={`ui-button ${kind === item.kind ? 'ui-button-default' : 'ui-button-ghost'}`}
+            aria-current={kind === item.kind ? 'page' : undefined}
+            onClick={() => {
+              const next = new URLSearchParams(params)
+              next.delete('view')
+              next.delete('offset')
+              navigate(`${base}/${item.kind}${next.size ? `?${next}` : ''}`)
+            }}
+          >
+            {t(`catalog.${item.kind}`)}
+          </button>
+        ))}
+      </nav>
+      <form
+        className="project-form catalog-search"
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault()
+          updateQuery({ q: search, offset: '' })
+        }}
+      >
+        <label htmlFor="catalog-search">{t('catalog.search')}</label>
+        <div>
+          <input
+            id="catalog-search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t('catalog.searchPlaceholder')}
+          />
+          <button className="ui-button ui-button-default">{t('catalog.search')}</button>
+        </div>
+        <label htmlFor="catalog-sort">{t('catalog.sortBy')}</label>
+        <select id="catalog-sort" value={sort} onChange={(event) => updateQuery({ sort: event.target.value, offset: '' })}>
+          <option value="name">{t('common.name')}</option>
+          <option value="version">{t('catalog.sortVersion')}</option>
+          <option value="published_at">{t('catalog.sortPublished')}</option>
+          <option value="format">{t('catalog.sortFormat')}</option>
+          <option value="original_filename">{t('catalog.sortFilename')}</option>
+          <option value="media_type">{t('catalog.sortMediaType')}</option>
+          <option value="updated_at">{t('catalog.sortUpdated')}</option>
+          <option value="created_at">{t('catalog.sortCreated')}</option>
+          <option value="registered_at">{t('catalog.sortRegistered')}</option>
+          <option value="observed_at">{t('catalog.sortObserved')}</option>
+          <option value="byte_size">{t('catalog.sortByteSize')}</option>
+        </select>
+      </form>
+
+      {result.isPending ? (
+        <div role="status">{t('catalog.loading')}</div>
+      ) : result.isError ? (
+        <div role="alert" className="notice notice-error">
+          {result.error.message}
+        </div>
+      ) : rows.length ? (
+        <>
+          <div className="catalog-table-wrap">
+            <table className="catalog-table">
+              <thead>
+                <tr>
+                  <th>{t(`catalog.${kind}`)}</th>
+                  <th>{t('catalog.descriptionFormat')}</th>
+                  <th>{t('catalog.canonicalId')}</th>
+                  <th>{t('catalog.details')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <strong>{labelOf(item, kind)}</strong>
+                    </td>
+                    <td>
+                      {item.description ||
+                        item.format ||
+                        item.media_type ||
+                        (item.byte_size != null ? formatBytes(item.byte_size, i18n.language) : '—')}
+                    </td>
+                    <td>
+                      <code dir="ltr">{item.id}</code>
+                    </td>
+                    <td>
+                      <Link to={`${base}/${kind}/${item.id}`}>{t('catalog.open')}</Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="catalog-pagination">
+            <span>
+              {t('catalog.recordRange', {
+                total: formatCount(total, i18n.language),
+                from: formatCount(offset + 1, i18n.language),
+                to: formatCount(Math.min(offset + rows.length, total), i18n.language),
+              })}
+            </span>
+            <div>
+              <button
+                className="ui-button ui-button-secondary"
+                disabled={!offset}
+                onClick={() => updateQuery({ offset: String(Math.max(0, offset - 50)) })}
+              >
+                {t('common.previous')}
+              </button>
+              <button
+                className="ui-button ui-button-secondary"
+                disabled={offset + rows.length >= total}
+                onClick={() => updateQuery({ offset: String(offset + 50) })}
+              >
+                {t('common.next')}
+              </button>
+            </div>
+          </div>
+        </>
+      ) : (
+        <div className="empty-panel">{t('catalog.empty')}</div>
+      )}
+      {capabilities.data?.can_associate && (
+        <RegistrationPanel workspaceId={workspaceId} projectId={projectId} onSaved={() => void result.refetch()} />
+      )}
+    </div>
+  )
 }
 
-function RegistrationPanel({ workspaceId, projectId, onSaved }: { workspaceId: string; projectId: string; onSaved: () => void }) {
-  const { t, i18n } = useTranslation()
-  const [kind, setKind] = useState<'datasets' | 'sources' | 'publishers'>('datasets')
-  const [name, setName] = useState(''); const [description, setDescription] = useState(''); const [message, setMessage] = useState('')
-  const [accessLocation, setAccessLocation] = useState(''); const [accessMethod, setAccessMethod] = useState('manual')
-  const [publisherName, setPublisherName] = useState('')
-  return <details className="catalog-register"><summary>{i18n.language.startsWith('fa') ? 'ثبت رکورد توصیفی در فهرست' : 'Register a descriptive catalog record'}</summary><form className="project-form" onSubmit={async (event) => {
-    event.preventDefault(); setMessage('')
-    const document = { contract_version: '1.0', id: crypto.randomUUID(), kind: kind === 'datasets' ? 'dataset' : kind === 'sources' ? 'source' : 'publisher', name, ...(description ? { description } : {}), ...(kind === 'sources' ? { access_locations: [accessLocation], access_method: accessMethod, refresh: { policy: 'manual' }, acquisition_strategy: 'full', enabled: false, ...(publisherName ? { publisher: { contract_version: '1.0', id: crypto.randomUUID(), kind: 'publisher', name: publisherName } } : {}) } : {}) }
-    try { const created = await api<{ id: string }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}`, { method: 'POST', body: JSON.stringify({ document }) }); setMessage(`Registered canonical record ${created.id}`); setName(''); setDescription(''); setAccessLocation(''); setPublisherName(''); onSaved() } catch (error) { setMessage(error instanceof Error ? error.message : 'Registration failed.') }
-  }}><label>{i18n.language.startsWith('fa') ? 'نوع رکورد' : 'Record type'}<select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}><option value="datasets">{t('catalog.dataset')}</option><option value="sources">{t('catalog.source')}</option><option value="publishers">{i18n.language.startsWith('fa') ? 'ناشر' : 'Publisher'}</option></select></label><label>{t('common.name')}<input required minLength={1} maxLength={255} value={name} onChange={(event) => setName(event.target.value)} /></label><label>{t('common.description')}<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>{kind === 'sources' && <><label>{i18n.language.startsWith('fa') ? 'نشانی دسترسی ثبت‌شده' : 'Registered access location'}<input required type="url" value={accessLocation} onChange={(event) => setAccessLocation(event.target.value)} /></label><label>{i18n.language.startsWith('fa') ? 'روش دسترسی' : 'Access method'}<input required value={accessMethod} onChange={(event) => setAccessMethod(event.target.value)} /></label><label>{i18n.language.startsWith('fa') ? 'نام ناشر جدید (اختیاری)' : 'New publisher name (optional)'}<input value={publisherName} onChange={(event) => setPublisherName(event.target.value)} /></label></>}<button className="ui-button ui-button-secondary">{i18n.language.startsWith('fa') ? 'ثبت رکورد' : 'Register record'}</button>{message && <p role="status">{message}</p>}</form></details>
+export function DatasetPage() {
+  return <DatasetWorkspace />
 }
-
-export function DatasetPage() { return <DatasetWorkspace /> }
 
 function DatasetWorkspace() {
   const { t, i18n } = useTranslation()
   const { workspaceId = '', projectId = '', datasetId = '' } = useParams()
-  const base = root(workspaceId, projectId)
-  const query = useQuery({ queryKey: ['catalog-entity', workspaceId, projectId, 'datasets', datasetId], queryFn: () => api<CatalogEntity & { sources?: CatalogEntity[]; publishers?: CatalogEntity[]; collectors?: CatalogEntity[]; releases?: CatalogEntity[]; snapshots?: CatalogEntity[]; distributions?: CatalogEntity[]; assets?: CatalogEntity[] }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}`) })
-  const evidence = useQuery({ queryKey: ['catalog-evidence', workspaceId, projectId, datasetId], queryFn: () => api<Record<string, unknown>>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}/evidence`) })
+  const base = catalogRoot(workspaceId, projectId)
+  const query = useQuery({
+    queryKey: ['catalog-entity', workspaceId, projectId, 'datasets', datasetId],
+    queryFn: () =>
+      catalogApi<
+        CatalogEntity & {
+          sources?: CatalogEntity[]
+          publishers?: CatalogEntity[]
+          collectors?: CatalogEntity[]
+          releases?: CatalogEntity[]
+          snapshots?: CatalogEntity[]
+          distributions?: CatalogEntity[]
+          assets?: CatalogEntity[]
+        }
+      >(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}`),
+  })
+  const evidence = useQuery({
+    queryKey: ['catalog-evidence', workspaceId, projectId, datasetId],
+    queryFn: () =>
+      catalogApi<Record<string, unknown>>(
+        `/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}/evidence`,
+      ),
+  })
   const [tab, setTab] = useState('overview')
-  const fa = i18n.language.startsWith('fa')
-  if (query.isPending) return <main className="page-stack"><div role="status">{t('catalog.loading')}</div></main>
-  if (query.isError) return <main className="page-stack"><div role="alert" className="notice notice-error">{query.error.message}</div></main>
+
+  if (query.isPending) return <div className="page-canvas page-canvas-wide"><div role="status">{t('catalog.loading')}</div></div>
+  if (query.isError) return <div className="page-canvas page-canvas-wide"><div role="alert" className="notice notice-error">{query.error.message}</div></div>
+
   const item = query.data
   const tabs = [
-    ['overview', fa ? 'نمای کلی' : 'Overview'], ['metadata', fa ? 'فراداده' : 'Metadata'], ['files', fa ? 'فایل‌ها و توزیع‌ها' : 'Files & distributions'],
-    ['versions', fa ? 'نسخه‌ها' : 'Versions'], ['evidence', fa ? 'شواهد کیفیت و ساختار' : 'Schema & quality evidence'],
+    ['overview', t('catalog.tabOverview')],
+    ['metadata', t('catalog.tabMetadata')],
+    ['files', t('catalog.tabFiles')],
+    ['versions', t('catalog.tabVersions')],
+    ['evidence', t('catalog.tabEvidence')],
   ]
-  const related: CatalogEntity[] = [...(item.sources ?? []), ...(item.publishers ?? []), ...(item.collectors ?? []), ...(item.releases ?? []), ...(item.snapshots ?? []), ...(item.distributions ?? []), ...(item.assets ?? [])]
-  const grouped: Record<string, CatalogEntity[]> = { files: [...(item.distributions ?? []), ...(item.assets ?? [])], versions: [...(item.releases ?? []), ...(item.snapshots ?? [])] }
-  return <main className="page-stack">
-    <div className="breadcrumbs"><Link to={base}>{t('catalog.title')}</Link><span aria-hidden="true">/</span><strong>{labelOf(item, 'datasets')}</strong></div>
-    <header className="overview-intro"><div><span className="status-label">{fa ? 'مجموعه‌داده' : 'Dataset'}</span><h1>{labelOf(item, 'datasets')}</h1><p>{item.description || (fa ? 'توضیحات ثبت نشده است.' : 'No description recorded.')}</p></div><Link className="ui-button ui-button-secondary" to={`${base}/datasets`}>{fa ? 'بازگشت به فهرست' : 'Back to catalog'}</Link></header>
-    <nav className="dataset-tabs" aria-label={fa ? 'نمای مجموعه‌داده' : 'Dataset views'}>{tabs.map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>{label}</button>)}</nav>
-    {tab === 'overview' && <><section className="dataset-summary"><div><span>{fa ? 'شناسه مرجع' : 'Canonical ID'}</span><code>{item.id}</code></div><div><span>{fa ? 'رکوردهای مرتبط' : 'Related records'}</span><strong>{related.length}</strong></div><div><span>{fa ? 'دارایی‌ها' : 'Assets'}</span><strong>{item.assets?.length ?? 0}</strong></div><div><span>{fa ? 'شواهد ثبت‌شده' : 'Persisted evidence'}</span><strong>{evidence.isPending ? '…' : evidence.isError ? (fa ? 'در دسترس نیست' : 'Unavailable') : (fa ? 'قابل بررسی' : 'Available')}</strong></div></section><section className="catalog-section"><h2>{fa ? 'رکوردهای مرتبط' : 'Related records'}</h2><Related base={base} records={related} /></section><p className="capability-note">{fa ? 'نمایش این صفحه بر اساس فراداده و شواهد موجود در API پروژه است.' : 'This workspace presents metadata and evidence exposed by the project API.'}</p></>}
-    {tab === 'metadata' && <dl className="project-details"><dt>{fa ? 'شناسه مرجع' : 'Canonical ID'}</dt><dd><code>{item.id}</code></dd><dt>{fa ? 'توضیحات' : 'Description'}</dt><dd>{item.description || '—'}</dd><dt>{fa ? 'فراداده' : 'Metadata'}</dt><dd><pre>{JSON.stringify(item.metadata ?? {}, null, 2)}</pre></dd></dl>}
-    {(tab === 'files' || tab === 'versions') && <section className="catalog-section"><h2>{tabs.find(([key]) => key === tab)?.[1]}</h2><Related base={base} records={grouped[tab] ?? []} /></section>}
-    {tab === 'evidence' && <section className="catalog-section"><h2>{fa ? 'شواهد ثبت‌شده' : 'Persisted evidence'}</h2>{evidence.isPending ? <p role="status">{t('catalog.loading')}</p> : evidence.isError ? <p role="alert">{evidence.error.message}</p> : <Evidence data={evidence.data ?? {}} />}</section>}
-  </main>
+  const related: CatalogEntity[] = [
+    ...(item.sources ?? []),
+    ...(item.publishers ?? []),
+    ...(item.collectors ?? []),
+    ...(item.releases ?? []),
+    ...(item.snapshots ?? []),
+    ...(item.distributions ?? []),
+    ...(item.assets ?? []),
+  ]
+  const grouped: Record<string, CatalogEntity[]> = {
+    files: [...(item.distributions ?? []), ...(item.assets ?? [])],
+    versions: [...(item.releases ?? []), ...(item.snapshots ?? [])],
+  }
+
+  return (
+    <div className="page-canvas page-canvas-wide">
+      <PageHeader
+        breadcrumbs={[{ label: t('catalog.title'), to: base }, { label: labelOf(item, 'datasets') }]}
+        eyebrow={t('catalog.dataset')}
+        title={labelOf(item, 'datasets')}
+        description={item.description || t('catalog.noDescriptionRecorded')}
+        actions={
+          <Link className="ui-button ui-button-secondary" to={`${base}/datasets`}>
+            {t('common.backToCatalog')}
+          </Link>
+        }
+      />
+      <nav className="dataset-tabs" aria-label={t('catalog.datasetViews')}>
+        {tabs.map(([key, label]) => (
+          <button
+            key={key}
+            className={tab === key ? 'selected' : ''}
+            aria-current={tab === key ? 'page' : undefined}
+            onClick={() => setTab(key)}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+      {tab === 'overview' && (
+        <>
+          <section className="dataset-summary">
+            <div>
+              <span>{t('catalog.canonicalId')}</span>
+              <code dir="ltr">{item.id}</code>
+            </div>
+            <div>
+              <span>{t('catalog.relatedRecords')}</span>
+              <strong>{formatCount(related.length, i18n.language)}</strong>
+            </div>
+            <div>
+              <span>{t('catalog.assets')}</span>
+              <strong>{formatCount(item.assets?.length ?? 0, i18n.language)}</strong>
+            </div>
+            <div>
+              <span>{t('catalog.persistedEvidence')}</span>
+              <strong>
+                {evidence.isPending ? '…' : evidence.isError ? t('common.notAvailable') : t('common.available')}
+              </strong>
+            </div>
+          </section>
+          <section className="catalog-section">
+            <h2>{t('catalog.relatedRecords')}</h2>
+            <Related base={base} records={related} />
+          </section>
+          <p className="capability-note">{t('catalog.evidenceCapabilityNote')}</p>
+        </>
+      )}
+      {tab === 'metadata' && (
+        <dl className="project-details">
+          <dt>{t('catalog.canonicalId')}</dt>
+          <dd>
+            <code dir="ltr">{item.id}</code>
+          </dd>
+          <dt>{t('common.description')}</dt>
+          <dd>{item.description || '—'}</dd>
+          <dt>{t('catalog.tabMetadata')}</dt>
+          <dd>
+            <pre dir="ltr">{JSON.stringify(item.metadata ?? {}, null, 2)}</pre>
+          </dd>
+        </dl>
+      )}
+      {(tab === 'files' || tab === 'versions') && (
+        <section className="catalog-section">
+          <h2>{tabs.find(([key]) => key === tab)?.[1]}</h2>
+          <Related base={base} records={grouped[tab] ?? []} />
+        </section>
+      )}
+      {tab === 'evidence' && (
+        <section className="catalog-section">
+          <h2>{t('catalog.persistedEvidence')}</h2>
+          {evidence.isPending ? (
+            <p role="status">{t('catalog.loading')}</p>
+          ) : evidence.isError ? (
+            <p role="alert">{evidence.error.message}</p>
+          ) : (
+            <Evidence data={evidence.data ?? {}} />
+          )}
+        </section>
+      )}
+    </div>
+  )
 }
+
+type AssetOperationSummary = {
+  operation_id: string
+  status: string
+  attempt: number
+  execution_id: string | null
+  output_asset_ids: string[]
+  failure: Record<string, unknown>
+}
+
 export function EntityPage() {
   const { t, i18n } = useTranslation()
-  const fa = i18n.language.startsWith('fa')
   const { workspaceId = '', projectId = '', datasetId, kind: routeKind, entityId } = useParams()
   const kind = (routeKind || 'datasets') as EntityKind
   const id = entityId || datasetId || ''
-  const base = root(workspaceId, projectId)
-  const query = useQuery({ queryKey: ['catalog-entity', workspaceId, projectId, kind, id], queryFn: () => api<CatalogEntity & { sources?: CatalogEntity[]; publishers?: CatalogEntity[]; datasets?: CatalogEntity[]; collectors?: CatalogEntity[]; releases?: CatalogEntity[]; snapshots?: CatalogEntity[]; distributions?: CatalogEntity[]; assets?: CatalogEntity[]; locations?: { id: string; storage_id: string; availability: string; integrity_status: string }[] }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}/${id}`) })
-  const capabilities = useQuery({ queryKey: ['catalog-capabilities', workspaceId, projectId], queryFn: () => api<CatalogCapabilities>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/capabilities`) })
-  const evidence = useQuery({ queryKey: ['catalog-evidence', workspaceId, projectId, id], enabled: kind === 'datasets', queryFn: () => api<Record<string, unknown>>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${id}/evidence`) })
-  const operations = useQuery({ queryKey: ['asset-operations', workspaceId, projectId, id], enabled: kind === 'assets', refetchInterval: (query) => query.state.data?.items.some((item) => item.status === 'queued' || item.status === 'running') ? 2000 : false, queryFn: () => api<{ items: { operation_id: string; status: string; attempt: number; execution_id: string | null; output_asset_ids: string[]; failure: Record<string, unknown> }[] }>(`/workspaces/${workspaceId}/projects/${projectId}/operations?asset_id=${id}`) })
-  const heading = query.data ? labelOf(query.data, kind) : t('catalog.details')
-  const related = useMemo(() => query.data ? [...(query.data.dataset ? [query.data.dataset as CatalogEntity] : []), ...(query.data.sources ?? []), ...(query.data.publishers ?? []), ...(query.data.collectors ?? []), ...(query.data.releases ?? []), ...(query.data.snapshots ?? []), ...(query.data.distributions ?? []), ...(query.data.assets ?? [])] : [], [query.data])
+  const base = catalogRoot(workspaceId, projectId)
   const queryClient = useQueryClient()
-  if (query.isPending) return <main className="page-stack"><div role="status">{t('catalog.loading')}</div></main>
-  if (query.isError) return <main className="page-stack"><div role="alert" className="notice notice-error">{query.error.message}</div></main>
+
+  const query = useQuery({
+    queryKey: ['catalog-entity', workspaceId, projectId, kind, id],
+    queryFn: () =>
+      catalogApi<
+        CatalogEntity & {
+          sources?: CatalogEntity[]
+          publishers?: CatalogEntity[]
+          datasets?: CatalogEntity[]
+          collectors?: CatalogEntity[]
+          releases?: CatalogEntity[]
+          snapshots?: CatalogEntity[]
+          distributions?: CatalogEntity[]
+          assets?: CatalogEntity[]
+          locations?: { id: string; storage_id: string; availability: string; integrity_status: string }[]
+        }
+      >(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}/${id}`),
+  })
+  const capabilities = useQuery({
+    queryKey: ['catalog-capabilities', workspaceId, projectId],
+    queryFn: () =>
+      catalogApi<CatalogCapabilities>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/capabilities`),
+  })
+  const evidence = useQuery({
+    queryKey: ['catalog-evidence', workspaceId, projectId, id],
+    enabled: kind === 'datasets',
+    queryFn: () =>
+      catalogApi<Record<string, unknown>>(
+        `/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${id}/evidence`,
+      ),
+  })
+  const operations = useQuery({
+    queryKey: ['asset-operations', workspaceId, projectId, id],
+    enabled: kind === 'assets',
+    refetchInterval: (q) =>
+      Array.isArray(q.state.data?.items) && q.state.data.items.some((item) => item.status === 'queued' || item.status === 'running')
+        ? 2000
+        : false,
+    queryFn: async () => {
+      const payload = await catalogApi<unknown>(
+        `/workspaces/${workspaceId}/projects/${projectId}/operations?asset_id=${id}`,
+      )
+      if (!isItemsEnvelope<AssetOperationSummary>(payload)) {
+        throw new Error(t('apiErrors.invalid_response'))
+      }
+      return payload
+    },
+  })
+
+  const heading = query.data ? labelOf(query.data, kind) : t('catalog.details')
+  const related = useMemo(
+    () =>
+      query.data
+        ? [
+            ...(query.data.dataset ? [query.data.dataset as CatalogEntity] : []),
+            ...(query.data.sources ?? []),
+            ...(query.data.publishers ?? []),
+            ...(query.data.collectors ?? []),
+            ...(query.data.releases ?? []),
+            ...(query.data.snapshots ?? []),
+            ...(query.data.distributions ?? []),
+            ...(query.data.assets ?? []),
+          ]
+        : [],
+    [query.data],
+  )
+
+  if (query.isPending) return <div className="page-canvas page-canvas-wide"><div role="status">{t('catalog.loading')}</div></div>
+  if (query.isError) return <div className="page-canvas page-canvas-wide"><div role="alert" className="notice notice-error">{query.error.message}</div></div>
+
   const item = query.data
-  return <main className="page-stack"><div className="breadcrumbs"><Link to={base}>{t('catalog.title')}</Link> / <strong>{heading}</strong></div><header className="overview-intro"><div><span className="status-label">{t(`catalog.${kind}`)}</span><h1>{heading}</h1><p>{item.description || item.media_type || item.format || (i18n.language.startsWith('fa') ? 'توضیحات موجود نیست.' : 'Description unavailable.')}</p></div></header>
-    <dl className="project-details"><dt>{i18n.language.startsWith('fa') ? 'شناسه مرجع' : 'Canonical identity'}</dt><dd><code>{item.id}</code></dd>{item.dataset_id && <><dt>{i18n.language.startsWith('fa') ? 'شناسه مجموعه‌داده' : 'Dataset identity'}</dt><dd><code>{item.dataset_id}</code></dd></>}{item.byte_size != null && <><dt>{i18n.language.startsWith('fa') ? 'اندازه ثبت‌شده' : 'Registered size'}</dt><dd>{new Intl.NumberFormat(i18n.language).format(item.byte_size)} {i18n.language.startsWith('fa') ? 'بایت' : 'bytes'}</dd></>}{item.metadata && <><dt>{i18n.language.startsWith('fa') ? 'فراداده توصیفی' : 'Descriptive metadata'}</dt><dd><pre>{JSON.stringify(item.metadata, null, 2)}</pre></dd></>}</dl>
-    {kind === 'datasets' && <><section className="catalog-section"><h2>{fa ? 'ساختار، ویژگی‌سنجی، کیفیت و پذیرش' : 'Schema, profiling, quality and acceptance'}</h2>{evidence.isPending ? <p role="status">{fa ? 'در حال بارگذاری شواهد ثبت‌شده…' : 'Loading persisted evidence…'}</p> : evidence.isError ? <p role="alert">{evidence.error.message}</p> : <Evidence data={evidence.data ?? {}} />}</section><section className="catalog-section"><h2>{fa ? 'رکوردهای مرتبط و تاریخچه نسخه‌ها' : 'Related records and version history'}</h2><Related base={base} records={related} /></section></>}
-    {kind !== 'datasets' && kind !== 'sources' && kind !== 'publishers' && related.length > 0 && <section className="catalog-section"><h2>{fa ? 'رکوردهای مرتبط' : 'Related records'}</h2><Related base={base} records={related} /></section>}
-    {kind === 'datasets' && capabilities.data?.can_associate && <AssociationPanel workspaceId={workspaceId} projectId={projectId} />}
-    {capabilities.data?.can_update && (kind === 'datasets' || kind === 'sources' || kind === 'publishers') && <MetadataEditor workspaceId={workspaceId} projectId={projectId} kind={kind} item={item} onSaved={() => void queryClient.invalidateQueries({ queryKey: ['catalog-entity', workspaceId, projectId, kind, id] })} />}
-    {capabilities.data?.can_update && (kind === 'datasets' || kind === 'sources') && <IdentityResolver workspaceId={workspaceId} projectId={projectId} kind={kind} item={item} />}
-    {capabilities.data?.can_associate && (kind === 'datasets' || kind === 'sources') && <AssociationControls workspaceId={workspaceId} projectId={projectId} kind={kind} item={item} />}
-    {kind === 'assets' && <><AssetEngineeringWorkspace workspaceId={workspaceId} projectId={projectId} asset={item} canRead={capabilities.data?.can_read_asset_content ?? false} /><BronzeOperations workspaceId={workspaceId} projectId={projectId} assetId={id} items={operations.data?.items ?? []} onSubmitted={() => void operations.refetch()} /><section className="catalog-section"><h2>{fa ? 'مکان‌های ثبت‌شده و پیش‌نمایش امن' : 'Registered locations and safe preview'}</h2>{item.locations?.length ? item.locations.map((location) => <AssetPreview key={location.id} workspaceId={workspaceId} projectId={projectId} assetId={id} location={location} />) : <p>{fa ? 'مکان ذخیره‌سازی ثبت‌شده‌ای موجود نیست.' : 'No registered storage locations.'}</p>}<AssetStorageManagement workspaceId={workspaceId} projectId={projectId} assetId={id} filename={item.original_filename ?? 'asset'} locations={item.locations ?? []} canManage={capabilities.data?.can_update ?? false} /></section><section className="catalog-section"><h2>{fa ? 'منشأ و پیوندهای ورودی / خروجی' : 'Provenance and input / output relationships'}</h2><pre>{JSON.stringify({ provenance: item.provenance_refs ?? [], relationships: item.relationships ?? [] }, null, 2)}</pre></section></>}
-    {kind === 'sources' && <section className="catalog-section"><h2>{fa ? 'گردآورنده‌ها، ناشر و مجموعه‌داده‌ها' : 'Collectors, publisher and datasets'}</h2><Related base={base} records={[...(item.publishers ?? []), ...(item.datasets ?? []), ...(item.collectors ?? [])]} /><p>{fa ? 'ارجاع‌های گردآورنده' : 'Collector references'}</p><pre>{JSON.stringify(item.collectors ?? [], null, 2)}</pre></section>}
-    {kind === 'publishers' && <section className="catalog-section"><h2>{fa ? 'منابع و مجموعه‌داده‌های ثبت‌شده' : 'Registered sources and datasets'}</h2><Related base={base} records={[...(item.sources ?? []), ...(item.datasets ?? [])]} /></section>}
-  </main>
-}
+  const opItems = Array.isArray(operations.data?.items) ? operations.data.items : []
 
-type Discovery = { detected_format?: string; outcome?: string; provenance?: { completed_at?: string; coverage?: string[] }; structures?: { name?: string; kind?: string; row_count?: { value?: number | null; status?: string }; fields?: Record<string, unknown>[]; profile?: Record<string, unknown> }[]; inspection?: Record<string, unknown>; warnings?: { message?: string }[] }
-function AssetEngineeringWorkspace({ workspaceId, projectId, asset, canRead }: { workspaceId: string; projectId: string; asset: CatalogEntity; canRead: boolean }) {
-  const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa'); const [tab, setTab] = useState('overview'); const [search, setSearch] = useState(''); const [selected, setSelected] = useState<Record<string, unknown> | null>(null); const [running, setRunning] = useState(false); const [message, setMessage] = useState('');
-  const queryClient = useQueryClient(); const queryKey = ['asset-profile', workspaceId, projectId, asset.id];
-  const query = useQuery({ queryKey, enabled: canRead, queryFn: () => api<{ discovery: Discovery | null; execution_id: string | null; completed_at: string | null; is_current: boolean }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${asset.id}/profile`) });
-  const discovery = query.data?.discovery; const structures = discovery?.structures ?? []; const fields = structures.flatMap((structure) => structure.fields ?? []); const shown = fields.filter((field) => String(field.name ?? '').toLocaleLowerCase().includes(search.toLocaleLowerCase()));
-  const run = async () => { setRunning(true); setMessage(''); try { await api<Discovery>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${asset.id}/profile`, { method: 'POST' }); await queryClient.invalidateQueries({ queryKey }); setMessage(fa ? 'ویژگی‌سنجی تکمیل شد.' : 'Profiling completed.') } catch (error) { setMessage(error instanceof Error ? error.message : 'Profiling failed.') } finally { setRunning(false) } };
-  const label = (value: string) => fa ? ({ overview: 'نمای کلی', schema: 'ساختار', profiling: 'ویژگی‌سنجی', transformation: 'تبدیل' }[value] ?? value) : ({ overview: 'Overview', schema: 'Schema', profiling: 'Profiling', transformation: 'Transformation' }[value] ?? value);
-  const statusText = (value: unknown) => { const key = String(value ?? 'unknown'); return fa ? ({ exact: 'دقیق', sampled: 'نمونه‌گیری‌شده', approximate: 'تقریبی', unknown: 'نامشخص', unsupported: 'پشتیبانی‌نشده', declared: 'اعلام‌شده', observed_nullable: 'تهی‌پذیر مشاهده‌شده', observed_non_null: 'بدون تهی مشاهده‌شده' }[key] ?? key) : key.replaceAll('_', ' ') };
-  return <section className="catalog-section asset-engineering"><div className="engineering-heading"><div><span className="status-label">{fa ? 'فضای مهندسی داده' : 'Data engineering workspace'}</span><h2>{fa ? 'ساختار و ویژگی‌سنجی دارایی' : 'Asset schema and profiling'}</h2><p>{fa ? 'شواهد خواندنی از فایل ثبت‌شده؛ نتایج نمونه‌گیری‌شده با دامنه مشخص.' : 'Read-only evidence from the registered asset, with the scope of sampled results shown.'}</p></div><button className="ui-button ui-button-default" disabled={!canRead || running} onClick={() => void run()}>{running ? (fa ? 'در حال بررسی…' : 'Profiling…') : (discovery ? (fa ? 'اجرای دوباره ویژگی‌سنجی' : 'Re-run profiling') : (fa ? 'اجرای ویژگی‌سنجی' : 'Run profiling'))}</button></div>
-    <nav className="engineering-tabs" aria-label={fa ? 'نمای فضای مهندسی' : 'Engineering workspace views'}>{['overview', 'schema', 'profiling', 'transformation'].map((value) => <button key={value} className={`ui-button ${tab === value ? 'ui-button-default' : 'ui-button-ghost'}`} aria-current={tab === value ? 'page' : undefined} onClick={() => setTab(value)}>{label(value)}</button>)}</nav>
-    {!canRead ? <p className="notice">{fa ? 'دسترسی خواندن محتوای دارایی لازم است.' : 'Asset content read permission is required.'}</p> : query.isPending ? <p role="status">{fa ? 'در حال دریافت نتایج ذخیره‌شده…' : 'Retrieving persisted results…'}</p> : query.isError ? <p role="alert">{query.error.message}</p> : <>
-      {tab === 'overview' && <div className="engineering-metrics"><article><span>{fa ? 'قالب' : 'Format'}</span><strong>{discovery?.detected_format ?? asset.format ?? '—'}</strong></article><article><span>{fa ? 'اندازه' : 'Size'}</span><strong>{asset.byte_size == null ? '—' : `${new Intl.NumberFormat(i18n.language).format(asset.byte_size)} ${fa ? 'بایت' : 'bytes'}`}</strong></article><article><span>{fa ? 'ردیف‌ها' : 'Rows'}</span><strong>{structures[0]?.row_count?.value == null ? statusText(structures[0]?.row_count?.status) : new Intl.NumberFormat(i18n.language).format(structures[0].row_count.value)}</strong></article><article><span>{fa ? 'ستون‌ها' : 'Columns'}</span><strong>{fields.length || '—'}</strong></article><article><span>{fa ? 'پوشش ویژگی‌سنجی' : 'Profile coverage'}</span><strong>{discovery?.provenance?.coverage?.join(', ') || '—'}</strong></article><article><span>{fa ? 'آخرین ویژگی‌سنجی' : 'Last profiled'}</span><strong>{discovery?.provenance?.completed_at ? new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(discovery.provenance.completed_at)) : '—'}</strong></article></div>}
-      {tab === 'transformation' ? <TransformationPage assetId={asset.id} locationId={asset.locations?.find((location) => location.availability === 'available' && location.integrity_status === 'verified')?.id ?? ''} schemaFields={fields} /> : tab !== 'overview' && <><div className="engineering-filter"><input aria-label={fa ? 'جست‌وجوی ستون' : 'Search columns'} placeholder={fa ? 'نام ستون را جست‌وجو کنید' : 'Search columns'} value={search} onChange={(event) => setSearch(event.target.value)} /><span>{fields.length ? `${shown.length} / ${fields.length}` : (fa ? 'هنوز ساختاری ثبت نشده' : 'No schema evidence yet')}</span></div>{shown.length > 0 && <div className="catalog-table-wrap"><table className="catalog-table engineering-table"><thead><tr>{[fa ? 'ستون' : 'Column', fa ? 'نوع مشاهده‌شده' : 'Detected type', fa ? 'تهی‌پذیری' : 'Nullability', fa ? 'مقادیر تهی' : 'Nulls', fa ? 'کامل‌بودن' : 'Completeness', fa ? 'متمایز' : 'Distinct', fa ? 'جزئیات' : 'Details'].map((head) => <th key={head}>{head}</th>)}</tr></thead><tbody>{shown.map((field, index) => { const missing = field.missing as { value?: number; ratio?: number; status?: string } | undefined; const distinct = field.distinct as { value?: number; status?: string } | undefined; const types = field.observed_types as Record<string, number> | undefined; return <tr key={`${field.name}-${index}`}><td><strong>{String(field.name ?? '—')}</strong></td><td>{types ? Object.keys(types).join(', ') : String(field.declared_type ?? '—')}</td><td>{statusText(field.nullability ?? 'unknown')}</td><td>{missing ? `${missing.value} · ${statusText(missing.status)}` : statusText('unknown')}</td><td>{missing?.ratio == null ? '—' : `${((1 - missing.ratio) * 100).toFixed(1)}% · ${statusText(missing.status)}`}</td><td>{distinct ? `${distinct.value} · ${statusText(distinct.status)}` : '—'}</td><td><button className="ui-button ui-button-ghost" onClick={() => setSelected(field)}>{fa ? 'نمایش' : 'Inspect'}</button></td></tr> })}</tbody></table></div>}{discovery?.warnings?.map((warning, index) => <p key={index} className="notice">{warning.message}</p>)}</>}
-      {selected && <div className="engineering-detail"><button className="ui-button ui-button-ghost" onClick={() => setSelected(null)}>{fa ? 'بستن' : 'Close'}</button><h3>{String(selected.name ?? '')}</h3><dl>{Object.entries(selected).map(([key, value]) => <div key={key}><dt>{key.replaceAll('_', ' ')}</dt><dd><code>{typeof value === 'string' ? value : JSON.stringify(value)}</code></dd></div>)}</dl></div>}
-    </>}{message && <p role="status">{message}</p>}{query.data?.execution_id && <p className="muted">{fa ? 'شناسه آخرین اجرای ذخیره‌شده' : 'Latest persisted execution'} <code>{query.data.execution_id}</code></p>}</section>
-}
+  return (
+    <div className="page-canvas page-canvas-wide">
+      <PageHeader
+        breadcrumbs={[{ label: t('catalog.title'), to: base }, { label: heading }]}
+        eyebrow={t(`catalog.${kind}`)}
+        title={heading}
+        description={item.description || item.media_type || item.format || t('catalog.descriptionUnavailable')}
+      />
+      <dl className="project-details">
+        <dt>{t('catalog.canonicalId')}</dt>
+        <dd>
+          <code dir="ltr">{item.id}</code>
+        </dd>
+        {item.dataset_id && (
+          <>
+            <dt>{t('catalog.datasetId')}</dt>
+            <dd>
+              <code dir="ltr">{item.dataset_id}</code>
+            </dd>
+          </>
+        )}
+        {item.byte_size != null && (
+          <>
+            <dt>{t('catalog.registeredSize')}</dt>
+            <dd>{formatBytes(item.byte_size, i18n.language)}</dd>
+          </>
+        )}
+        {item.metadata && (
+          <>
+            <dt>{t('catalog.descriptiveMetadata')}</dt>
+            <dd>
+              <pre dir="ltr">{JSON.stringify(item.metadata, null, 2)}</pre>
+            </dd>
+          </>
+        )}
+      </dl>
 
-function BronzeOperations({ workspaceId, projectId, assetId, items, onSubmitted }: { workspaceId: string; projectId: string; assetId: string; items: { operation_id: string; status: string; attempt: number; execution_id: string | null; output_asset_ids: string[]; failure: Record<string, unknown>; status_label?: string; cancellation_requested?: boolean }[]; onSubmitted: () => void }) {
-  const { i18n } = useTranslation()
-  const fa = i18n.language.startsWith('fa')
-  const [message, setMessage] = useState('')
-  const [pending, setPending] = useState(false)
-  return <section className="catalog-section"><h2>{fa ? 'پردازش برنز' : 'Bronze processing'}</h2><button className="ui-button ui-button-default" disabled={pending} onClick={async () => { setPending(true); try { const result = await api<{ operation_id: string }>(`/workspaces/${workspaceId}/projects/${projectId}/operations/bronze`, { method: 'POST', body: JSON.stringify({ asset_id: assetId }) }); setMessage(`${fa ? 'عملیات در صف قرار گرفت' : 'Queued operation'} ${result.operation_id}`); onSubmitted() } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'ارسال عملیات برنز ممکن نشد.' : 'Bronze operation could not be submitted.')) } finally { setPending(false) } }}>{pending ? (fa ? 'در حال ارسال عملیات…' : 'Submitting operation…') : message ? (fa ? 'ارسال عملیات دیگر' : 'Submit another operation') : (fa ? 'ارسال عملیات برنز' : 'Submit Bronze operation')}</button>{message && <p role="status">{message}</p>}{items.map((item) => <article key={item.operation_id}><h3>{item.status_label ?? item.status} · {fa ? 'تلاش' : 'attempt'} {item.attempt}{item.cancellation_requested && item.status !== 'cancelled' ? (fa ? ' · لغو درخواست شده' : ' · cancellation requested') : ''}</h3><p><Link to={`/workspaces/${workspaceId}/projects/${projectId}/operations/${item.operation_id}`}>{fa ? 'مشاهده جزئیات عملیات' : 'View operation details'}</Link></p><code>{item.operation_id}</code>{item.execution_id && <p>{fa ? 'اجرا' : 'Execution'} <code>{item.execution_id}</code></p>}{item.output_asset_ids.map((output) => <p key={output}>{fa ? 'دارایی خروجی' : 'Output asset'} <Link to={`${root(workspaceId, projectId)}/assets/${output}`}>{output}</Link></p>)}{Object.keys(item.failure).length > 0 && <p role="alert">{fa ? 'پردازش خطا گزارش کرد' : 'Processing reported'} ({String(item.failure.category ?? 'unknown')}).</p>}</article>)}</section>
-}
+      {kind === 'datasets' && (
+        <>
+          <section className="catalog-section">
+            <h2>{t('catalog.evidenceSummaryTitle')}</h2>
+            {evidence.isPending ? (
+              <p role="status">{t('catalog.loadingEvidence')}</p>
+            ) : evidence.isError ? (
+              <p role="alert">{evidence.error.message}</p>
+            ) : (
+              <Evidence data={evidence.data ?? {}} />
+            )}
+          </section>
+          <section className="catalog-section">
+            <h2>{t('catalog.relatedAndVersions')}</h2>
+            <Related base={base} records={related} />
+          </section>
+        </>
+      )}
 
-function Evidence({ data }: { data: Record<string, unknown> }) { const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa'); const labels: Record<string, string> = { schema: fa ? 'ساختار' : 'Schema', profiling: fa ? 'ویژگی‌سنجی' : 'Profiling', quality: fa ? 'کیفیت' : 'Quality', acceptance: fa ? 'پذیرش' : 'Acceptance' }; return <div className="catalog-evidence-grid">{['schema', 'profiling', 'quality', 'acceptance'].map((key) => { const section = data[key] as { state?: string; items?: unknown[] } | undefined; return <article className="catalog-evidence" key={key}><h3>{labels[key]}</h3><span className="status-label">{section?.state ?? 'unknown'}</span>{section?.items?.length ? <pre>{JSON.stringify(section.items, null, 2)}</pre> : <p>{fa ? 'شواهد ثبت‌شده‌ای موجود نیست.' : 'No persisted evidence.'}</p>}</article> })}</div> }
-function Related({ base, records }: { base: string; records: CatalogEntity[] }) { const { i18n } = useTranslation(); if (!records.length) return <p>{i18n.language.startsWith('fa') ? 'رکورد مرتبطی ثبت نشده است.' : 'No related registered records.'}</p>; return <div className="catalog-related">{records.map((item) => { const kind = (item.kind as EntityKind | undefined) ?? (item.byte_size !== undefined ? 'assets' : item.version !== undefined ? 'releases' : item.access_url !== undefined ? 'distributions' : 'sources'); return <Link key={`${kind}-${item.id}`} to={`${base}/${kind}/${item.id}`}><strong>{labelOf(item, kind)}</strong><code>{item.id}</code></Link> })}</div> }
-function AssociationPanel({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
-  const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const [search, setSearch] = useState(''); const [message, setMessage] = useState(''); const [kind, setKind] = useState<'datasets' | 'sources'>('datasets')
-  const candidates = useQuery({ queryKey: ['catalog-discovery', workspaceId, projectId, kind, search], enabled: search.trim().length > 0, queryFn: () => api<{ items: CatalogEntity[]; automatic_merge: false }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/discovery/${kind}/candidates?q=${encodeURIComponent(search)}`) })
-  return <section className="catalog-section"><h2>{fa ? 'پیوند رکورد مرجع موجود' : 'Associate an existing canonical record'}</h2><p>{fa ? 'فقط رکوردهایی که در پروژه‌ای دیگر اجازه مشاهده آن‌ها را دارید نمایش داده می‌شوند. پیوند، UUID مرجع را حفظ می‌کند.' : 'Only records you can already read in another project appear here. Association preserves the canonical UUID.'}</p><label>{fa ? 'نوع رکورد' : 'Record type'}<select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}><option value="datasets">{fa ? 'مجموعه‌داده' : 'Dataset'}</option><option value="sources">{fa ? 'منبع' : 'Source'}</option></select></label><label htmlFor="catalog-associate-search">{fa ? 'یافتن رکورد مشترک' : 'Find a shared record'}</label><input id="catalog-associate-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={fa ? 'جست‌وجو بر اساس نام' : 'Search by name'} />{candidates.isError && <p role="alert">{candidates.error.message}</p>}{candidates.data?.items.map((candidate) => <div className="catalog-candidate" key={candidate.id}><span><strong>{candidate.name}</strong><code>{candidate.id}</code></span><button className="ui-button ui-button-secondary" onClick={async () => { try { await api(`/workspaces/${workspaceId}/projects/${projectId}/catalog/associations`, { method: 'POST', body: JSON.stringify({ entity_kind: kind.slice(0, -1), entity_id: candidate.id }) }); setMessage(fa ? `رکورد موجود ${candidate.id} بدون ایجاد نسخه تکراری پیوند داده شد.` : `Associated existing ${kind.slice(0, -1)} ${candidate.id} without creating a duplicate.`) } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'پیوند رکورد ناموفق بود.' : 'Association failed.')) } }}>{fa ? 'پیوند' : 'Associate'}</button></div>)}{message && <p role="status">{message}</p>}</section>
-}
-function MetadataEditor({ workspaceId, projectId, kind, item, onSaved }: { workspaceId: string; projectId: string; kind: 'datasets' | 'sources' | 'publishers'; item: CatalogEntity; onSaved: () => void }) {
-  const { t, i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const [name, setName] = useState(item.name ?? ''); const [description, setDescription] = useState(item.description ?? ''); const [message, setMessage] = useState('')
-  return <details className="catalog-register"><summary>{fa ? 'ویرایش فراداده توصیفی' : 'Edit descriptive metadata'}</summary><form className="project-form" onSubmit={async (event) => { event.preventDefault(); try { await api(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name, description }) }); setMessage(fa ? 'فراداده به‌روز شد.' : 'Metadata updated.'); onSaved() } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'به‌روزرسانی ناموفق بود.' : 'Update failed.')) } }}><label>{t('common.name')}<input required value={name} onChange={(event) => setName(event.target.value)} /></label><label>{t('common.description')}<textarea value={description} onChange={(event) => setDescription(event.target.value)} /></label><button className="ui-button ui-button-secondary">{fa ? 'ذخیره فراداده توصیفی' : 'Save descriptive metadata'}</button>{message && <p role="status">{message}</p>}</form></details>
-}
-function IdentityResolver({ workspaceId, projectId, kind, item }: { workspaceId: string; projectId: string; kind: 'datasets' | 'sources'; item: CatalogEntity }) {
-  const { t, i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const [scheme, setScheme] = useState('https://example.org/identifier')
-  const [value, setValue] = useState('')
-  const [name, setName] = useState('')
-  const [resolveBy, setResolveBy] = useState<'name' | 'identifier'>('name')
-  const [message, setMessage] = useState('')
-  const [resolution, setResolution] = useState<{ outcome: string; entity?: { id: string; name: string } | null; candidates?: { id: string; name: string; reasons: string[] }[] } | null>(null)
-  return <section className="catalog-section"><h2>{fa ? 'شناسه بیرونی و تطبیق صریح' : 'External identity and explicit resolution'}</h2><p>{fa ? 'پیوند شناسه بیرونی با اقدام صریح انجام می‌شود. شناسه‌های تازه تا بررسی شواهد تأییدنشده می‌مانند. رکوردهای مشابه هرگز خودکار ادغام نمی‌شوند.' : 'Linking an external identifier is an explicit action. New identifiers remain unverified until evidence is reviewed. Candidate matches never merge records automatically.'}</p><form className="project-form" onSubmit={async (event) => { event.preventDefault(); try { const result = await api<{ verified: boolean }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/identity/${kind}/${item.id}`, { method: 'POST', body: JSON.stringify({ scheme, value }) }); setMessage(result.verified ? (fa ? 'شناسه تأییدشده موجود حفظ شد.' : 'Existing verified identity retained.') : (fa ? 'شناسه بیرونی به‌صورت تأییدنشده پیوند خورد.' : 'External identity linked as unverified.')) } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'پیوند شناسه ناموفق بود.' : 'Identity link failed.')) } }}><label>{fa ? 'نشانی طرح شناسه' : 'Identifier scheme URL'}<input required type="url" value={scheme} onChange={(event) => setScheme(event.target.value)} /></label><label>{fa ? 'شناسه بیرونی' : 'External identifier'}<input required value={value} onChange={(event) => setValue(event.target.value)} /></label><button className="ui-button ui-button-secondary">{fa ? 'پیوند به‌صورت تأییدنشده' : 'Link as unverified'}</button></form><form className="project-form" onSubmit={async (event) => { event.preventDefault(); const query = new URLSearchParams(resolveBy === 'name' ? { name } : { scheme, value }); try { setResolution(await api(`/workspaces/${workspaceId}/projects/${projectId}/catalog/identity/resolve/${kind}?${query}`)) } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'تطبیق شناسه ناموفق بود.' : 'Identity resolution failed.')) } }}><label htmlFor="identity-resolution-mode">{fa ? 'تطبیق بر اساس' : 'Resolve by'}</label><select id="identity-resolution-mode" value={resolveBy} onChange={(event) => setResolveBy(event.target.value as typeof resolveBy)}><option value="name">{t('common.name')}</option><option value="identifier">{fa ? 'شناسه بیرونی' : 'External identifier'}</option></select>{resolveBy === 'identifier' && <label>{fa ? 'نشانی طرح شناسه' : 'Identifier scheme URL'}<input required type="url" value={scheme} onChange={(event) => setScheme(event.target.value)} /></label>}<label>{resolveBy === 'name' ? (fa ? 'نام برای تطبیق' : 'Name to resolve') : (fa ? 'شناسه بیرونی' : 'External identifier')}<input required value={resolveBy === 'name' ? name : value} onChange={(event) => resolveBy === 'name' ? setName(event.target.value) : setValue(event.target.value)} /></label><button className="ui-button ui-button-secondary">{fa ? 'تطبیق رکوردهای قابل مشاهده' : 'Resolve visible records'}</button></form>{message && <p role="status">{message}</p>}{resolution && <div role="status"><strong>{fa ? 'نتیجه تطبیق:' : 'Resolution:'} {resolution.outcome}</strong>{resolution.entity && <p>{resolution.entity.name} · {resolution.entity.id}</p>}{resolution.candidates?.map((candidate) => <p key={candidate.id}>{candidate.name} · {candidate.id} ({candidate.reasons.join(', ')})</p>)}</div>}</section>
-}
-function AssociationControls({ workspaceId, projectId, kind, item }: { workspaceId: string; projectId: string; kind: 'datasets' | 'sources'; item: CatalogEntity }) {
-  const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const navigate = useNavigate()
-  const [message, setMessage] = useState('')
-  return <section className="catalog-section"><h2>{fa ? 'پیوند پروژه' : 'Project association'}</h2><p>{fa ? 'این کار رکورد مرجع و تاریخچه آن را حفظ می‌کند.' : 'This action preserves the canonical record and its history.'}</p><button className="ui-button ui-button-secondary" onClick={async () => { try { await api(`/workspaces/${workspaceId}/projects/${projectId}/catalog/associations/${kind}/${item.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: false }) }); setMessage(fa ? 'پیوند غیرفعال شد؛ رکورد تاریخی حفظ می‌شود.' : 'Association deactivated; the historical record remains retained.'); navigate(`/workspaces/${workspaceId}/projects/${projectId}/catalog/${kind}`) } catch (error) { setMessage(error instanceof Error ? error.message : (fa ? 'به‌روزرسانی پیوند ناموفق بود.' : 'Association update failed.')) } }}>{message ? (fa ? 'پیوند به‌روز شد' : 'Association updated') : (fa ? 'غیرفعال‌کردن پیوند پروژه' : 'Deactivate project association')}</button>{message && <p role="status">{message}</p>}</section>
-}
-function AssetPreview({ workspaceId, projectId, assetId, location }: { workspaceId: string; projectId: string; assetId: string; location: { id: string; availability: string; integrity_status: string } }) {
-  const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const [enabled, setEnabled] = useState(false)
-  const preview = useQuery({ queryKey: ['asset-preview', assetId, location.id], enabled, queryFn: () => api<{ state: string; reason?: string; columns?: string[]; rows?: Record<string, unknown>[]; truncated?: boolean }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/assets/${assetId}/preview?location_id=${location.id}`) })
-  return <article className="catalog-location"><div><strong>{location.availability} · {location.integrity_status}</strong><code>{location.id}</code></div><button className="ui-button ui-button-secondary" onClick={() => setEnabled(true)}>{fa ? 'پیش‌نمایش داده ثبت‌شده' : 'Preview registered data'}</button>{preview.isPending && <p role="status">{fa ? 'در حال خواندن پیش‌نمایش محدود…' : 'Reading bounded preview…'}</p>}{preview.isError && <p role="alert">{preview.error.message}</p>}{preview.data?.state === 'unavailable' && <p role="status">{fa ? 'پیش‌نمایش در دسترس نیست:' : 'Preview unavailable:'} {preview.data.reason}</p>}{preview.data?.state === 'available' && <div className="catalog-table-wrap"><table className="catalog-table"><thead><tr>{preview.data.columns?.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{preview.data.rows?.map((row, index) => <tr key={index}>{preview.data?.columns?.map((column) => <td key={column}>{String(row[column] ?? '')}</td>)}</tr>)}</tbody></table></div>}</article>
-}
-function AssetStorageManagement({ workspaceId, projectId, assetId, filename, locations, canManage }: { workspaceId: string; projectId: string; assetId: string; filename: string; locations: NonNullable<CatalogEntity['locations']>; canManage: boolean }) {
-  const { i18n } = useTranslation(); const fa = i18n.language.startsWith('fa')
-  const [sourceId, setSourceId] = useState('')
-  const [destinationId, setDestinationId] = useState('')
-  const [path, setPath] = useState(filename)
-  const [message, setMessage] = useState('')
-  const client = useQueryClient()
-  const roots = useQuery({ queryKey: ['project-storage-roots', workspaceId, projectId], queryFn: () => api<{ items: { id: string; type: string; capabilities: { direct_write: boolean }; active: boolean }[] }>(`/workspaces/${workspaceId}/projects/${projectId}/storage`) })
-  const transfers = useQuery({ queryKey: ['storage-transfers', workspaceId, projectId], queryFn: () => api<Record<string, unknown>[]>(`/workspaces/${workspaceId}/projects/${projectId}/storage/transfers`) })
-  const verified = locations.filter((location) => location.availability === 'available' && location.integrity_status === 'verified')
-  const destinations = roots.data?.items.filter((root) => root.active && root.capabilities.direct_write) ?? []
-  async function submit(relocate: boolean) {
-    try {
-      const result = await api<{ id: string; status: string; integrity: Record<string, unknown> }>(`/workspaces/${workspaceId}/projects/${projectId}/storage/assets/${assetId}/transfers`, { method: 'POST', body: JSON.stringify({ source_location_id: sourceId, destination_storage_id: destinationId, destination_path: path, operation_id: crypto.randomUUID(), relocate }) })
-      setMessage(`Operation ${result.id} · ${result.status} · ${JSON.stringify(result.integrity)}`)
-      await Promise.all([client.invalidateQueries({ queryKey: ['catalog-entity', workspaceId, projectId, 'assets', assetId] }), client.invalidateQueries({ queryKey: ['storage-transfers', workspaceId, projectId] })])
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Storage transfer failed.') }
-  }
-  return <section className="catalog-section"><h3>{fa ? 'تکثیر و جابه‌جایی' : 'Replication and relocation'}</h3>{canManage ? <><label>{fa ? 'مکان مبدأ تأییدشده' : 'Verified source location'}<select value={sourceId} onChange={(event) => setSourceId(event.target.value)}><option value="">{fa ? 'انتخاب مکان تأییدشده' : 'Choose a verified location'}</option>{verified.map((location) => <option key={location.id} value={location.id}>{location.storage_id} · {location.id}</option>)}</select></label><label>{fa ? 'مقصد مجاز' : 'Authorized destination'}<select value={destinationId} onChange={(event) => setDestinationId(event.target.value)}><option value="">{fa ? 'انتخاب ریشه قابل‌نوشتن پروژه' : 'Choose a writable project root'}</option>{destinations.map((root) => <option key={root.id} value={root.id}>{root.type} · {root.id}</option>)}</select></label><label>{fa ? 'مسیر نسبی مقصد' : 'Destination relative path'}<input value={path} onChange={(event) => setPath(event.target.value)} /></label><button className="ui-button ui-button-secondary" disabled={!sourceId || !destinationId || !path.trim()} onClick={() => void submit(false)}>{fa ? 'تکثیر' : 'Replicate'}</button><button className="ui-button ui-button-secondary" disabled={!sourceId || !destinationId || !path.trim()} onClick={() => void submit(true)}>{fa ? 'جابه‌جایی' : 'Relocate'}</button></> : <p>{fa ? 'برای مدیریت چرخه عمر ذخیره‌سازی، مجوز ویرایش پروژه لازم است.' : 'Project edit permission is required for storage lifecycle actions.'}</p>}{message && <p role="status">{message}</p>}<h3>{fa ? 'انتقال‌های اخیر و گزارش بازیابی' : 'Recent transfers and recovery diagnostics'}</h3>{transfers.isError ? <p role="alert">{transfers.error.message}</p> : (transfers.data ?? []).filter((transfer) => transfer.asset_id === assetId).map((transfer) => <article className="catalog-location" key={String(transfer.id)}><strong>{String(transfer.kind)} · {String(transfer.status)}</strong><code>{String(transfer.id)}</code><p>{fa ? 'تلاش‌ها:' : 'Attempts:'} {String(transfer.attempts)} · {fa ? 'یکپارچگی:' : 'Integrity:'} {JSON.stringify(transfer.integrity)}</p>{transfer.status === 'failed' && <p role="status">{fa ? 'بازیابی:' : 'Recovery:'} {JSON.stringify(transfer.recovery)}</p>}</article>)}</section>
+      {kind !== 'datasets' && kind !== 'sources' && kind !== 'publishers' && related.length > 0 && (
+        <section className="catalog-section">
+          <h2>{t('catalog.relatedRecords')}</h2>
+          <Related base={base} records={related} />
+        </section>
+      )}
+
+      {kind === 'datasets' && capabilities.data?.can_associate && (
+        <AssociationPanel workspaceId={workspaceId} projectId={projectId} />
+      )}
+      {capabilities.data?.can_update && (kind === 'datasets' || kind === 'sources' || kind === 'publishers') && (
+        <MetadataEditor
+          workspaceId={workspaceId}
+          projectId={projectId}
+          kind={kind}
+          item={item}
+          onSaved={() => void queryClient.invalidateQueries({ queryKey: ['catalog-entity', workspaceId, projectId, kind, id] })}
+        />
+      )}
+      {capabilities.data?.can_update && (kind === 'datasets' || kind === 'sources') && (
+        <IdentityResolver workspaceId={workspaceId} projectId={projectId} kind={kind} item={item} />
+      )}
+      {capabilities.data?.can_associate && (kind === 'datasets' || kind === 'sources') && (
+        <AssociationControls workspaceId={workspaceId} projectId={projectId} kind={kind} item={item} />
+      )}
+
+      {kind === 'assets' && (
+        <>
+          <AssetEngineeringWorkspace
+            workspaceId={workspaceId}
+            projectId={projectId}
+            asset={item}
+            canRead={capabilities.data?.can_read_asset_content ?? false}
+          />
+          <BronzeOperations
+            workspaceId={workspaceId}
+            projectId={projectId}
+            assetId={id}
+            items={opItems}
+            onSubmitted={() => void operations.refetch()}
+          />
+          <section className="catalog-section">
+            <h2>{t('catalog.locationsAndPreview')}</h2>
+            {item.locations?.length ? (
+              item.locations.map((location) => (
+                <AssetPreview key={location.id} workspaceId={workspaceId} projectId={projectId} assetId={id} location={location} />
+              ))
+            ) : (
+              <p>{t('catalog.noLocations')}</p>
+            )}
+            <AssetStorageManagement
+              workspaceId={workspaceId}
+              projectId={projectId}
+              assetId={id}
+              filename={item.original_filename ?? 'asset'}
+              locations={item.locations ?? []}
+              canManage={capabilities.data?.can_update ?? false}
+            />
+          </section>
+          <section className="catalog-section">
+            <h2>{t('catalog.provenanceTitle')}</h2>
+            <pre dir="ltr">
+              {JSON.stringify({ provenance: item.provenance_refs ?? [], relationships: item.relationships ?? [] }, null, 2)}
+            </pre>
+          </section>
+        </>
+      )}
+
+      {kind === 'sources' && (
+        <section className="catalog-section">
+          <h2>{t('catalog.collectorRefsTitle')}</h2>
+          <Related base={base} records={[...(item.publishers ?? []), ...(item.datasets ?? []), ...(item.collectors ?? [])]} />
+          <p>{t('catalog.collectorRefs')}</p>
+          <pre dir="ltr">{JSON.stringify(item.collectors ?? [], null, 2)}</pre>
+        </section>
+      )}
+
+      {kind === 'publishers' && (
+        <section className="catalog-section">
+          <h2>{t('catalog.publisherRefsTitle')}</h2>
+          <Related base={base} records={[...(item.sources ?? []), ...(item.datasets ?? [])]} />
+        </section>
+      )}
+    </div>
+  )
 }

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
+    "dev:preview": "DATARIS_PREVIEW_MODE=true vite --host 0.0.0.0 --port 3000",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint .",
@@ -18,7 +19,8 @@
     "verify:recover": "node scripts/verify-recover-browser.mjs",
     "verify:m15": "node scripts/verify-m15.mjs",
     "verify:m14c": "node scripts/verify-m14c.mjs",
-    "preview": "vite preview --host 0.0.0.0 --port 3000"
+    "preview": "vite preview --host 0.0.0.0 --port 3000",
+    "preview:mock": "DATARIS_PREVIEW_MODE=true vite preview --host 0.0.0.0 --port 3000"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.8",

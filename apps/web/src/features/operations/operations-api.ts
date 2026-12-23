@@ -1,23 +1,11 @@
-export type Operation = {
-  operation_id: string
-  project_id: string
-  type: string
-  status: string
-  cancellation_requested: boolean
-  cancellation_requested_at: string | null
-  status_label: string
-  status_label_key: string
-  attempt: number
-  created_at: string
-  updated_at: string
-  dispatch_handed_off_at: string | null
-  execution_started_at: string | null
-  execution_completed_at: string | null
-  airflow_run_id: string
-  execution_id: string | null
-  result: Record<string, unknown> | null
-  output_asset_ids: string[]
-  failure: Record<string, unknown>
+import type { components } from '../../api/schema'
+import { apiRequest, isPaginatedEnvelope, isRecord, type ApiRequestInit } from '../../shared/api/http'
+import i18n from '../../shared/i18n'
+
+type OpenApiOperationItem = components['schemas']['OperationItem']
+type OpenApiOperationList = components['schemas']['OperationList']
+
+export type Operation = Omit<OpenApiOperationItem, 'current_checkpoint' | 'attempt_history'> & {
   current_checkpoint: {
     attempt: number
     stage: string
@@ -28,46 +16,54 @@ export type Operation = {
     checkpointed_at: string
   } | null
   attempt_history: { attempt: number; stage?: string; execution_id?: string; checkpointed_at?: string; checkpoint?: null }[]
-  progress: Record<string, unknown> | null
-  progress_known: boolean
-  checkpoint_available: boolean
-  checkpoint_eligible: boolean
-  recovery_eligible: boolean
-  available_actions: string[]
   retry_available?: boolean
-  quota_reservation_state: string | null
-  resume_eligible: boolean
-  restart_reason: string | null
 }
 
-export type OperationPage = { items: Operation[]; limit: number; offset: number; has_more: boolean }
+export type OperationPage = Omit<OpenApiOperationList, 'items'> & { items: Operation[] }
 
 export class OperationApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); this.name = 'OperationApiError' }
+  constructor(readonly status: number, message: string) {
+    super(message)
+    this.name = 'OperationApiError'
+  }
 }
 
-export async function operationApi<T>(path: string, init?: RequestInit): Promise<T> {
-  const csrf = document.cookie.split('; ').find((part) => part.startsWith('dataris_csrf='))?.split('=').slice(1).join('=')
-  const response = await fetch(`/api/v1${path}`, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(csrf && init?.method && init.method !== 'GET' ? { 'X-CSRF-Token': decodeURIComponent(csrf) } : {}),
-      ...init?.headers,
-    },
-  })
-  if (!response.ok) {
-    const messages: Record<number, string> = {
-      401: i18n.language.startsWith('fa') ? 'نشست شما منقضی شده است. برای ادامه دوباره وارد شوید.' : 'Your session has expired. Sign in again to continue.',
-      403: i18n.language.startsWith('fa') ? 'اجازه انجام این کنش عملیاتی را ندارید.' : 'You do not have permission for this operation action.',
-      404: i18n.language.startsWith('fa') ? 'این پروژه یا عملیات در دسترس نیست.' : 'This project or operation is unavailable.',
-      409: i18n.language.startsWith('fa') ? 'عملیات هنگام مشاهده شما تغییر کرده است. وضعیت فعلی دوباره بارگیری شد.' : 'The operation changed while you were viewing it. Its current state has been refreshed.',
-    }
-    throw new OperationApiError(response.status, messages[response.status] ?? 'The operation request could not be completed. Try again.')
+export function isOperation(value: unknown): value is Operation {
+  return (
+    isRecord(value) &&
+    typeof value.operation_id === 'string' &&
+    typeof value.type === 'string' &&
+    typeof value.status === 'string' &&
+    Array.isArray(value.output_asset_ids) &&
+    isRecord(value.failure) &&
+    Array.isArray(value.available_actions)
+  )
+}
+
+export function isOperationList(value: unknown): value is OperationPage {
+  return isPaginatedEnvelope(value, isOperation)
+}
+
+export async function operationApi<T>(
+  path: string,
+  init?: ApiRequestInit,
+): Promise<T> {
+  const statusMessages: Partial<Record<number, string>> = {
+    403: i18n.t('operations.forbidden'),
+    404: i18n.t('operations.notFound'),
+    409: i18n.t('operations.conflict'),
+    500: i18n.t('operations.requestFailed'),
+    502: i18n.t('operations.requestFailed'),
+    503: i18n.t('operations.requestFailed'),
+    504: i18n.t('operations.requestFailed'),
+    ...init?.statusMessages,
   }
-  return response.json() as Promise<T>
+  return apiRequest<T>(path, { ...init, statusMessages }).catch((error: unknown) => {
+    if (error && typeof error === 'object' && 'status' in error && typeof error.status === 'number' && error instanceof Error) {
+      throw new OperationApiError(error.status, error.message)
+    }
+    throw error
+  })
 }
 
 export function operationPrefix(workspaceId: string, projectId: string) {
@@ -81,4 +77,4 @@ export function isActiveOperation(status: string) {
 export function actionPath(action: 'retry' | 'recover') {
   return action === 'retry' ? 'retry' : 'recover'
 }
-import i18n from '../../shared/i18n'
+
