@@ -66,3 +66,4 @@ airflow/.identity/
 .idea/
 .DS_Store
 Thumbs.db
+docs/evidence/

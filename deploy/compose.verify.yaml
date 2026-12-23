@@ -246,6 +246,8 @@ services:
     image: python:3.12.12-slim-bookworm
     labels: *verify-labels
     command: ["python", "-u", "/fixture/server.py"]
+    environment:
+      VERIFY_FIXTURE_CONTROL_TOKEN: ${VERIFY_FIXTURE_CONTROL_TOKEN:?required}
     volumes:
       - type: bind
         source: ${VERIFY_HOST_ROOT:?required}/config/acquisition_fixture

@@ -57,10 +57,16 @@ def acquire_distribution(
     execution_timeout: float = 900,
     client_factory: Any = httpx.Client,
     transport_factory: Callable[[], httpx.BaseTransport] = PublicHTTPTransport,
+    cancellation_check: Callable[[], None] | None = None,
+    checkpoint_interval_bytes: int = 4 * 1024 * 1024,
+    resume_failed: bool = False,
+    ownership_check: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Acquire a registered distribution; cancelled checkpoints resume only by explicit opt-in."""
     if not 0 <= retries <= 5 or connect_timeout <= 0 or read_timeout <= 0 or execution_timeout <= 0:
         raise ValueError("Timeouts and retry limit are outside supported bounds")
+    if checkpoint_interval_bytes < 1:
+        raise ValueError("Checkpoint interval must be positive")
     with connection_factory() as connection:
         distribution = (
             connection.execute(select(distributions).where(distributions.c.id == distribution_id))
@@ -136,7 +142,7 @@ def acquire_distribution(
                     acquisitions.c.distribution_id == distribution_id,
                     acquisitions.c.storage_id == storage_id,
                     acquisitions.c.status.in_({"failed", "cancelled"})
-                    if resume_cancelled
+                    if resume_cancelled or resume_failed
                     else acquisitions.c.status == "failed",
                 )
                 .order_by(acquisitions.c.started_at.desc())
@@ -243,6 +249,10 @@ def acquire_distribution(
                     while True:
                         if time.monotonic() >= deadline:
                             raise AcquisitionError("Acquisition execution time limit exceeded")
+                        if cancellation_check is not None:
+                            cancellation_check()
+                        if ownership_check is not None:
+                            ownership_check()
                         registry.check_acquisition_cancellation(connection_factory, acquisition_id)
                         request_attempts += 1
                         if request_attempts > (retries + 1) * 6:
@@ -418,8 +428,11 @@ def acquire_distribution(
                                         )
                                     target.write(block)
                                     digest.update(block)
-                                    target.flush()
-                                    os.fsync(target.fileno())
+                                    checkpoint_due = (
+                                        current_checkpoint is None
+                                        or size - int(current_checkpoint["offset"])
+                                        >= checkpoint_interval_bytes
+                                    )
                                     response_etag = response.headers.get("etag")
                                     strong_etag = (
                                         response_etag
@@ -427,7 +440,7 @@ def acquire_distribution(
                                         and not response_etag.lstrip().startswith("W/")
                                         else None
                                     )
-                                    current_checkpoint = {
+                                    checkpoint = {
                                         "eligible": bool(
                                             strong_etag or response.headers.get("last-modified")
                                         ),
@@ -451,13 +464,19 @@ def acquire_distribution(
                                         "expected_length": total_length,
                                         "checkpointed_at": datetime.now(UTC).isoformat(),
                                     }
-                                    with connection_factory() as connection, connection.begin():
-                                        registry.checkpoint_acquisition(
-                                            connection,
-                                            acquisition_id,
-                                            checkpoint_key="http_checkpoint",
-                                            checkpoint=current_checkpoint,
-                                        )
+                                    if checkpoint_due:
+                                        target.flush()
+                                        os.fsync(target.fileno())
+                                        if ownership_check is not None:
+                                            ownership_check()
+                                        with connection_factory() as connection, connection.begin():
+                                            registry.checkpoint_acquisition(
+                                                connection,
+                                                acquisition_id,
+                                                checkpoint_key="http_checkpoint",
+                                                checkpoint=checkpoint,
+                                            )
+                                        current_checkpoint = checkpoint
                                 target.flush()
                             headers = {
                                 "content_type": response.headers.get(
@@ -513,11 +532,22 @@ def acquire_distribution(
                     raise AcquisitionError(
                         "Transient HTTP failure after bounded retries"
                     ) from error
+                if current_checkpoint is not None:
+                    committed_offset = int(current_checkpoint["offset"])
+                    with staging.path.open("r+b") as partial:
+                        partial.truncate(committed_offset)
+                        partial.flush()
+                        os.fsync(partial.fileno())
+                    previous_checkpoint = current_checkpoint
                 time.sleep(min(0.25 * (2**attempt), 2))
             except httpx.HTTPStatusError as error:
                 raise AcquisitionError(
                     f"HTTP response status {error.response.status_code}"
                 ) from error
+        if cancellation_check is not None:
+            cancellation_check()
+        if ownership_check is not None:
+            ownership_check()
         reusable_location = None
         reusable_asset = None
         asset = None
@@ -699,4 +729,6 @@ def acquire_distribution(
             raise
         # Preserve the traceback for internal diagnostics. The exception itself remains
         # sanitized at this boundary, so callers receive no transport or storage details.
-        raise AcquisitionError("Acquisition failed; inspect the sanitized attempt record") from error
+        raise AcquisitionError(
+            "Acquisition failed; inspect the sanitized attempt record"
+        ) from error

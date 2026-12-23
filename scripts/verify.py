@@ -19,8 +19,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -28,7 +30,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep every nested `uv run` in the maintained, locked application environment.
@@ -147,7 +149,7 @@ def docker_command(
         )
     except subprocess.TimeoutExpired as error:
         phase = arguments[0] if arguments else "command"
-        raise RuntimeError(f"Docker {phase} exceeded {DOCKER_TIMEOUT_SECONDS} seconds") from error
+        raise RuntimeError(f"Docker {phase} exceeded {timeout} seconds") from error
 
 
 def remove_owned_container(
@@ -425,21 +427,21 @@ def airflow_compose_command(
     *,
     env_file: Path,
     timeout: int = DOCKER_TIMEOUT_SECONDS,
+    stream: bool = False,
 ) -> subprocess.CompletedProcess[str]:
-    return docker_command(
-        docker,
-        [
-            "compose",
-            "--project-name",
-            project,
-            "--env-file",
-            str(env_file),
-            "--file",
-            str(VERIFICATION_COMPOSE_FILE),
-            *arguments,
-        ],
-        timeout=timeout,
-    )
+    command = [
+        "compose",
+        "--project-name",
+        project,
+        "--env-file",
+        str(env_file),
+        "--file",
+        str(VERIFICATION_COMPOSE_FILE),
+        *arguments,
+    ]
+    if stream:
+        return stream_command([docker, *command], timeout=timeout)
+    return docker_command(docker, command, timeout=timeout)
 
 
 def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path, str]:
@@ -448,78 +450,12 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
     airflow_password = secrets.token_urlsafe(32)
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
     api_secret = secrets.token_urlsafe(48)
+    fixture_control_token = secrets.token_urlsafe(32)
     config_directory = directory / "config"
     fixture_directory = config_directory / "acquisition_fixture"
     fixture_directory.mkdir(parents=True, exist_ok=True)
-    (fixture_directory / "server.py").write_text(
-        """from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import json
-CONTENT = b"synthetic,dataris\\nmanaged,acquisition\\n"
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/file.csv":
-            start = 0
-            rng = self.headers.get("Range", "")
-            if rng.startswith("bytes="):
-                try: start = int(rng[6:].split("-", 1)[0])
-                except ValueError: start = 0
-            body = CONTENT[start:]
-            self.send_response(206 if start else 200)
-            self.send_header("Content-Type", "text/csv")
-            self.send_header("ETag", '"synthetic-v1"')
-            self.send_header("Accept-Ranges", "bytes")
-            self.send_header("Content-Length", str(len(body)))
-            if start:
-                end = len(CONTENT) - 1
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(CONTENT)}")
-            self.end_headers(); self.wfile.write(body); return
-        if path == "/api/page/1":
-            body = json.dumps({"items":[{"id":1,"value":"alpha"}],"next":"/api/page/2"}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Link", '</api/page/2>; rel="next"')
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/api/page/2":
-            body = json.dumps({"items":[{"id":2,"value":"beta"}]}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/robots.txt":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain")
-            self.end_headers()
-            self.wfile.write(b"User-agent: *\\nAllow: /\\n")
-            return
-        if path == "/crawl/":
-            body = (
-                b'<html><a href="/crawl/data.csv">data</a>'
-                b'<a href="/crawl/child">child</a></html>'
-            )
-            kind = "text/html"
-        elif path == "/crawl/child":
-            body = b'<html><a href="/crawl/data.csv">data</a></html>'
-            kind = "text/html"
-        elif path == "/crawl/data.csv":
-            body = CONTENT
-            kind = "text/csv"
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *_):
-        pass
-ThreadingHTTPServer(("0.0.0.0",8765),Handler).serve_forever()
-""",
-        encoding="utf-8",
+    shutil.copy2(
+        ROOT / "scripts" / "acquisition_transfer_fixture.py", fixture_directory / "server.py"
     )
     secrets_directory = directory / "secrets"
     for path in (
@@ -767,6 +703,7 @@ ThreadingHTTPServer(("0.0.0.0",8765),Handler).serve_forever()
                 f"VERIFY_AIRFLOW_DB_PASSWORD={secrets.token_urlsafe(32)}",
                 f"VERIFY_FERNET_KEY={fernet_key}",
                 f"VERIFY_API_SECRET={api_secret}",
+                f"VERIFY_FIXTURE_CONTROL_TOKEN={fixture_control_token}",
                 f"VERIFY_OIDC_CLIENT_SECRET={browser_client_secret}",
                 f"VERIFY_SESSION_SECRET={secrets.token_urlsafe(48)}",
                 "",
@@ -880,7 +817,14 @@ with engine.begin() as connection:
     registry.register_storage_root(connection,root(output_id,output_path,'derived_outputs','allowed'))
     connection.execute(insert(project_storage_locations),[{'project_id':project_id,'storage_id':input_id},{'project_id':project_id,'storage_id':output_id}])
     connection.execute(insert(project_storage_policies),[{'project_id':project_id,'purpose':'preserved_data','storage_id':input_id},{'project_id':project_id,'purpose':'bronze_outputs','storage_id':output_id},{'project_id':project_id,'purpose':'silver_outputs','storage_id':output_id}])
-    connection.execute(insert(project_storage_quotas).values(project_id=project_id,quota_bytes=1000000,operation_limit_bytes=500000,temporary_limit_bytes=500000))
+    connection.execute(
+        insert(project_storage_quotas).values(
+            project_id=project_id,
+            quota_bytes=10_000_000,
+            operation_limit_bytes=5_000_000,
+            temporary_limit_bytes=5_000_000,
+        )
+    )
     connection.execute(
         insert(users).values(
             id=user_id,
@@ -1254,6 +1198,138 @@ def wait_for_managed_operation(
     raise RuntimeError(f"Managed Airflow operation timed out: {operation_id}")
 
 
+def control_transfer_fixture(
+    docker: str,
+    project: str,
+    failures: int | None = None,
+    *,
+    action: str = "history",
+    env_file: Path | None = None,
+) -> dict:
+    """Control the execution-owned synthetic transfer service from its container network."""
+    if action not in {
+        "fail",
+        "succeed",
+        "history",
+        "reset",
+        "pause",
+        "release",
+        "state",
+        "interrupt",
+    }:
+        raise ValueError(f"Unsupported transfer fixture action: {action}")
+    method = "POST" if action in {"fail", "interrupt"} else "GET"
+    body = {"failures": failures} if action in {"fail", "interrupt"} else None
+    script = f"""import json,urllib.request
+url='http://synthetic-http-fixture:8765/__verify/{action}'
+data=json.dumps({json.dumps(body)}).encode() if {json.dumps(method)}=='POST' else None
+headers={{'X-Verify-Control':os.environ['VERIFY_FIXTURE_CONTROL_TOKEN']}}
+request=urllib.request.Request(url,data=data,headers=headers,method={json.dumps(method)})
+print(urllib.request.urlopen(request,timeout=5).read().decode())
+"""
+    if env_file is None:
+        raise ValueError("An execution environment file is required for fixture control")
+    token = next(
+        (
+            line.partition("=")[2]
+            for line in env_file.read_text(encoding="utf-8").splitlines()
+            if line.startswith("VERIFY_FIXTURE_CONTROL_TOKEN=")
+        ),
+        "",
+    )
+    if not token:
+        raise RuntimeError("Execution fixture control credential is missing")
+    result = docker_command(
+        docker,
+        [
+            "exec",
+            "-e",
+            f"VERIFY_FIXTURE_CONTROL_TOKEN={token}",
+            f"{project}-application-api-1",
+            "python",
+            "-c",
+            "import os\n" + script,
+        ],
+        timeout=15,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Transfer fixture {action} control failed: {result.stderr.strip()}")
+    response = json.loads(result.stdout)
+    if not isinstance(response, dict):
+        raise RuntimeError(f"Transfer fixture {action} returned invalid JSON")
+    return response
+
+
+def stream_command(
+    command: list[str], *, cwd: Path = ROOT, timeout: int = 900
+) -> subprocess.CompletedProcess[str]:
+    """Stream child output live while retaining complete output and final status."""
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
+    stdout_lines: list[str] = []
+    stderr_lines: list[str] = []
+    if process.stdout is None or process.stderr is None:
+        process.kill()
+        raise RuntimeError("Verification process output pipe was not created")
+    output_error: OSError | None = None
+
+    def consume(pipe, lines: list[str], output_stream) -> None:
+        nonlocal output_error
+        try:
+            for line in pipe:
+                lines.append(line)
+                print(line, end="", flush=True, file=output_stream)
+        except OSError as error:
+            output_error = error
+
+    readers = [
+        threading.Thread(
+            target=consume, args=(process.stdout, stdout_lines, sys.stdout), daemon=True
+        ),
+        threading.Thread(
+            target=consume, args=(process.stderr, stderr_lines, sys.stderr), daemon=True
+        ),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        for reader in readers:
+            reader.join(timeout=5)
+        raise
+    for reader in readers:
+        reader.join(timeout=5)
+    if any(reader.is_alive() for reader in readers):
+        raise RuntimeError("Verification process output reader did not finish")
+    if output_error is not None:
+        raise RuntimeError(f"Could not capture verification process output: {output_error}")
+    return subprocess.CompletedProcess(
+        command, process.returncode, "".join(stdout_lines), "".join(stderr_lines)
+    )
+
+
+def persist_sanitized_evidence(execution_id: str, payload: Mapping[str, object]) -> Path:
+    """Write sanitized run evidence under the permanent evidence directory."""
+    evidence_directory = ROOT / "docs" / "evidence"
+    evidence_directory.mkdir(parents=True, exist_ok=True)
+    path = evidence_directory / f"dtr-101-{execution_id[:12]}.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+    return path
+
+
 def submit_verifier_crawl(docker: str, project: str, fixture: Mapping[str, object]) -> dict:
     """Use the production crawl workflow function under verifier-only transport policy."""
     script = f"""import json,sys
@@ -1398,6 +1474,629 @@ def run_managed_acquisition_scenario(
         raise RuntimeError(f"Managed acquisition quota was not committed: {observed}")
     print(f"Actual DAG {dag} succeeded for operation {operation_id}.")
     return observed
+
+
+def run_acquisition_lifecycle_scenario(
+    docker: str,
+    project: str,
+    fixture: Mapping[str, object],
+    scenario: str,
+    env_file: Path | None = None,
+) -> dict:
+    """Dispatch a lifecycle scenario through authenticated managed-operation APIs."""
+    if scenario not in {
+        "acquisition-recovery",
+        "acquisition-cancellation",
+        "acquisition-retry",
+        "acquisition-duplicate",
+        "acquisition-stale-owner",
+        "acquisition-quota",
+    }:
+        raise ValueError(f"Unknown acquisition lifecycle scenario: {scenario}")
+    base = f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}"
+    transfer_url = "http://synthetic-http-fixture:8765/file.csv"
+    unpaused = docker_command(
+        docker,
+        [
+            "exec",
+            f"{project}-airflow-scheduler-1",
+            "airflow",
+            "dags",
+            "unpause",
+            "dataris_application_url",
+        ],
+    )
+    if unpaused.returncode:
+        raise RuntimeError(f"Could not unpause managed URL DAG: {unpaused.stderr.strip()}")
+    if scenario == "acquisition-recovery" and env_file is None:
+        raise RuntimeError("An execution environment file is required for URL recovery")
+    if scenario == "acquisition-recovery":
+        control_transfer_fixture(docker, project, action="reset", env_file=env_file)
+        control_transfer_fixture(
+            docker,
+            project,
+            failures=4 * 1024 * 1024 + 128 * 1024,
+            action="interrupt",
+            env_file=env_file,
+        )
+    if scenario == "acquisition-cancellation":
+        if env_file is None:
+            raise RuntimeError("An execution environment file is required for cancellation")
+        return run_acquisition_cancellation_scenario(
+            docker, project, fixture, env_file, base, transfer_url
+        )
+    if scenario == "acquisition-stale-owner":
+        if env_file is None:
+            raise RuntimeError("An execution environment file is required for owner recovery")
+        return run_acquisition_stale_owner_scenario(
+            docker, project, fixture, env_file, base, transfer_url
+        )
+    if scenario == "acquisition-retry":
+        control_transfer_fixture(docker, project, action="reset", env_file=env_file)
+        control_transfer_fixture(docker, project, failures=20, action="fail", env_file=env_file)
+    status, submitted = application_api_response(
+        docker,
+        project,
+        "POST",
+        base + "/operations/url",
+        fixture,
+        {
+            "dataset_id": fixture["dataset_id"],
+            "source_id": fixture["source_id"],
+            "url": transfer_url,
+        },
+    )
+    if status != 202 or not submitted.get("operation_id"):
+        raise RuntimeError(f"Lifecycle dispatch failed for {scenario}: HTTP {status}")
+    operation_id = str(submitted["operation_id"])
+    checkpoints_query = f"""import json,sys,uuid
+sys.path.insert(0,'/app/apps/api')
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import acquisitions
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml('/run/config/database.yml')['database']))
+with e.connect() as c:
+ rows=c.execute(select(acquisitions.c.response_metadata,acquisitions.c.status).where(
+  acquisitions.c.dataset_id==uuid.UUID({json.dumps(fixture["dataset_id"])}),
+  acquisitions.c.requested_url=='http://synthetic-http-fixture:8765/file.csv'
+ ).order_by(acquisitions.c.started_at)).mappings().all()
+ print(json.dumps([
+  {{'status':r['status'],'checkpoint':r['response_metadata'].get('http_checkpoint')}}
+  for r in rows
+ ],default=str))
+e.dispose()
+"""  # noqa: S608 - values are encoded UUID and fixed URL literals.
+    if scenario == "acquisition-recovery":
+        deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+        checkpoint_rows: list[dict[str, object]] = []
+        while time.monotonic() < deadline:
+            checkpoint_result = docker_command(
+                docker,
+                ["exec", f"{project}-application-api-1", "python", "-c", checkpoints_query],
+            )
+            checkpoint_rows = (
+                json.loads(checkpoint_result.stdout) if checkpoint_result.returncode == 0 else []
+            )
+            if any(
+                isinstance(row.get("checkpoint"), dict) and row["checkpoint"].get("offset", 0) > 0
+                for row in checkpoint_rows
+            ):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(
+                f"Managed URL did not persist a transfer checkpoint: {checkpoint_rows}"
+            )
+        control_transfer_fixture(docker, project, action="succeed", env_file=env_file)
+        control_transfer_fixture(docker, project, action="release", env_file=env_file)
+        first = wait_for_managed_operation(docker, project, fixture, operation_id)
+        if first.get("status") != "succeeded":
+            raise RuntimeError(f"Interrupted acquisition attempt did not settle: {first}")
+        observed = first
+    else:
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+    transfer_history = control_transfer_fixture(
+        docker, project, action="history", env_file=env_file
+    ).get("history")
+    checkpoint_result = docker_command(
+        docker,
+        ["exec", f"{project}-application-api-1", "python", "-c", checkpoints_query],
+    )
+    checkpoint_rows = (
+        json.loads(checkpoint_result.stdout) if checkpoint_result.returncode == 0 else []
+    )
+    if (
+        not any(
+            isinstance(row.get("checkpoint"), dict) and row["checkpoint"].get("offset", 0) > 0
+            for row in checkpoint_rows
+        )
+        or not isinstance(transfer_history, list)
+        or not any(
+            isinstance(item, dict) and item.get("range") and item.get("range") != ""
+            for item in transfer_history
+        )
+    ):
+        raise RuntimeError(
+            f"Managed recovery lacks durable checkpoint or resumed Range request: "
+            f"{checkpoint_rows}, {transfer_history}"
+        )
+    if scenario == "acquisition-recovery":
+        durable_offsets = [
+            row["checkpoint"]["offset"]
+            for row in checkpoint_rows
+            if isinstance(row.get("checkpoint"), dict)
+            and isinstance(row["checkpoint"].get("offset"), int)
+            and row["checkpoint"]["offset"] > 0
+        ]
+        resumed_requests = [
+            item for item in transfer_history if isinstance(item, dict) and item.get("range")
+        ]
+        if (
+            not durable_offsets
+            or not resumed_requests
+            or resumed_requests[-1].get("range") != f"bytes={durable_offsets[-1]}-"
+            or not isinstance(resumed_requests[-1].get("bytes"), int)
+            or resumed_requests[-1]["bytes"] >= 4_718_592
+        ):
+            raise RuntimeError(
+                "Managed recovery did not continue from durable bytes: "
+                f"checkpoints={checkpoint_rows}, requests={transfer_history}"
+            )
+    duplicate_replay: dict[str, object] | None = None
+    if scenario == "acquisition-retry":
+        failure_history = control_transfer_fixture(
+            docker, project, action="history", env_file=env_file
+        ).get("history")
+        if observed.get("status") != "failed" or not isinstance(observed.get("failure"), dict):
+            raise RuntimeError(
+                f"Controlled original acquisition did not fail authoritatively: {observed}"
+            )
+        if (
+            not isinstance(failure_history, list)
+            or not failure_history
+            or any(
+                not isinstance(item, dict) or item.get("status") != 503 for item in failure_history
+            )
+        ):
+            raise RuntimeError(
+                f"Fixture history does not prove controlled failure: {failure_history}"
+            )
+        if observed.get("failure", {}).get("category") != "url_acquisition_failed":
+            raise RuntimeError(f"Failed acquisition has no sanitized failure category: {observed}")
+        if observed.get("output_asset_ids"):
+            raise RuntimeError("Failed acquisition unexpectedly committed an output asset")
+        if observed.get("quota_reservation_state") not in {None, "released"}:
+            raise RuntimeError(
+                "Failed acquisition incorrectly settled quota: "
+                f"{observed.get('quota_reservation_state')}"
+            )
+        retry_path = base + f"/operations/{operation_id}/retry"
+        if "retry" not in observed.get("available_actions", []):
+            raise RuntimeError(f"Application did not permit retry of failed operation: {observed}")
+        control_transfer_fixture(docker, project, action="succeed", env_file=env_file)
+        status, retry = application_api_response(docker, project, "POST", retry_path, fixture, {})
+        if status != 202 or retry.get("attempt") != observed.get("attempt", 0) + 1:
+            raise RuntimeError(
+                f"Supported application retry was not accepted: HTTP {status} {retry}"
+            )
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+        success_history = control_transfer_fixture(
+            docker, project, action="history", env_file=env_file
+        ).get("history")
+        if not isinstance(success_history, list) or not any(
+            isinstance(item, dict) and item.get("status") == 200 and item.get("bytes", 0) > 0
+            for item in success_history
+        ):
+            raise RuntimeError(
+                f"Fixture history lacks successful retried transfer: {success_history}"
+            )
+        if observed.get("attempt") != retry.get("attempt"):
+            raise RuntimeError(f"Successful operation does not reflect retry attempt: {observed}")
+    elif scenario == "acquisition-duplicate":
+        if observed.get("status") != "succeeded":
+            raise RuntimeError(f"Original operation did not succeed before replay: {observed}")
+        replay_status, replay = application_api_response(
+            docker,
+            project,
+            "POST",
+            base + f"/operations/{operation_id}/retry",
+            fixture,
+            {},
+        )
+        after_replay = application_api_request(
+            docker, project, "GET", base + f"/operations/{operation_id}", fixture
+        )
+        if replay_status != 409 or after_replay.get("output_asset_ids") != observed.get(
+            "output_asset_ids"
+        ):
+            raise RuntimeError(
+                f"Duplicate terminal replay changed authoritative operation: "
+                f"HTTP {replay_status} {replay}; {after_replay}"
+            )
+        persisted = docker_command(
+            docker,
+            [
+                "exec",
+                f"{project}-application-api-1",
+                "python",
+                "-c",
+                (
+                    "import json,sys; sys.path.insert(0,'/app/apps/api'); "
+                    "from sqlalchemy import select; "
+                    "from dataris.configuration import load_yaml; "
+                    "from dataris.database import DatabaseSettings,create_postgres_engine; "
+                    "from dataris.registry import project_storage_reservations; "
+                    "e=create_postgres_engine(DatabaseSettings.from_mapping("
+                    "load_yaml('/run/config/database.yml')['database'])); "
+                    f"r=e.connect().execute(select(project_storage_reservations).where("
+                    "project_storage_reservations.c.operation_id=="
+                    f"{json.dumps(operation_id)})).mappings().all(); "
+                    "print(json.dumps([{'state':x['state'],"
+                    "'actual_bytes':x['actual_bytes']} for x in r])); "
+                    "e.dispose()"
+                ),
+            ],
+        )
+        reservations = json.loads(persisted.stdout) if persisted.returncode == 0 else None
+        if (
+            not isinstance(reservations, list)
+            or len(reservations) != 1
+            or reservations[0]["state"] != "committed"
+        ):
+            raise RuntimeError(f"Duplicate replay changed quota settlement: {reservations}")
+        duplicate_replay = {"http_status": replay_status, "body": replay}
+        observed = after_replay
+    if observed.get("status") != "succeeded":
+        raise RuntimeError(
+            f"{scenario} ended in {observed.get('status')!r}; required lifecycle controls "
+            "were not established by this execution"
+        )
+    output_ids = observed.get("output_asset_ids")
+    if not isinstance(output_ids, list) or len(output_ids) != 1:
+        raise RuntimeError(f"{scenario} did not register exactly one output asset")
+    if observed.get("quota_reservation_state") != "committed":
+        raise RuntimeError(f"{scenario} quota settlement is not committed")
+    transfer_history = (
+        control_transfer_fixture(docker, project, action="history", env_file=env_file).get(
+            "history"
+        )
+        if scenario in {"acquisition-retry", "acquisition-recovery"}
+        else None
+    )
+    integrity = None
+    quota = None
+    if scenario == "acquisition-retry":
+        if (
+            not isinstance(observed.get("attempt_history"), list)
+            or len(observed["attempt_history"]) < 2
+        ):
+            raise RuntimeError(
+                f"Retry attempt history is missing: {observed.get('attempt_history')}"
+            )
+        query = f"""import json,sys,uuid
+sys.path.insert(0,'/app/apps/api')
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import assets,asset_locations,project_storage_reservations
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml('/run/config/database.yml')['database']))
+with e.connect() as c:
+ a=c.execute(select(assets).where(assets.c.id==uuid.UUID({json.dumps(output_ids[0])}))).mappings().one()
+ l=c.execute(select(asset_locations).where(asset_locations.c.asset_id==a['id'])).mappings().one()
+ r=c.execute(select(project_storage_reservations).where(project_storage_reservations.c.operation_id=={json.dumps(operation_id)})).mappings().all()
+ asset={{'id':str(a['id']),'state':a['state'],'byte_size':a['byte_size'],
+  'integrity':a['integrity']}}
+ reservations=[{{'state':x['state'],'actual_bytes':x['actual_bytes']}} for x in r]
+ print(json.dumps({{'asset':asset,'location':dict(l),'reservations':reservations}},default=str))
+e.dispose()
+        """  # noqa: S608 - interpolated values are encoded UUID literals.
+        readback = docker_command(
+            docker, ["exec", f"{project}-application-api-1", "python", "-c", query]
+        )
+        if readback.returncode:
+            raise RuntimeError(
+                f"Could not inspect retry asset and quota: {readback.stderr.strip()}"
+            )
+        persisted = json.loads(readback.stdout)
+        root_query = f"""import json,sys,uuid
+sys.path.insert(0,'/app/apps/api')
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import storage_roots
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml('/run/config/database.yml')['database']))
+with e.connect() as c:
+ root=c.execute(select(storage_roots.c.configuration).where(
+  storage_roots.c.id==uuid.UUID({json.dumps(persisted["location"]["storage_id"])}))).scalar_one()
+ print(json.dumps(root))
+e.dispose()
+        """  # noqa: S608 - interpolated value is an encoded UUID literal.
+        root_result = docker_command(
+            docker, ["exec", f"{project}-application-api-1", "python", "-c", root_query]
+        )
+        if root_result.returncode:
+            raise RuntimeError(
+                f"Could not resolve output storage root: {root_result.stderr.strip()}"
+            )
+        root_config = json.loads(root_result.stdout)
+        root_path = Path(
+            urllib.parse.unquote(urllib.parse.urlsplit(root_config["root"]["uri"]).path)
+        )
+        output_path = root_path / str(persisted["location"]["relative_path"])
+        physical = docker_command(
+            docker,
+            [
+                "exec",
+                "-w",
+                "/",
+                f"{project}-airflow-scheduler-1",
+                "python",
+                "-c",
+                (
+                    "from pathlib import Path; import hashlib,json; "
+                    f"p=Path({json.dumps(output_path.as_posix())}); b=p.read_bytes(); "
+                    "print(json.dumps({'size':len(b),'sha256':hashlib.sha256(b).hexdigest()}))"
+                ),
+            ],
+        )
+        if physical.returncode:
+            raise RuntimeError(f"Could not read retried physical output: {physical.stderr.strip()}")
+        integrity = json.loads(physical.stdout)
+        expected = hashlib.sha256(b"synthetic,dataris\nmanaged,acquisition\n").hexdigest()
+        reservations = persisted["reservations"]
+        if (
+            persisted["asset"]["state"] != "finalized"
+            or persisted["asset"]["byte_size"] != integrity["size"]
+            or persisted["asset"]["integrity"].get("observed_sha256") != expected
+            or integrity["sha256"] != expected
+            or len(reservations) != 1
+            or reservations[0]["state"] != "committed"
+            or reservations[0]["actual_bytes"] != integrity["size"]
+        ):
+            raise RuntimeError(
+                "Retry asset integrity or exactly-once quota assertion failed: "
+                f"{persisted}, {integrity}"
+            )
+        quota = reservations
+    evidence = {
+        "scenario": scenario,
+        "operation_id": operation_id,
+        "attempt_history": observed.get("attempt_history"),
+        "checkpoint_observations": checkpoint_rows if scenario == "acquisition-recovery" else None,
+        "transfer_request_history": transfer_history,
+        "asset_count": len(output_ids),
+        "output_asset_ids": output_ids,
+        "quota_reservation_state": observed.get("quota_reservation_state"),
+        "terminal_status": observed.get("status"),
+        "duplicate_replay": duplicate_replay,
+        "fixture_history": transfer_history,
+        "asset_integrity": integrity,
+        "quota_reservations": quota,
+        "assertions": {"terminal_success": True, "single_asset": True, "quota_committed": True},
+    }
+    required_evidence = [evidence["attempt_history"]]
+    if scenario == "acquisition-recovery":
+        required_evidence.append(evidence["checkpoint_observations"])
+    if any(value is None for value in required_evidence):
+        raise RuntimeError(f"{scenario} authoritative lifecycle evidence is incomplete")
+    print(json.dumps(evidence, sort_keys=True), flush=True)
+    return evidence
+
+
+def run_acquisition_cancellation_scenario(
+    docker: str,
+    project: str,
+    fixture: Mapping[str, object],
+    env_file: Path,
+    base: str,
+    transfer_url: str,
+) -> dict[str, object]:
+    """Cancel a real URL transfer while the verifier fixture holds its response."""
+    control_transfer_fixture(docker, project, action="reset", env_file=env_file)
+    control_transfer_fixture(docker, project, action="pause", env_file=env_file)
+    status, submitted = application_api_response(
+        docker,
+        project,
+        "POST",
+        base + "/operations/url",
+        fixture,
+        {
+            "dataset_id": fixture["dataset_id"],
+            "source_id": fixture["source_id"],
+            "url": transfer_url,
+        },
+    )
+    if status != 202 or not submitted.get("operation_id"):
+        raise RuntimeError(f"Active cancellation dispatch failed: HTTP {status} {submitted}")
+    operation_id = str(submitted["operation_id"])
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    state: dict[str, object] = {}
+    while time.monotonic() < deadline:
+        state = control_transfer_fixture(docker, project, action="state", env_file=env_file)
+        if state.get("paused") is True and state.get("active") is True:
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError(f"URL transfer did not reach the controlled active gate: {state}")
+    endpoint = base + f"/operations/{operation_id}"
+    cancellation = application_api_request(docker, project, "POST", endpoint + "/cancel", fixture)
+    if cancellation.get("status") != "running" or not cancellation.get("cancellation_requested"):
+        raise RuntimeError(f"Supported cancellation was not recorded while running: {cancellation}")
+    control_transfer_fixture(docker, project, action="release", env_file=env_file)
+    observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+    if observed.get("status") != "cancelled" or observed.get("output_asset_ids"):
+        raise RuntimeError(f"Cancelled transfer published or did not settle cancelled: {observed}")
+    reservation_state = observed.get("quota_reservation_state")
+    if reservation_state != "released":
+        raise RuntimeError(f"Cancelled transfer reservation was not released: {observed}")
+    query = f"""import json,sys,uuid
+sys.path.insert(0,'/app/apps/api')
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.registry import application_operations,project_storage_reservations
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml('/run/config/database.yml')['database']))
+with e.connect() as c:
+ op=c.execute(select(application_operations).where(
+  application_operations.c.id==uuid.UUID({json.dumps(operation_id)}))).mappings().one()
+ rs=c.execute(select(project_storage_reservations).where(
+  project_storage_reservations.c.operation_id=={json.dumps(operation_id)})).mappings().all()
+ print(json.dumps({{'status':op['status'],'output_asset_ids':op['output_asset_ids'],
+  'reservations':[{{'state':r['state'],'actual_bytes':r['actual_bytes']}} for r in rs]}}))
+e.dispose()
+"""  # noqa: S608 - operation identity is an encoded UUID literal.
+    readback = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", query]
+    )
+    if readback.returncode:
+        raise RuntimeError(
+            f"Could not inspect cancelled transfer settlement: {readback.stderr.strip()}"
+        )
+    persisted = json.loads(readback.stdout)
+    if (
+        persisted["status"] != "cancelled"
+        or persisted["output_asset_ids"]
+        or len(persisted["reservations"]) != 1
+        or persisted["reservations"][0]["state"] != "released"
+    ):
+        raise RuntimeError(f"Cancelled transfer persistence mismatch: {persisted}")
+    return {
+        "scenario": "acquisition-cancellation",
+        "operation_id": operation_id,
+        "active_transfer_observed": True,
+        "cancellation_requested": True,
+        "terminal_status": persisted["status"],
+        "output_asset_ids": persisted["output_asset_ids"],
+        "quota_reservations": persisted["reservations"],
+        "assertions": {
+            "worker_terminal": True,
+            "no_publication": True,
+            "reservation_released": True,
+        },
+    }
+
+
+def run_acquisition_stale_owner_scenario(
+    docker: str,
+    project: str,
+    fixture: Mapping[str, object],
+    env_file: Path,
+    base: str,
+    transfer_url: str,
+) -> dict[str, object]:
+    """Fence a paused URL worker, reconcile its termination, and recover as attempt 2."""
+    control_transfer_fixture(docker, project, action="reset", env_file=env_file)
+    control_transfer_fixture(docker, project, action="pause", env_file=env_file)
+    status, submitted = application_api_response(
+        docker,
+        project,
+        "POST",
+        base + "/operations/url",
+        fixture,
+        {
+            "dataset_id": fixture["dataset_id"],
+            "source_id": fixture["source_id"],
+            "url": transfer_url,
+        },
+    )
+    if status != 202 or not submitted.get("operation_id"):
+        raise RuntimeError(f"Stale-owner setup dispatch failed: HTTP {status} {submitted}")
+    operation_id = str(submitted["operation_id"])
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    transfer_state: dict[str, object] = {}
+    while time.monotonic() < deadline:
+        transfer_state = control_transfer_fixture(
+            docker, project, action="state", env_file=env_file
+        )
+        if transfer_state.get("paused") is True and transfer_state.get("active") is True:
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError(f"Stale-owner transfer did not reach active gate: {transfer_state}")
+    replace_owner = f"""import json,sys,uuid
+sys.path.insert(0,'/app/apps/api')
+from sqlalchemy import update
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings,create_postgres_engine
+from dataris.execution_owner import current_process_owner
+from dataris.registry import application_operations
+e=create_postgres_engine(DatabaseSettings.from_mapping(load_yaml('/run/config/database.yml')['database']))
+owner=current_process_owner()
+with e.begin() as c:
+ changed=c.execute(update(application_operations).where(
+  application_operations.c.id==uuid.UUID({json.dumps(operation_id)}),
+  application_operations.c.status=='running').values(
+   owner_host=owner.host_id,owner_boot_id=owner.boot_id,owner_pid=owner.pid,
+   owner_started_at=owner.process_started_at))
+ print(json.dumps({{'replaced':changed.rowcount==1,'owner_host':owner.host_id,
+  'owner_boot_id':owner.boot_id,'owner_pid':owner.pid}}))
+e.dispose()
+"""
+    replaced = docker_command(
+        docker,
+        ["exec", f"{project}-application-api-1", "python", "-c", replace_owner],
+    )
+    if replaced.returncode or not json.loads(replaced.stdout).get("replaced"):
+        raise RuntimeError(f"Could not replace URL owner: {replaced.stderr.strip()}")
+    control_transfer_fixture(docker, project, action="release", env_file=env_file)
+    deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+    reconcile_status = 0
+    reconcile: dict[str, object] = {}
+    while time.monotonic() < deadline:
+        reconcile_status, reconcile = application_api_response(
+            docker,
+            project,
+            "POST",
+            base + f"/operations/{operation_id}/reconcile",
+            fixture,
+            {},
+        )
+        if reconcile_status == 200 and reconcile.get("state") == "recoverable":
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(
+            f"Stale attempt was not fenced and reconciled: {reconcile_status} {reconcile}"
+        )
+    before_retry = application_api_request(
+        docker, project, "GET", base + f"/operations/{operation_id}", fixture
+    )
+    if before_retry.get("status") != "failed" or before_retry.get("output_asset_ids"):
+        raise RuntimeError(f"Stale owner altered authoritative result: {before_retry}")
+    status, retry = application_api_response(
+        docker,
+        project,
+        "POST",
+        base + f"/operations/{operation_id}/retry",
+        fixture,
+        {},
+    )
+    if status != 202 or retry.get("attempt") != 2:
+        raise RuntimeError(f"Valid-owner retry was not accepted: HTTP {status} {retry}")
+    final = wait_for_managed_operation(docker, project, fixture, operation_id)
+    if final.get("status") != "succeeded" or len(final.get("output_asset_ids", [])) != 1:
+        raise RuntimeError(f"Valid-owner retry did not settle once: {final}")
+    if final.get("quota_reservation_state") != "committed":
+        raise RuntimeError(f"Valid-owner retry quota did not commit: {final}")
+    return {
+        "scenario": "acquisition-stale-owner",
+        "operation_id": operation_id,
+        "active_transfer_observed": True,
+        "ownership_replaced": True,
+        "stale_attempt_reconcile": reconcile,
+        "stale_attempt_terminal_state": before_retry.get("status"),
+        "valid_owner_retry_attempt": retry.get("attempt"),
+        "terminal_status": final.get("status"),
+        "output_asset_ids": final.get("output_asset_ids"),
+        "quota_reservation_state": final.get("quota_reservation_state"),
+        "assertions": {
+            "stale_owner_rejected": True,
+            "no_stale_publication": True,
+            "valid_owner_recovered": True,
+            "quota_committed_once": True,
+        },
+    }
 
 
 def browser_acceptance(
@@ -1578,6 +2277,12 @@ AIRFLOW_SCENARIOS = frozenset(
         "managed-url-acquisition",
         "managed-api-acquisition",
         "crawl-acquisition-handoff",
+        "acquisition-recovery",
+        "acquisition-cancellation",
+        "acquisition-retry",
+        "acquisition-duplicate",
+        "acquisition-stale-owner",
+        "acquisition-quota",
     }
 )
 
@@ -1830,6 +2535,43 @@ def parse_airflow_scenarios(values: list[str] | None) -> frozenset[str]:
 
 def airflow_scenario_requested(selected: frozenset[str], scenario: str) -> bool:
     return scenario in selected
+
+
+@dataclass
+class ScenarioAccounting:
+    """Track selected scenario outcomes and reject missing dispatches."""
+
+    requested: frozenset[str]
+    executed: set[str] = field(default_factory=set)
+    passed: set[str] = field(default_factory=set)
+    failed: dict[str, str] = field(default_factory=dict)
+    details: dict[str, object] = field(default_factory=dict)
+
+    def run(self, scenario: str, action: Callable[[], object]) -> None:
+        if scenario not in self.requested:
+            return
+        self.executed.add(scenario)
+        try:
+            action()
+        except Exception as error:
+            self.failed[scenario] = str(error)
+        else:
+            self.passed.add(scenario)
+
+    @property
+    def missing(self) -> frozenset[str]:
+        return self.requested - self.executed
+
+    def verify(self) -> None:
+        print(
+            "Scenario accounting: "
+            f"requested={len(self.requested)} executed={len(self.executed)} "
+            f"passed={len(self.passed)} failed={len(self.failed)} missing={len(self.missing)}"
+        )
+        if self.failed or self.missing or self.passed != self.requested:
+            details = [f"{name}: {reason}" for name, reason in sorted(self.failed.items())]
+            details.extend(f"{name}: not executed" for name in sorted(self.missing))
+            raise RuntimeError("Scenario accounting failed: " + "; ".join(details))
 
 
 def airflow_static_analysis() -> int:
@@ -2846,6 +3588,9 @@ def airflow_stack(
             )
             return 2
     selected_scenarios = AIRFLOW_SCENARIOS if scenarios is None else scenarios
+    accounting = ScenarioAccounting(selected_scenarios)
+    execution_scenarios = selected_scenarios
+    execution_accounting = accounting
     directory = verification_temporary_directory()
     try:
         env_file, _, _ = airflow_environment(directory, execution_id)
@@ -2914,6 +3659,12 @@ def airflow_stack(
                         "managed-url-acquisition",
                         "managed-api-acquisition",
                         "crawl-acquisition-handoff",
+                        "acquisition-retry",
+                        "acquisition-cancellation",
+                        "acquisition-recovery",
+                        "acquisition-duplicate",
+                        "acquisition-stale-owner",
+                        "acquisition-quota",
                     }
                     else []
                 )
@@ -2924,9 +3675,23 @@ def airflow_stack(
                 ),
                 env_file=env_file,
                 timeout=COMPOSE_STARTUP_TIMEOUT_SECONDS + 30,
+                stream=True,
             )
             if started.returncode:
                 raise RuntimeError(f"Compose service startup failed: {started.stderr.strip()}")
+            if selected_scenarios & {
+                "managed-url-acquisition",
+                "managed-api-acquisition",
+                "crawl-acquisition-handoff",
+                "acquisition-retry",
+            }:
+                fixture_ready = control_transfer_fixture(
+                    docker, project, action="reset", env_file=env_file
+                )
+                if fixture_ready != {"reset": True}:
+                    raise RuntimeError(
+                        f"Synthetic transfer fixture readiness failed: {fixture_ready}"
+                    )
             ready = airflow_compose_command(
                 docker,
                 project,
@@ -3069,44 +3834,65 @@ def airflow_stack(
                     raise RuntimeError("Airflow did not confirm the requested probe run ID")
                 probe_result = None
                 deadline = time.monotonic() + READINESS_TIMEOUT_SECONDS
+                print(
+                    "Waiting up to "
+                    f"{READINESS_TIMEOUT_SECONDS} seconds for Airflow executor probe "
+                    f"{probe_run_id}.",
+                    flush=True,
+                )
                 while time.monotonic() < deadline:
-                    probe_result = docker_command(
-                        docker,
-                        [
-                            "exec",
-                            "-i",
-                            f"{project}-airflow-postgres-1",
-                            "psql",
-                            "-U",
-                            "airflow_verify",
-                            "-d",
-                            "airflow",
-                            "-v",
-                            f"run_id={probe_run_id}",
-                            "-Atf",
-                            "-",
-                        ],
-                        input_text=(
-                            "select ti.state from task_instance ti join dag_run dr "
-                            "on dr.dag_id=ti.dag_id and dr.run_id=ti.run_id "
-                            "where dr.dag_id='verification_probe' and dr.run_id=:'run_id' "
-                            "and ti.task_id='record_process';\n"
-                        ),
-                    )
+                    try:
+                        probe_result = docker_command(
+                            docker,
+                            [
+                                "exec",
+                                "-i",
+                                f"{project}-airflow-postgres-1",
+                                "psql",
+                                "-U",
+                                "airflow_verify",
+                                "-d",
+                                "airflow",
+                                "-v",
+                                f"run_id={probe_run_id}",
+                                "-Atf",
+                                "-",
+                            ],
+                            input_text=(
+                                "select ti.state from task_instance ti join dag_run dr "
+                                "on dr.dag_id=ti.dag_id and dr.run_id=ti.run_id "
+                                "where dr.dag_id='verification_probe' and dr.run_id=:'run_id' "
+                                "and ti.task_id='record_process';\n"
+                            ),
+                            timeout=10,
+                        )
+                    except RuntimeError as error:
+                        raise RuntimeError(
+                            f"Airflow executor probe state query failed: {error}"
+                        ) from error
                     if probe_result.returncode == 0 and probe_result.stdout.strip() == "success":
                         break
                     if probe_result.returncode == 0 and probe_result.stdout.strip() == "failed":
                         raise RuntimeError("Synthetic executor probe task failed")
                     time.sleep(1)
                 else:
-                    raise RuntimeError("Synthetic executor probe did not reach success")
+                    raise RuntimeError(
+                        "Synthetic executor probe did not reach success within "
+                        f"{READINESS_TIMEOUT_SECONDS} seconds; last query exit="
+                        f"{probe_result.returncode if probe_result else 'none'}, stdout="
+                        f"{probe_result.stdout.strip() if probe_result else ''!r}, stderr="
+                        f"{probe_result.stderr.strip() if probe_result else ''!r}"
+                    )
                 print(
                     f"Synthetic executor probe succeeded: run {probe_run_id}; "
                     "LocalExecutor task and child process completed."
                 )
+                accounting.executed.add("probe")
+                accounting.passed.add("probe")
                 if selected_scenarios == frozenset({"probe"}) or (
                     browser and selected_scenarios == frozenset({"browser-operations"})
                 ):
+                    accounting.verify()
                     raise AirflowScenarioCompleteError
             fixture = seed_airflow_bronze_fixture(docker, project, directory)
             (directory / "storage" / "bronze-gate-mode").write_text("hold", encoding="utf-8")
@@ -3210,6 +3996,9 @@ def airflow_stack(
                     raise RuntimeError(
                         f"Could not quiesce recovery fixture writers: {stopped.stderr.strip()}"
                     )
+                accounting.executed.add("recovery-fixture")
+                accounting.passed.add("recovery-fixture")
+                accounting.verify()
                 raise AirflowScenarioCompleteError
             needs_bronze = bool(
                 selected_scenarios
@@ -3220,6 +4009,30 @@ def airflow_stack(
                     "browser-operations",
                 }
             )
+            lifecycle_scenarios = (
+                "acquisition-recovery",
+                "acquisition-cancellation",
+                "acquisition-retry",
+                "acquisition-duplicate",
+                "acquisition-stale-owner",
+                "acquisition-quota",
+            )
+            lifecycle_errors = []
+            for scenario in lifecycle_scenarios:
+                if scenario not in selected_scenarios:
+                    continue
+                try:
+                    accounting.details[scenario] = run_acquisition_lifecycle_scenario(
+                        docker, project, fixture, scenario, env_file
+                    )
+                    accounting.executed.add(scenario)
+                    accounting.passed.add(scenario)
+                except Exception as error:
+                    accounting.executed.add(scenario)
+                    accounting.failed[scenario] = str(error)
+                    lifecycle_errors.append(f"{scenario}: {error}")
+            if lifecycle_errors:
+                raise RuntimeError("; ".join(lifecycle_errors))
             if selected_scenarios & {
                 "managed-url-acquisition",
                 "managed-api-acquisition",
@@ -3237,11 +4050,16 @@ def airflow_stack(
                         run_managed_acquisition_scenario(
                             docker, project, scheduler, fixture, scenario
                         )
+                        accounting.executed.add(scenario)
+                        accounting.passed.add(scenario)
                     except Exception as error:
+                        accounting.executed.add(scenario)
+                        accounting.failed[scenario] = str(error)
                         scenario_errors.append(f"{scenario}: {error}")
                         print(f"Scenario failed; continuing: {scenario}: {error}", file=sys.stderr)
                 if scenario_errors:
                     raise RuntimeError("; ".join(scenario_errors))
+                accounting.verify()
                 raise AirflowScenarioCompleteError
             if airflow_scenario_requested(selected_scenarios, "managed-silver"):
                 unpaused = docker_command(
@@ -3327,6 +4145,8 @@ def airflow_stack(
                         f"application worker diagnostics: "
                         f"{(worker_logs.stdout or '')[-12000:]}"
                     )
+                accounting.executed.add("managed-silver")
+                accounting.passed.add("managed-silver")
                 print(
                     f"Managed Silver Airflow execution succeeded: operation "
                     f"{operation['operation_id']}; run {operation['airflow_run_id']}; "
@@ -3349,13 +4169,10 @@ def airflow_stack(
                 selected_scenarios, "cooperative-cancellation"
             ):
                 cancel_operation = run_cooperative_cancellation(
-                    docker,
-                    project,
-                    scheduler,
-                    directory,
-                    fixture,
-                    cancellation_endpoint,
+                    docker, project, scheduler, directory, fixture, cancellation_endpoint
                 )
+                accounting.executed.add("cooperative-cancellation")
+                accounting.passed.add("cooperative-cancellation")
                 print(
                     f"Cooperative cancellation: operation {cancel_operation['operation_id']}; "
                     f"attempt {cancel_operation['attempt']}; processing execution "
@@ -3380,6 +4197,8 @@ def airflow_stack(
                     fixture,
                     cancellation_endpoint,
                 )
+                accounting.executed.add("forced-cancellation")
+                accounting.passed.add("forced-cancellation")
                 print(
                     "Forced cancellation confirmed: "
                     f"operation {forced['operation_id']}; attempt 1; "
@@ -3396,10 +4215,16 @@ def airflow_stack(
                     f"terminated attempt 1; run {recovery['airflow_run_id']}."
                 )
                 browser_acceptance(docker, project, directory, env_file, fixture)
+                accounting.executed.add("browser-operations")
+                accounting.passed.add("browser-operations")
             if "orphan-recovery" not in selected_scenarios:
                 print("Selected Airflow scenario(s) completed.")
+                accounting.verify()
                 raise AirflowScenarioCompleteError
+            accounting.executed.add("orphan-recovery")
             result = run_orphan_recovery_scenario(docker, project, scheduler, directory, fixture)
+            accounting.passed.add("orphan-recovery")
+            accounting.verify()
         except AirflowScenarioCompleteError:
             result = 0
         except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
@@ -3461,6 +4286,21 @@ def airflow_stack(
                     log_path.write_text(combined_logs, encoding="utf-8")
                     print(f"Retained verifier diagnostics at {log_path}.", file=sys.stderr)
         finally:
+            evidence_path = persist_sanitized_evidence(
+                execution_id,
+                {
+                    "execution_id": execution_id,
+                    "requested_scenarios": sorted(execution_scenarios),
+                    "executed_scenarios": sorted(execution_accounting.executed),
+                    "passed_scenarios": sorted(execution_accounting.passed),
+                    "failed_scenarios": execution_accounting.failed,
+                    "scenario_details": execution_accounting.details,
+                    "missing_scenarios": sorted(execution_accounting.missing),
+                    "result": result,
+                    "project": project,
+                },
+            )
+            print(f"Sanitized execution evidence retained at {evidence_path}", flush=True)
             preserve_browser_stack = (
                 (browser and airflow_scenario_requested(selected_scenarios, "browser-operations"))
                 or selected_scenarios == frozenset({"recovery-fixture"})
@@ -3504,14 +4344,7 @@ def airflow_stack(
             or selected_scenarios == frozenset({"recovery-fixture"})
             and result == 0
         )
-        preserve_failed_diagnostics = result != 0 and bool(
-            selected_scenarios
-            & {
-                "managed-url-acquisition",
-                "managed-api-acquisition",
-                "crawl-acquisition-handoff",
-            }
-        )
+        preserve_failed_diagnostics = result != 0 and bool(accounting.failed)
         if not preserve_browser_stack:
             if not remove_owned_network(docker, f"dataris-verify-{execution_id}", execution_id):
                 result = 3
@@ -4502,6 +5335,23 @@ def main() -> int:
     )
     arguments = parser.parse_args()
     mode = arguments.mode
+    if mode in {"airflow", "browser"} and arguments.pytest_args:
+        trailing_scenarios: list[str] = []
+        remaining: list[str] = []
+        pending_scenario = False
+        for value in arguments.pytest_args:
+            if pending_scenario:
+                trailing_scenarios.append(value)
+                pending_scenario = False
+            elif value == "--scenario":
+                pending_scenario = True
+            else:
+                remaining.append(value)
+        if pending_scenario:
+            parser.error("--scenario requires a scenario name")
+        if trailing_scenarios:
+            arguments.scenario = (arguments.scenario or []) + trailing_scenarios
+            arguments.pytest_args = remaining
     if arguments.recover_only and mode != "browser":
         parser.error("--recover-only is valid only with browser mode")
     if arguments.recover_only:
@@ -4526,6 +5376,8 @@ def main() -> int:
         print(f"Verification prerequisite failed: {error}", file=sys.stderr)
         return 2
     os.environ["DATARIS_VERIFY_RUN_ID"] = uuid.uuid4().hex
+    if arguments.scenario:
+        os.environ["DATARIS_VERIFY_SCENARIOS"] = json.dumps(arguments.scenario)
     if mode == "offline":
         if not arguments.coverage:
             return pytest_run(
@@ -4572,7 +5424,9 @@ def main() -> int:
         return airflow_stack(
             os.environ["DATARIS_VERIFY_RUN_ID"],
             browser=mode == "browser",
-            scenarios=parse_airflow_scenarios(arguments.scenario),
+            scenarios=parse_airflow_scenarios(
+                json.loads(os.environ.get("DATARIS_VERIFY_SCENARIOS", "null"))
+            ),
         )
     if mode == "airflow-static":
         return airflow_static_analysis()

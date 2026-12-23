@@ -1543,18 +1543,23 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
     import shutil
     import sys
     from pathlib import Path
+    from uuid import uuid4
 
     from sqlalchemy import select, update
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+    from dataris.acquisition import acquire_distribution
     from dataris.asset_registry import AssetRegistry
     from dataris.configuration import load_yaml
     from dataris.database import DatabaseSettings, create_postgres_engine
     from dataris.registry import (
+        Registry,
         application_operations,
+        distributions,
         project_sources,
         project_storage_reservations,
+        source_datasets,
     )
-    from dataris.web_acquisition import acquire_selected_candidate
 
     cli = shutil.which("dataris")
     if cli is None:
@@ -1568,6 +1573,7 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
     database = create_postgres_engine(
         DatabaseSettings.from_mapping(database_configuration["database"])
     )
+    process_owner = current_process_owner()
     try:
         with database.begin() as connection:
             operation = (
@@ -1583,15 +1589,25 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                 raise AirflowException("URL operation is unavailable")
             if not operation["dataset_id"] or not operation["source_id"]:
                 raise AirflowException("URL operation lineage is incomplete")
-            connection.execute(
+            claimed = connection.execute(
                 update(application_operations)
-                .where(application_operations.c.id == operation_id)
+                .where(
+                    application_operations.c.id == operation_id,
+                    application_operations.c.status == "queued",
+                    application_operations.c.attempt == operation["attempt"],
+                )
                 .values(
                     status="running",
+                    owner_host=process_owner.host_id,
+                    owner_boot_id=process_owner.boot_id,
+                    owner_pid=process_owner.pid,
+                    owner_started_at=process_owner.process_started_at,
                     attempt=attempt,
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
+            if claimed.rowcount != 1:
+                raise AirflowException("URL operation ownership changed before worker claim")
             source_id = connection.execute(
                 select(project_sources.c.source_id).where(
                     project_sources.c.project_id == operation["project_id"],
@@ -1608,31 +1624,76 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                         application_operations.c.status,
                         application_operations.c.attempt,
                         application_operations.c.cancellation_requested_at,
+                        application_operations.c.owner_host,
+                        application_operations.c.owner_boot_id,
+                        application_operations.c.owner_pid,
+                        application_operations.c.owner_started_at,
                     ).where(application_operations.c.id == operation_id)
                 ).one_or_none()
-            if current is None or current.status != "running" or current.attempt != attempt:
+            if (
+                current is None
+                or current.status != "running"
+                or current.attempt != attempt
+                or current.owner_host != process_owner.host_id
+                or current.owner_boot_id != process_owner.boot_id
+                or current.owner_pid != process_owner.pid
+                or current.owner_started_at != process_owner.process_started_at
+            ):
                 raise AirflowException("URL operation ownership changed")
             if current.cancellation_requested_at is not None:
                 raise AirflowException("URL operation cancellation was requested")
 
         cancellation_check()
-        result = acquire_selected_candidate(
+        canonical_url = operation["requested_url"]
+        with database.begin() as connection:
+            connection.execute(
+                pg_insert(source_datasets)
+                .values(source_id=source_id, dataset_id=operation["dataset_id"])
+                .on_conflict_do_nothing()
+            )
+            distribution = (
+                connection.execute(
+                    select(distributions).where(
+                        distributions.c.dataset_id == operation["dataset_id"],
+                        distributions.c.source_id == source_id,
+                        distributions.c.access_url == canonical_url,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if distribution is None:
+                distribution_id = uuid4()
+                Registry().register_distribution(
+                    connection,
+                    {
+                        "id": str(distribution_id),
+                        "dataset_id": str(operation["dataset_id"]),
+                        "source_id": str(source_id),
+                        "access_url": canonical_url,
+                        "metadata": {"managed_operation_id": str(operation_id)},
+                    },
+                )
+            else:
+                distribution_id = distribution["id"]
+
+        def verify_owner() -> None:
+            cancellation_check()
+
+        result = acquire_distribution(
             registry,
             database.connect,
-            candidate={"url": operation["requested_url"], "resource_type": "download"},
-            source_id=source_id,
-            dataset_id=operation["dataset_id"],
+            distribution_id=distribution_id,
             storage_id=operation["output_storage_id"],
             max_bytes=100_000_000,
             retries=2,
-            timeout_seconds=30,
-            cancellation_check=cancellation_check,
+            execution_timeout=1500,
+            cancellation_check=verify_owner,
+            resume_failed=True,
+            ownership_check=verify_owner,
             transport_factory=__import__(
                 "dataris.network_security", fromlist=["verifier_http_transport"]
             ).verifier_http_transport,
-            url_validator=__import__(
-                "dataris.network_security", fromlist=["verifier_fixture_url_validator"]
-            ).verifier_fixture_url_validator,
         )
         with database.begin() as connection:
             owner = (
@@ -1647,6 +1708,10 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
             if (
                 owner["status"] != "running"
                 or owner["attempt"] != attempt
+                or owner["owner_host"] != process_owner.host_id
+                or owner["owner_boot_id"] != process_owner.boot_id
+                or owner["owner_pid"] != process_owner.pid
+                or owner["owner_started_at"] != process_owner.process_started_at
                 or owner["cancellation_requested_at"] is not None
             ):
                 raise AirflowException("URL operation ownership changed before settlement")
@@ -1656,6 +1721,10 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                     application_operations.c.id == operation_id,
                     application_operations.c.status == "running",
                     application_operations.c.attempt == attempt,
+                    application_operations.c.owner_host == process_owner.host_id,
+                    application_operations.c.owner_boot_id == process_owner.boot_id,
+                    application_operations.c.owner_pid == process_owner.pid,
+                    application_operations.c.owner_started_at == process_owner.process_started_at,
                     application_operations.c.cancellation_requested_at.is_(None),
                 )
                 .values(
@@ -1707,12 +1776,16 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
             "URL acquisition failed operation_id=%s attempt=%s", operation_id, attempt
         )
         with database.begin() as connection:
-            connection.execute(
+            failed = connection.execute(
                 update(application_operations)
                 .where(
                     application_operations.c.id == operation_id,
                     application_operations.c.status == "running",
                     application_operations.c.attempt == attempt,
+                    application_operations.c.owner_host == process_owner.host_id,
+                    application_operations.c.owner_boot_id == process_owner.boot_id,
+                    application_operations.c.owner_pid == process_owner.pid,
+                    application_operations.c.owner_started_at == process_owner.process_started_at,
                 )
                 .values(
                     status=(
@@ -1729,19 +1802,20 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
                     updated_at=__import__("sqlalchemy").func.now(),
                 )
             )
-            connection.execute(
-                update(project_storage_reservations)
-                .where(
-                    project_storage_reservations.c.operation_id == str(operation_id),
-                    project_storage_reservations.c.state == "active",
+            if failed.rowcount == 1:
+                connection.execute(
+                    update(project_storage_reservations)
+                    .where(
+                        project_storage_reservations.c.operation_id == str(operation_id),
+                        project_storage_reservations.c.state == "active",
+                    )
+                    .values(
+                        state="released",
+                        actual_bytes=None,
+                        asset_id=None,
+                        updated_at=__import__("sqlalchemy").func.now(),
+                    )
                 )
-                .values(
-                    state="released",
-                    actual_bytes=None,
-                    asset_id=None,
-                    updated_at=__import__("sqlalchemy").func.now(),
-                )
-            )
         raise AirflowException(
             f"Application URL acquisition failed operation_id={operation_id} attempt={attempt}"
         ) from error

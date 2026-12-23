@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime
 from typing import cast
 from urllib.parse import urlsplit
@@ -38,6 +39,7 @@ from .quotas import reserve
 from .transformations import _execution_configuration, _fingerprint, recipes
 
 router = APIRouter(prefix="/api/v1")
+logger = logging.getLogger(__name__)
 
 
 class BronzeSubmission(BaseModel):
@@ -2139,6 +2141,21 @@ def redispatch_operation(
                 raise HTTPException(409, "Operation cancellation or dispatch already claimed it")
             _authorized_worker(connection, operation)
         else:
+            if operation["kind"] in {"url", "api"}:
+                operation_limit = connection.execute(
+                    select(project_storage_quotas.c.operation_limit_bytes).where(
+                        project_storage_quotas.c.project_id == project_id
+                    )
+                ).scalar_one_or_none()
+                if operation_limit is None:
+                    raise HTTPException(409, "Project storage quota is not configured")
+                reserve(
+                    connection,
+                    project_id,
+                    str(operation_id),
+                    "bronze_outputs",
+                    operation_limit,
+                )
             connection.execute(
                 update(application_operations)
                 .where(
@@ -2279,9 +2296,17 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
             run_id,
             operation_id,
             attempt,
-            **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
+            kind=operation["kind"],
         )
     except Exception as error:
+        logger.warning(
+            "Airflow attempt state unavailable during operation reconciliation "
+            "operation_id=%s attempt=%s error_type=%s http_status=%s",
+            operation_id,
+            attempt,
+            type(error).__name__,
+            getattr(error, "code", None),
+        )
         raise HTTPException(
             503, "Airflow attempt state is uncertain; operation preserved"
         ) from error
@@ -2292,9 +2317,17 @@ def reconcile_operation(workspace_id: UUID, project_id: UUID, operation_id: UUID
         task_states = _airflow_task_states(
             request,
             run_id,
-            **({"kind": "crawl"} if operation["kind"] == "crawl" else {}),
+            kind=operation["kind"],
         )
     except Exception as error:
+        logger.warning(
+            "Airflow task state unavailable during operation reconciliation "
+            "operation_id=%s attempt=%s error_type=%s http_status=%s",
+            operation_id,
+            attempt,
+            type(error).__name__,
+            getattr(error, "code", None),
+        )
         raise HTTPException(503, "Airflow task state is uncertain; operation preserved") from error
     terminal_task_states = {"failed", "success", "skipped", "removed"}
     if task_states is None or any(item not in terminal_task_states for item in task_states):

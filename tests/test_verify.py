@@ -38,6 +38,12 @@ def test_cleanup_preserves_matching_name_without_ownership(monkeypatch: pytest.M
         (["managed-url-acquisition"], frozenset({"managed-url-acquisition"})),
         (["managed-api-acquisition"], frozenset({"managed-api-acquisition"})),
         (["crawl-acquisition-handoff"], frozenset({"crawl-acquisition-handoff"})),
+        (["acquisition-recovery"], frozenset({"acquisition-recovery"})),
+        (["acquisition-cancellation"], frozenset({"acquisition-cancellation"})),
+        (["acquisition-retry"], frozenset({"acquisition-retry"})),
+        (["acquisition-duplicate"], frozenset({"acquisition-duplicate"})),
+        (["acquisition-stale-owner"], frozenset({"acquisition-stale-owner"})),
+        (["acquisition-quota"], frozenset({"acquisition-quota"})),
         (None, verify.AIRFLOW_SCENARIOS),
     ],
 )
@@ -59,6 +65,82 @@ def test_cleanup_removes_confirmed_owned_container_by_identifier(
     monkeypatch.setattr(verify.subprocess, "run", run)
     assert verify.remove_owned_container("docker", "container-id", "current")
     assert calls[-1] == ["docker", "rm", "--force", "container-id"]
+
+
+def test_scenario_accounting_dispatch_and_missing_detection() -> None:
+    calls: list[str] = []
+    accounting = verify.ScenarioAccounting(frozenset({"first", "second"}))
+    accounting.run("first", lambda: calls.append("first"))
+    accounting.run("unrequested", lambda: calls.append("unrequested"))
+    assert calls == ["first"]
+    assert accounting.executed == {"first"}
+    assert accounting.passed == {"first"}
+    assert accounting.missing == {"second"}
+    with pytest.raises(RuntimeError, match="Scenario accounting failed"):
+        accounting.verify()
+
+
+def test_scenario_accounting_rejects_failure() -> None:
+    accounting = verify.ScenarioAccounting(frozenset({"lifecycle"}))
+    accounting.run("lifecycle", lambda: (_ for _ in ()).throw(RuntimeError("controlled")))
+    assert accounting.failed == {"lifecycle": "controlled"}
+    with pytest.raises(RuntimeError, match="controlled"):
+        accounting.verify()
+
+
+def test_scenario_accounting_accepts_success() -> None:
+    accounting = verify.ScenarioAccounting(frozenset({"lifecycle"}))
+    accounting.run("lifecycle", lambda: None)
+    accounting.verify()
+
+
+def test_transfer_fixture_control_requires_execution_secret(tmp_path: Path) -> None:
+    env_file = tmp_path / "compose.env"
+    env_file.write_text("OTHER=value\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="credential is missing"):
+        verify.control_transfer_fixture("docker", "project", env_file=env_file)
+
+
+def test_transfer_fixture_control_reads_injected_secret_inside_container(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "compose.env"
+    env_file.write_text("VERIFY_FIXTURE_CONTROL_TOKEN=private-token\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def run(_docker: str, arguments: list[str], **_: object) -> SimpleNamespace:
+        calls.append(arguments)
+        script = arguments[-1]
+        assert "os.environ['VERIFY_FIXTURE_CONTROL_TOKEN']" in script
+        assert "private-token" not in script
+        return SimpleNamespace(returncode=0, stdout='{"reset": true}', stderr="")
+
+    monkeypatch.setattr(verify, "docker_command", run)
+    assert verify.control_transfer_fixture(
+        "docker", "project", action="reset", env_file=env_file
+    ) == {"reset": True}
+    assert "VERIFY_FIXTURE_CONTROL_TOKEN=private-token" in calls[0]
+
+
+def test_transfer_fixture_control_reports_timeout_and_service_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / "compose.env"
+    env_file.write_text("VERIFY_FIXTURE_CONTROL_TOKEN=secret\n", encoding="utf-8")
+
+    def timeout(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        raise subprocess.TimeoutExpired("docker", 15)
+
+    monkeypatch.setattr(verify, "docker_command", timeout)
+    with pytest.raises(subprocess.TimeoutExpired):
+        verify.control_transfer_fixture("docker", "project", action="history", env_file=env_file)
+    monkeypatch.setattr(
+        verify,
+        "docker_command",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1, stderr="fixture unavailable"),
+    )
+    with pytest.raises(RuntimeError, match="fixture unavailable"):
+        verify.control_transfer_fixture("docker", "project", action="reset", env_file=env_file)
 
 
 def test_cleanup_failure_is_reported_without_broadening_target(
