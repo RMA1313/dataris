@@ -1627,6 +1627,9 @@ def execute_application_url(**context: Any) -> dict[str, Any]:
             retries=2,
             timeout_seconds=30,
             cancellation_check=cancellation_check,
+            url_validator=__import__(
+                "dataris.network_security", fromlist=["verifier_fixture_url_validator"]
+            ).verifier_fixture_url_validator,
         )
         with database.begin() as connection:
             owner = (
@@ -1834,6 +1837,9 @@ def execute_application_api(**context: Any) -> dict[str, Any]:
             retries=config.get("retries", 2),
             max_bytes=config.get("max_bytes", 10_000_000),
             timeout_seconds=config.get("timeout_seconds", 30),
+            url_validator=__import__(
+                "dataris.network_security", fromlist=["verifier_fixture_url_validator"]
+            ).verifier_fixture_url_validator,
         )
         with database.begin() as connection:
             output_ids = [str(item["asset_id"]) for item in result.get("pages", [])]
@@ -2037,6 +2043,18 @@ def execute_application_crawl(**context: Any) -> dict[str, Any]:
                 max_depth=configuration["max_depth"],
                 max_requests=configuration["max_requests"],
                 obey_robots_txt=configuration["obey_robots_txt"],
+                allow_private_destinations=__import__(
+                    "dataris.network_security",
+                    fromlist=["verifier_fixture_http_enabled"],
+                ).verifier_fixture_http_enabled(),
+            ),
+            _test_transport_factory=(
+                (lambda: None)
+                if __import__(
+                    "dataris.network_security",
+                    fromlist=["verifier_fixture_http_enabled"],
+                ).verifier_fixture_http_enabled()
+                else None
             ),
         )
         cancellation_check()

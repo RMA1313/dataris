@@ -6,7 +6,7 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 | Area | Outcome | Current focus and exit condition |
 |---|---|---|
-| Core stabilization | Reliable, authorized registry and operational workflows | DTR-102 authorized lineage traversal is DONE. DTR-101 acquisition quota/retry and DTR-121 managed processing remain unresolved; keep their operational gates closed until their own acceptance passes. |
+| Core stabilization | Reliable, authorized registry and operational workflows | DTR-102 authorized lineage traversal is DONE. DTR-101 now has a verifier-owned HTTP fixture, but actual managed Airflow acquisition and quota/ownership settlement remain unverified after Docker image storage exhaustion blocked rebuilding; DTR-121 also remains unresolved. Keep their operational gates closed until acceptance passes. |
 | Architecture, adapters, and standards | Modular monolith with stable contracts, portable adapters, explicit standards mappings | Preserve Python/PostgreSQL/Airflow/storage stack. DTR-103 is DONE. DTR-104 establishes tested adapter capabilities and limitations. DTR-136 selects and maps a bounded metadata profile using maintained standards. |
 | Requirements and discovery | Versioned requirements, source candidates, provenance and coverage | DTR-105 delivers versioned project requirements, dataset mappings and reviewed coverage states; DTR-117 adds source candidate/access/license review and depends on DTR-105 and DTR-115. |
 | Catalog and metadata intelligence | Authorized search, metadata completeness, comparison and evidence | DTR-119 builds on DTR-136. DTR-106 consumes accepted APIs and preserves authorization boundaries. |
@@ -21,7 +21,7 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 ## Baseline and blockers
 
-The development baseline is READY. DTR-102 and DTR-103 are DONE; OpenAPI export, generated TypeScript schema, PostgreSQL lineage evidence and handoff updates are recorded in `BACKLOG.csv`. DTR-101 direct HTTP retry/resume and accounting assertions pass, while managed URL/API/crawl Airflow execution and quota settlement remain unverified. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
+The development baseline is READY. DTR-102 and DTR-103 are DONE; OpenAPI export, generated TypeScript schema, PostgreSQL lineage evidence and handoff updates are recorded in `BACKLOG.csv`. DTR-101 direct HTTP retry/resume and accounting assertions pass. Its isolated verifier now creates the controlled download, Range/ETag, paginated API and crawl fixture and wires a private-network-only resolver to actual task processes. Actual managed URL/API/crawl DAG execution and quota/ownership evidence remain unverified because Docker image storage exhausted during the source-identified Airflow image rebuild, before database startup. DTR-101 remains IN_PROGRESS. DTR-121 is unresolved on managed processing acceptance. These blockers do not prevent independent work on DTR-104, DTR-136, or DTR-105. Do not reopen completed work without concrete regression evidence or infer acceptance from implementation presence.
 
 ## Initial execution queue
 

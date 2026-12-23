@@ -114,6 +114,67 @@ class PublicHTTPTransport(httpx.HTTPTransport):
             self._resolver,
         )
 
+
+def verifier_http_transport() -> httpx.HTTPTransport:
+    """Use the isolated verifier's fixed fixture endpoint when explicitly enabled."""
+    import os
+
+    if os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") != "enabled":
+        return PublicHTTPTransport()
+    host = os.environ.get("DATARIS_VERIFY_HTTP_HOST", "")
+    port_value = os.environ.get("DATARIS_VERIFY_HTTP_PORT", "")
+    if host != "synthetic-http-fixture" or port_value != "8765":
+        raise RuntimeError("Verifier HTTP fixture endpoint is invalid")
+
+    def resolve(requested_host: str, requested_port: int) -> tuple[str, ...]:
+        if requested_host == host and requested_port == 8765:
+            import socket
+
+            addresses = tuple(
+                dict.fromkeys(
+                    str(record[4][0])
+                    for record in socket.getaddrinfo(host, requested_port, type=socket.SOCK_STREAM)
+                )
+            )
+            if not addresses or any(
+                not ipaddress.ip_address(address).is_private for address in addresses
+            ):
+                raise ValueError("Verifier fixture did not resolve inside a private network")
+            return addresses
+        return validate_public_url(f"http://{requested_host}:{requested_port}")
+
+    return PublicHTTPTransport(resolver=resolve)
+
+
+def verifier_fixture_url_validator(url: str) -> tuple[str, ...]:
+    """Resolve only the named loopback fixture when this disposable verifier opts in."""
+    import os
+    import socket
+
+    if os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") != "enabled":
+        return validate_public_url(url)
+    parts = urlsplit(url)
+    if parts.scheme != "http" or parts.hostname != "synthetic-http-fixture" or parts.port != 8765:
+        raise ValueError("Verifier acquisition URL is outside the synthetic fixture")
+    addresses = tuple(
+        dict.fromkeys(
+            str(record[4][0])
+            for record in socket.getaddrinfo(
+                "synthetic-http-fixture", 8765, type=socket.SOCK_STREAM
+            )
+        )
+    )
+    if not addresses or any(not ipaddress.ip_address(address).is_private for address in addresses):
+        raise ValueError("Verifier fixture did not resolve inside a private network")
+    return addresses
+
+
+def verifier_fixture_http_enabled() -> bool:
+    """Return true only for the verifier's explicitly enabled isolated fixture."""
+    import os
+
+    return os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") == "enabled"
+
     @staticmethod
     def _resolve_host(host: str, port: int) -> tuple[str, ...]:
         scheme = "https" if port == 443 else "http"

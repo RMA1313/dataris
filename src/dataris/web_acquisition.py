@@ -30,7 +30,12 @@ from dataris.local_storage import (
     finalize_staged_asset,
     stage_stream,
 )
-from dataris.network_security import PublicHTTPTransport, validate_public_url
+from dataris.network_security import (
+    PublicHTTPTransport,
+    validate_public_url,
+    verifier_fixture_http_enabled,
+    verifier_http_transport,
+)
 from dataris.registry import RegistryError, distributions, sources
 from dataris.web_acquisition_worker import crawl_worker_entrypoint
 
@@ -72,7 +77,7 @@ class SecureHTTPDownloadHandler:
         self.timeout = settings.getfloat("DOWNLOAD_TIMEOUT")
         self.max_bytes = settings.getint("DOWNLOAD_MAXSIZE")
         factory = (
-            httpx.HTTPTransport
+            verifier_http_transport
             if settings.getbool("DATARIS_TEST_LOOPBACK_TRANSPORT", False)
             else PublicHTTPTransport
         )
@@ -403,8 +408,13 @@ def discover_web_resources(
             raise ValueError("Seed URLs must be absolute HTTP or HTTPS URLs")
         if parsed.hostname.lower() not in allowed:
             raise ValueError("Every seed URL must be inside the explicitly allowed domains")
-        validate_public_url(seed, allow_private=limits.allow_private_destinations)
-    if _test_transport_factory is not None and not limits.allow_private_destinations:
+        if verifier_fixture_http_enabled():
+            _validate_verifier_fixture_url(seed)
+        else:
+            validate_public_url(seed, allow_private=limits.allow_private_destinations)
+    if _test_transport_factory is not None and not (
+        limits.allow_private_destinations or verifier_fixture_http_enabled()
+    ):
         raise ValueError("Transport override is restricted to private test destinations")
     if (
         _test_transport_factory is None
@@ -445,6 +455,20 @@ def discover_web_resources(
         raise RuntimeError("Web crawler failed before returning acquisition evidence")
     result["_temporary_directory"] = temp_directory
     return result
+
+
+def _validate_verifier_fixture_url(url: str) -> None:
+    """Permit only the fixed synthetic host in a verifier environment."""
+    if os.environ.get("DATARIS_VERIFY_HTTP_FIXTURE") != "enabled":
+        validate_public_url(url)
+        return
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "synthetic-http-fixture"
+        or parsed.port != 8765
+    ):
+        raise ValueError("Verifier acquisition URL is outside the synthetic fixture")
 
 
 def _crawl_worker(

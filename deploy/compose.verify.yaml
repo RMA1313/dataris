@@ -213,6 +213,9 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       DATARIS_BRONZE_CONFIG: /run/config/bronze.json
       DATARIS_PROCESS_HOST_ID: ${VERIFY_EXECUTION_ID:?required}
+      DATARIS_VERIFY_HTTP_FIXTURE: ${VERIFY_HTTP_FIXTURE_MODE:-disabled}
+      DATARIS_VERIFY_HTTP_HOST: synthetic-http-fixture
+      DATARIS_VERIFY_HTTP_PORT: "8765"
     volumes:
       - type: bind
         source: ${VERIFY_ROOT:?required}/config
@@ -235,6 +238,16 @@ services:
       interval: 5s
       timeout: 4s
       retries: 10
+
+  synthetic-http-fixture:
+    image: python:3.12.12-slim-bookworm
+    labels: *verify-labels
+    command: ["python", "-u", "/fixture/server.py"]
+    volumes:
+      - type: bind
+        source: ${VERIFY_HOST_ROOT:?required}/config/acquisition_fixture
+        target: /fixture
+        read_only: true
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.5.5

@@ -558,7 +558,10 @@ def submit_crawl_for_test(
     workspace_id: UUID, project_id: UUID, body: CrawlSubmission, request: Request
 ):
     """Test-only controlled dispatch entry point; never registered as an HTTP route."""
-    if not getattr(request.app.state, "test_crawl_execution", False):
+    enabled = __import__(
+        "dataris.network_security", fromlist=["verifier_fixture_http_enabled"]
+    ).verifier_fixture_http_enabled()
+    if not getattr(request.app.state, "test_crawl_execution", False) and not enabled:
         raise HTTPException(503, "Controlled crawl execution is available only in isolated tests")
     from dataris.registry import web_crawl_configurations, web_crawl_runs
 
@@ -611,6 +614,13 @@ def submit_crawl_for_test(
             )
         )
     dispatcher = getattr(request.app.state, "test_crawl_dispatch", None)
+    if dispatcher is None and enabled:
+
+        def verifier_dispatcher(**values):
+            del values
+            _airflow_submit(request, airflow_run_id, operation_id, 1, kind="crawl")
+
+        dispatcher = verifier_dispatcher
     if dispatcher is None:
         raise HTTPException(503, "Isolated crawl dispatcher is not configured")
     dispatcher(operation_id=operation_id, run_id=run_id, configuration=body.model_dump())

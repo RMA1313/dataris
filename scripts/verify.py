@@ -448,6 +448,78 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
     fernet_key = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
     api_secret = secrets.token_urlsafe(48)
     config_directory = directory / "config"
+    fixture_directory = config_directory / "acquisition_fixture"
+    fixture_directory.mkdir(parents=True, exist_ok=True)
+    (fixture_directory / "server.py").write_text(
+        """from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+CONTENT = b"synthetic,dataris\\nmanaged,acquisition\\n"
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/file.csv":
+            start = 0
+            rng = self.headers.get("Range", "")
+            if rng.startswith("bytes="):
+                try: start = int(rng[6:].split("-", 1)[0])
+                except ValueError: start = 0
+            body = CONTENT[start:]
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Type", "text/csv")
+            self.send_header("ETag", '"synthetic-v1"')
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(len(body)))
+            if start:
+                end = len(CONTENT) - 1
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(CONTENT)}")
+            self.end_headers(); self.wfile.write(body); return
+        if path == "/api/page/1":
+            body = json.dumps({"items":[{"id":1,"value":"alpha"}],"next":"/api/page/2"}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Link", '</api/page/2>; rel="next"')
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/page/2":
+            body = json.dumps({"items":[{"id":2,"value":"beta"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/robots.txt":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"User-agent: *\\nAllow: /\\n")
+            return
+        if path == "/crawl/":
+            body = (
+                b'<html><a href="/crawl/data.csv">data</a>'
+                b'<a href="/crawl/child">child</a></html>'
+            )
+            kind = "text/html"
+        elif path == "/crawl/child":
+            body = b'<html><a href="/crawl/data.csv">data</a></html>'
+            kind = "text/html"
+        elif path == "/crawl/data.csv":
+            body = CONTENT
+            kind = "text/csv"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+ThreadingHTTPServer(("0.0.0.0",8765),Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
     secrets_directory = directory / "secrets"
     for path in (
         config_directory,
@@ -678,6 +750,7 @@ def airflow_environment(directory: Path, execution_id: str) -> tuple[Path, Path,
                 f"VERIFY_HOST_ROOT={directory.resolve().as_posix()}",
                 f"VERIFY_NETWORK=dataris-verify-{execution_id}",
                 f"VERIFY_EXECUTION_ID={execution_id}",
+                "VERIFY_HTTP_FIXTURE_MODE=enabled",
                 f"VERIFY_WEB_PORT={ports['WEB']}",
                 f"VERIFY_API_PORT={ports['API']}",
                 f"VERIFY_KEYCLOAK_PORT={ports['KEYCLOAK']}",
@@ -1157,6 +1230,157 @@ print(json.dumps({{'status': status, 'body': json.loads(raw) if raw else {{}}}})
         raise RuntimeError(f"Application API {method} {path} failed: {result.stderr.strip()}")
     response = json.loads(result.stdout)
     return int(response["status"]), response["body"]
+
+
+def wait_for_managed_operation(
+    docker: str,
+    project: str,
+    fixture: Mapping[str, object],
+    operation_id: str,
+    *,
+    timeout: int = 180,
+) -> dict:
+    endpoint = (
+        f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
+        f"{fixture['project_id']}/operations/{operation_id}"
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        observed = application_api_request(docker, project, "GET", endpoint, fixture)
+        if observed.get("status") in {"succeeded", "failed", "cancelled"}:
+            return observed
+        time.sleep(2)
+    raise RuntimeError(f"Managed Airflow operation timed out: {operation_id}")
+
+
+def submit_verifier_crawl(docker: str, project: str, fixture: Mapping[str, object]) -> dict:
+    """Use the production crawl workflow function under verifier-only transport policy."""
+    script = f"""import json,sys
+sys.path.insert(0,"/app/apps/api")
+from types import SimpleNamespace
+from uuid import UUID
+from starlette.requests import Request
+from dataris_api.operations import CrawlSubmission,submit_crawl_for_test
+from dataris_api.main import app
+scope={{"type":"http","method":"POST","path":"/","headers":[],"app":app}}
+request=Request(scope)
+request.state.session={{"user_id":UUID({json.dumps(str(fixture["user_id"]))})}}
+body=CrawlSubmission(source_id=UUID({json.dumps(str(fixture["source_id"]))}),
+ seed_urls=["http://synthetic-http-fixture:8765/crawl/"],
+ allowed_domains=["synthetic-http-fixture"],max_depth=2,max_requests=10,obey_robots_txt=True)
+print(json.dumps(submit_crawl_for_test(UUID({json.dumps(str(fixture["workspace_id"]))}),
+ UUID({json.dumps(str(fixture["project_id"]))}),body,request),default=str))"""
+    result = docker_command(
+        docker, ["exec", f"{project}-application-api-1", "python", "-c", script], timeout=30
+    )
+    if result.returncode:
+        raise RuntimeError(f"Managed crawl dispatch failed: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def run_managed_acquisition_scenario(
+    docker: str,
+    project: str,
+    scheduler: str,
+    fixture: Mapping[str, object],
+    scenario: str,
+) -> dict:
+    """Run and inspect one isolated managed acquisition DAG end to end."""
+    from dataris.network_security import verifier_fixture_url_validator
+
+    verifier_fixture_url_validator("http://synthetic-http-fixture:8765/file.csv")
+    base = f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}"
+    dag = {
+        "managed-url-acquisition": "dataris_application_url",
+        "managed-api-acquisition": "dataris_application_api",
+        "crawl-acquisition-handoff": "dataris_application_crawl",
+    }[scenario]
+    unpaused = docker_command(docker, ["exec", scheduler, "airflow", "dags", "unpause", dag])
+    if unpaused.returncode:
+        raise RuntimeError(f"Could not unpause {dag}: {unpaused.stderr.strip()}")
+    if scenario == "crawl-acquisition-handoff":
+        operation = submit_verifier_crawl(docker, project, fixture)
+        crawl_run_id = operation["run_id"]
+        operation_id = operation["operation_id"]
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+        if observed.get("status") != "succeeded":
+            raise RuntimeError(f"Managed crawl failed: {observed}")
+        candidates = application_api_request(
+            docker, project, "GET", base + "/crawls/candidates?limit=100", fixture
+        ).get("items", [])
+        selected = next(
+            (
+                row
+                for row in candidates
+                if row.get("run_id") == crawl_run_id and row.get("resource_type") == "download"
+            ),
+            None,
+        )
+        if selected is None:
+            raise RuntimeError("Managed crawl persisted no download candidate")
+        application_api_request(
+            docker,
+            project,
+            "POST",
+            base + "/crawls/candidates/select",
+            fixture,
+            {"candidate_ids": [selected["id"]]},
+        )
+        status, next_operation = application_api_response(
+            docker,
+            project,
+            "POST",
+            base + "/crawls/candidates/acquire-url",
+            fixture,
+            {"candidate_id": selected["id"], "dataset_id": fixture["dataset_id"]},
+        )
+        if status != 202:
+            raise RuntimeError(
+                f"Selected crawl candidate did not dispatch URL acquisition: {status}"
+            )
+        operation_id = next_operation["operation_id"]
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+    elif scenario == "managed-url-acquisition":
+        status, operation = application_api_response(
+            docker,
+            project,
+            "POST",
+            base + "/operations/url",
+            fixture,
+            {
+                "dataset_id": fixture["dataset_id"],
+                "source_id": fixture["source_id"],
+                "url": "http://synthetic-http-fixture:8765/file.csv",
+            },
+        )
+        if status != 202:
+            raise RuntimeError(f"Managed URL submission failed: {status} {operation}")
+        operation_id = operation["operation_id"]
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+    else:
+        status, operation = application_api_response(
+            docker,
+            project,
+            "POST",
+            base + "/operations/api",
+            fixture,
+            {
+                "dataset_id": fixture["dataset_id"],
+                "source_id": fixture["source_id"],
+                "endpoint": "http://synthetic-http-fixture:8765/api/page/1",
+                "pagination": {"type": "next_link"},
+                "record_path": "items",
+                "max_pages": 5,
+            },
+        )
+        if status != 202:
+            raise RuntimeError(f"Managed API submission failed: {status} {operation}")
+        operation_id = operation["operation_id"]
+        observed = wait_for_managed_operation(docker, project, fixture, operation_id)
+    if observed.get("status") != "succeeded":
+        raise RuntimeError(f"Managed acquisition failed: {observed}")
+    print(f"Actual DAG {dag} succeeded for operation {operation_id}.")
+    return observed
 
 
 def browser_acceptance(
@@ -2667,6 +2891,16 @@ def airflow_stack(
                 ]
                 + ([] if selected_scenarios == frozenset({"probe"}) else ["application-api"])
                 + (
+                    ["synthetic-http-fixture"]
+                    if selected_scenarios
+                    & {
+                        "managed-url-acquisition",
+                        "managed-api-acquisition",
+                        "crawl-acquisition-handoff",
+                    }
+                    else []
+                )
+                + (
                     ["recovery-keycloak"]
                     if selected_scenarios == frozenset({"recovery-fixture"})
                     else []
@@ -2973,11 +3207,9 @@ def airflow_stack(
                 "managed-api-acquisition",
                 "crawl-acquisition-handoff",
             }:
-                raise RuntimeError(
-                    "Acquisition runtime scenario is registered but not yet executable: "
-                    "the managed URL API remains gated (501), and no isolated synthetic "
-                    "network fixture is wired to Airflow application DAGs."
-                )
+                scenario = next(iter(selected_scenarios))
+                run_managed_acquisition_scenario(docker, project, scheduler, fixture, scenario)
+                raise AirflowScenarioCompleteError
             if airflow_scenario_requested(selected_scenarios, "managed-silver"):
                 unpaused = docker_command(
                     docker,
@@ -2988,11 +3220,14 @@ def airflow_stack(
                         f"Could not unpause isolated Silver DAG: {unpaused.stderr.strip()}"
                     )
                 silver_path = (
-                    f"/api/v1/workspaces/{fixture['workspace_id']}/projects/"
-                    f"{fixture['project_id']}"
+                    f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}"
                 )
                 recipe = application_api_request(
-                    docker, project, "POST", silver_path + "/transformation-recipes", fixture,
+                    docker,
+                    project,
+                    "POST",
+                    silver_path + "/transformation-recipes",
+                    fixture,
                     {
                         "name": "Synthetic Airflow Silver",
                         "description": "Verifier-owned managed Silver execution",
@@ -3232,9 +3467,7 @@ def airflow_stack(
             and result == 0
         )
         if not preserve_browser_stack:
-            if not remove_owned_network(
-                docker, f"dataris-verify-{execution_id}", execution_id
-            ):
+            if not remove_owned_network(docker, f"dataris-verify-{execution_id}", execution_id):
                 result = 3
             scratch_mounts_clean = clear_airflow_bind_mounts(docker, directory)
             if not scratch_mounts_clean or not remove_verification_directory(directory):

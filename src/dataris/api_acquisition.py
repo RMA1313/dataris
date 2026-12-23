@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import select
 
-from dataris.network_security import PublicHTTPTransport, validate_public_url
+from dataris.network_security import validate_public_url, verifier_http_transport
 
 if TYPE_CHECKING:
     from dataris.asset_registry import AssetRegistry
@@ -77,7 +77,7 @@ def acquire_api(
     max_bytes: int = 100_000_000,
     timeout_seconds: int = 60,
     client_factory: Any = httpx.Client,
-    transport_factory: Any = PublicHTTPTransport,
+    transport_factory: Any = verifier_http_transport,
     url_validator: Any = validate_public_url,
 ) -> dict[str, Any]:
     """Acquire paginated API pages; set ``resume_cancelled`` to continue a cancelled checkpoint."""
