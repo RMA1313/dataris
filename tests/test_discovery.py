@@ -31,6 +31,29 @@ def test_detect_formats_and_csv_profile_preserves_identifier_and_source(tmp_path
     assert result["input"]["sha256"] == before
 
 
+def test_scb_header_detection_and_profile_coverage_fixture(tmp_path):
+    fixture = Path(__file__).parent / "fixtures" / "scb_header_coverage.csv"
+    path = tmp_path / fixture.name
+    path.write_bytes(fixture.read_bytes())
+    sampled = discover(path, sample_size=1)
+    table = sampled["structures"][0]
+    assert table["header"] is True
+    assert [field["name"] for field in table["fields"]] == ["Year 2024", "station_id", "value"]
+    assert table["profile"]["coverage"] == {
+        "status": "sampled",
+        "population": "sampled",
+        "observed_rows": 1,
+        "total_rows": 2,
+        "sampling_method": "sequential_prefix",
+    }
+    assert table["fields"][0]["applicability"] == "applicable"
+    blank = tmp_path / "blank.csv"
+    blank.write_text("value\n\n", encoding="utf-8")
+    field = discover(blank)["structures"][0]["fields"][0]
+    assert field["applicability"] == "unknown"
+    assert field["applicability_reason"]
+
+
 def test_ambiguous_header_uses_positional_names_and_reports_malformed_json(tmp_path):
     csv_path = tmp_path / "ambiguous.csv"
     csv_path.write_text("x,x\n1,2\n", encoding="utf-8")

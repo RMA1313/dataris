@@ -56,6 +56,8 @@
         "name": {"type": "string", "minLength": 1},
         "position": {"type": "integer", "minimum": 0},
         "authority": {"enum": ["declared", "observed"]},
+        "applicability": {"enum": ["applicable", "unknown"]},
+        "applicability_reason": {"type": ["string", "null"]},
         "declared_type": {"type": "string"},
         "observed_types": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
         "nullability": {"type": "string"},
@@ -84,6 +86,18 @@
           "type": "object",
           "properties": {
             "sampled_rows": {"type": "integer", "minimum": 0},
+            "coverage": {
+              "type": "object",
+              "required": ["status", "population", "observed_rows", "total_rows", "sampling_method"],
+              "properties": {
+                "status": {"enum": ["complete", "sampled"]},
+                "population": {"enum": ["full", "sampled"]},
+                "observed_rows": {"type": "integer", "minimum": 0},
+                "total_rows": {"type": "integer", "minimum": 0},
+                "sampling_method": {"enum": ["full_scan", "sequential_prefix"]}
+              },
+              "additionalProperties": false
+            },
             "sampling": {"type": "string"},
             "sampling_method": {"type": "string"},
             "scope": {"enum": ["complete", "prefix_sample", "inventory_only"]},

@@ -324,6 +324,13 @@ def _delimited(
         "fields": fields,
         "profile": {
             "sampled_rows": len(rows),
+            "coverage": {
+                "status": "complete" if not has_more else "sampled",
+                "population": "full" if not has_more else "sampled",
+                "observed_rows": len(rows),
+                "total_rows": total_rows,
+                "sampling_method": "full_scan" if not has_more else "sequential_prefix",
+            },
             "sampling": "prefix" if has_more else "full_scan",
             "sampling_method": "sequential_prefix" if has_more else "full_scan",
             "scope": "prefix_sample" if has_more else "complete",
@@ -333,11 +340,10 @@ def _delimited(
 
 
 def _looks_like_header(row: list[str]) -> bool:
-    return (
-        bool(row)
-        and all(value and not any(ch.isdigit() for ch in value) for value in row)
-        and len(set(row)) == len(row)
-    )
+    """Treat unique mixed/text rows as labels, including labels containing digits."""
+    if not row or len(set(row)) != len(row) or not all(value.strip() for value in row):
+        return False
+    return not all(_is_numeric(value.strip()) for value in row)
 
 
 def _profile_field(name: str, position: int, values: list[Any], rows: int) -> dict[str, Any]:
@@ -345,10 +351,13 @@ def _profile_field(name: str, position: int, values: list[Any], rows: int) -> di
     strings = [str(value) for value in values if value is not None and value != ""]
     numeric = [float(value) for value in strings if _is_numeric(value)]
     missing = rows - len(strings)
+    applicability = "applicable" if strings else "unknown"
     return {
         "name": name,
         "position": position,
         "authority": "observed",
+        "applicability": applicability,
+        "applicability_reason": None if strings else "No non-null observations are available",
         "observed_types": dict(sorted(types.items())),
         "nullability": "observed_nullable" if missing else "observed_non_null",
         "missing": {

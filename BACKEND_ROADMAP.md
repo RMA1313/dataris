@@ -33,3 +33,7 @@ One active backend task at a time:
 4. **DTR-105 — requirements registry and coverage.** Depends on DTR-103. It is independent of DTR-101, DTR-121, storage, and metadata comparison. Version requirements, link evidence and datasets, and distinguish unmet from unknown.
 
 DTR-119 depends on DTR-136. DTR-117 depends on DTR-105 and DTR-115. Keep frontend implementation with its owner; backend tasks provide versioned OpenAPI and reproducible generated-client deliverables. Do not add a new platform, deployment, dependency, branch, worktree, database, container, or environment as part of this plan.
+
+## Catalog and metadata intelligence update
+
+DTR-109 is DONE within its acceptance scope. Discovery now recognizes unique mixed/text SCB-style headers even when labels contain digits, records explicit full or prefix sample coverage, and reports unknown field applicability when no non-null observations are available. The retained synthetic fixture and focused checks are recorded in `BACKLOG.csv`. DTR-119 remains the next dependency-ready backend catalog task; its DTR-136 dependency is satisfied. DTR-117 remains blocked on DTR-115.
