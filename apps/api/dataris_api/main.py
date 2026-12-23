@@ -46,7 +46,8 @@ from .quality_evaluations import router as quality_evaluations_router
 from .quality_rules import router as quality_rules_router
 from .schedules import router as schedules_router
 from .status import DatabaseReadiness, StatusService
-from .storage import StorageCapabilitiesResponse, router as storage_router
+from .storage import StorageCapabilitiesResponse
+from .storage import router as storage_router
 from .transformations import router as transformations_router
 from .workspaces import router as workspace_router
 
@@ -226,6 +227,17 @@ def create_app(
         schema["components"]["schemas"]["StorageCapabilities"] = (
             StorageCapabilitiesResponse.model_json_schema()
         )
+        schema["info"]["x-dataris-metadata-profile"] = {
+            "id": "dataris-catalog/1.0",
+            "mapping": "docs/frontend-handoff/STANDARDS_MAPPING.md",
+            "status": "semantic-mapping; standards conformance not claimed",
+            "standards": {
+                "dcat": "W3C DCAT 3",
+                "dcterms": "DCMI Metadata Terms",
+                "prov": "W3C PROV-O",
+                "table_schema": "Frictionless Table Schema v1.0.0",
+            },
+        }
         for path, methods in schema["paths"].items():
             if path.endswith("/storage/registered") or path.endswith("/storage"):
                 for operation in methods.values():

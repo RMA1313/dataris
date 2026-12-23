@@ -3923,7 +3923,18 @@
   "info": {
     "description": "Dataris application identity and safe status endpoints.",
     "title": "Dataris API",
-    "version": "0.1.0"
+    "version": "0.1.0",
+    "x-dataris-metadata-profile": {
+      "id": "dataris-catalog/1.0",
+      "mapping": "docs/frontend-handoff/STANDARDS_MAPPING.md",
+      "standards": {
+        "dcat": "W3C DCAT 3",
+        "dcterms": "DCMI Metadata Terms",
+        "prov": "W3C PROV-O",
+        "table_schema": "Frictionless Table Schema v1.0.0"
+      },
+      "status": "semantic-mapping; standards conformance not claimed"
+    }
   },
   "openapi": "3.1.0",
   "paths": {

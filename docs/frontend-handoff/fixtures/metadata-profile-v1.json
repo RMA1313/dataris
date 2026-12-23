@@ -1,0 +1,62 @@
+{
+  "profile": "dataris-catalog/1.0",
+  "standards": {
+    "dcat": "W3C DCAT 3",
+    "dcterms": "DCMI Metadata Terms",
+    "prov": "W3C PROV-O",
+    "table_schema": "Frictionless Table Schema v1.0.0"
+  },
+  "dataset": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "type": "dcat:Dataset",
+    "title": "Synthetic monthly observations",
+    "description": "Synthetic example for metadata mapping.",
+    "identifier": [
+      {
+        "scheme": "https://example.test/datasets",
+        "value": "synthetic-monthly-01",
+        "verified": true
+      }
+    ],
+    "publisher": null,
+    "license": { "state": "unknown" },
+    "accessRights": { "state": "unknown" },
+    "temporal": { "state": "unknown" },
+    "spatial": { "state": "unknown" },
+    "accrualPeriodicity": { "state": "unknown" },
+    "language": { "state": "unknown" },
+    "release": {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "version": "2026-01",
+      "version_known": true,
+      "published_at": null,
+      "supersedes": null
+    },
+    "distribution": {
+      "id": "33333333-3333-4333-8333-333333333333",
+      "accessURL": "https://example.test/data/monthly.csv",
+      "mediaType": "text/csv",
+      "format": "CSV",
+      "license": { "state": "unknown" }
+    },
+    "physical_asset": {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "distribution_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "provenance": {
+      "recorded_refs": ["acquisition://synthetic-run-01", "lineage://synthetic-edge-01"],
+      "relations": ["prov:wasGeneratedBy", "prov:wasDerivedFrom"]
+    },
+    "table_schema": {
+      "fields": [
+        { "name": "period", "type": "yearmonth", "description": "Synthetic observation month." },
+        { "name": "value", "type": "number", "constraints": { "required": true } }
+      ]
+    }
+  },
+  "validation": {
+    "structural_profile_document": "example only; no conformance result",
+    "unknown_values_preserved": true,
+    "ownership_or_license_inferred": false
+  }
+}
