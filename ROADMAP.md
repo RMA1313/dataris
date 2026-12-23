@@ -17,7 +17,7 @@ This roadmap replaces the forward-looking M14–M24 planning structure. It prese
 | 9. Data Governance & Data Products | Governed product lifecycle and authorized delivery | Partial/gated; local publication works, managed/S3 publication gated/deferred |
 | 10. Production Readiness | Supported secure deployment, upgrade, restore and release | Partial; canonical local deployment accepted, public production not configured |
 
-Milestones are ordered by dependency, but backend slices with stable contracts can proceed independently from frontend consumption. Frontend work remains functional integration, not a redesign. M23 AI assistant remains deferred.
+Milestones are ordered by dependency, but backend slices with stable contracts can proceed independently from frontend consumption. Backend First ownership and frontend change boundaries are defined in [AGENTS.md](AGENTS.md). M23 AI assistant remains deferred.
 
 ## Delivery policy
 

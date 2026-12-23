@@ -69,7 +69,35 @@ function RegistrationPanel({ workspaceId, projectId, onSaved }: { workspaceId: s
   }}><label>{i18n.language.startsWith('fa') ? 'نوع رکورد' : 'Record type'}<select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}><option value="datasets">{t('catalog.dataset')}</option><option value="sources">{t('catalog.source')}</option><option value="publishers">{i18n.language.startsWith('fa') ? 'ناشر' : 'Publisher'}</option></select></label><label>{t('common.name')}<input required minLength={1} maxLength={255} value={name} onChange={(event) => setName(event.target.value)} /></label><label>{t('common.description')}<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} /></label>{kind === 'sources' && <><label>{i18n.language.startsWith('fa') ? 'نشانی دسترسی ثبت‌شده' : 'Registered access location'}<input required type="url" value={accessLocation} onChange={(event) => setAccessLocation(event.target.value)} /></label><label>{i18n.language.startsWith('fa') ? 'روش دسترسی' : 'Access method'}<input required value={accessMethod} onChange={(event) => setAccessMethod(event.target.value)} /></label><label>{i18n.language.startsWith('fa') ? 'نام ناشر جدید (اختیاری)' : 'New publisher name (optional)'}<input value={publisherName} onChange={(event) => setPublisherName(event.target.value)} /></label></>}<button className="ui-button ui-button-secondary">{i18n.language.startsWith('fa') ? 'ثبت رکورد' : 'Register record'}</button>{message && <p role="status">{message}</p>}</form></details>
 }
 
-export function DatasetPage() { return <EntityPage /> }
+export function DatasetPage() { return <DatasetWorkspace /> }
+
+function DatasetWorkspace() {
+  const { t, i18n } = useTranslation()
+  const { workspaceId = '', projectId = '', datasetId = '' } = useParams()
+  const base = root(workspaceId, projectId)
+  const query = useQuery({ queryKey: ['catalog-entity', workspaceId, projectId, 'datasets', datasetId], queryFn: () => api<CatalogEntity & { sources?: CatalogEntity[]; publishers?: CatalogEntity[]; collectors?: CatalogEntity[]; releases?: CatalogEntity[]; snapshots?: CatalogEntity[]; distributions?: CatalogEntity[]; assets?: CatalogEntity[] }>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}`) })
+  const evidence = useQuery({ queryKey: ['catalog-evidence', workspaceId, projectId, datasetId], queryFn: () => api<Record<string, unknown>>(`/workspaces/${workspaceId}/projects/${projectId}/catalog/datasets/${datasetId}/evidence`) })
+  const [tab, setTab] = useState('overview')
+  const fa = i18n.language.startsWith('fa')
+  if (query.isPending) return <main className="page-stack"><div role="status">{t('catalog.loading')}</div></main>
+  if (query.isError) return <main className="page-stack"><div role="alert" className="notice notice-error">{query.error.message}</div></main>
+  const item = query.data
+  const tabs = [
+    ['overview', fa ? 'نمای کلی' : 'Overview'], ['metadata', fa ? 'فراداده' : 'Metadata'], ['files', fa ? 'فایل‌ها و توزیع‌ها' : 'Files & distributions'],
+    ['versions', fa ? 'نسخه‌ها' : 'Versions'], ['evidence', fa ? 'شواهد کیفیت و ساختار' : 'Schema & quality evidence'],
+  ]
+  const related: CatalogEntity[] = [...(item.sources ?? []), ...(item.publishers ?? []), ...(item.collectors ?? []), ...(item.releases ?? []), ...(item.snapshots ?? []), ...(item.distributions ?? []), ...(item.assets ?? [])]
+  const grouped: Record<string, CatalogEntity[]> = { files: [...(item.distributions ?? []), ...(item.assets ?? [])], versions: [...(item.releases ?? []), ...(item.snapshots ?? [])] }
+  return <main className="page-stack">
+    <div className="breadcrumbs"><Link to={base}>{t('catalog.title')}</Link><span aria-hidden="true">/</span><strong>{labelOf(item, 'datasets')}</strong></div>
+    <header className="overview-intro"><div><span className="status-label">{fa ? 'مجموعه‌داده' : 'Dataset'}</span><h1>{labelOf(item, 'datasets')}</h1><p>{item.description || (fa ? 'توضیحات ثبت نشده است.' : 'No description recorded.')}</p></div><Link className="ui-button ui-button-secondary" to={`${base}/datasets`}>{fa ? 'بازگشت به فهرست' : 'Back to catalog'}</Link></header>
+    <nav className="dataset-tabs" aria-label={fa ? 'نمای مجموعه‌داده' : 'Dataset views'}>{tabs.map(([key, label]) => <button key={key} className={tab === key ? 'selected' : ''} aria-current={tab === key ? 'page' : undefined} onClick={() => setTab(key)}>{label}</button>)}</nav>
+    {tab === 'overview' && <><section className="dataset-summary"><div><span>{fa ? 'شناسه مرجع' : 'Canonical ID'}</span><code>{item.id}</code></div><div><span>{fa ? 'رکوردهای مرتبط' : 'Related records'}</span><strong>{related.length}</strong></div><div><span>{fa ? 'دارایی‌ها' : 'Assets'}</span><strong>{item.assets?.length ?? 0}</strong></div><div><span>{fa ? 'شواهد ثبت‌شده' : 'Persisted evidence'}</span><strong>{evidence.isPending ? '…' : evidence.isError ? (fa ? 'در دسترس نیست' : 'Unavailable') : (fa ? 'قابل بررسی' : 'Available')}</strong></div></section><section className="catalog-section"><h2>{fa ? 'رکوردهای مرتبط' : 'Related records'}</h2><Related base={base} records={related} /></section><p className="capability-note">{fa ? 'نمایش این صفحه بر اساس فراداده و شواهد موجود در API پروژه است.' : 'This workspace presents metadata and evidence exposed by the project API.'}</p></>}
+    {tab === 'metadata' && <dl className="project-details"><dt>{fa ? 'شناسه مرجع' : 'Canonical ID'}</dt><dd><code>{item.id}</code></dd><dt>{fa ? 'توضیحات' : 'Description'}</dt><dd>{item.description || '—'}</dd><dt>{fa ? 'فراداده' : 'Metadata'}</dt><dd><pre>{JSON.stringify(item.metadata ?? {}, null, 2)}</pre></dd></dl>}
+    {(tab === 'files' || tab === 'versions') && <section className="catalog-section"><h2>{tabs.find(([key]) => key === tab)?.[1]}</h2><Related base={base} records={grouped[tab] ?? []} /></section>}
+    {tab === 'evidence' && <section className="catalog-section"><h2>{fa ? 'شواهد ثبت‌شده' : 'Persisted evidence'}</h2>{evidence.isPending ? <p role="status">{t('catalog.loading')}</p> : evidence.isError ? <p role="alert">{evidence.error.message}</p> : <Evidence data={evidence.data ?? {}} />}</section>}
+  </main>
+}
 export function EntityPage() {
   const { t, i18n } = useTranslation()
   const fa = i18n.language.startsWith('fa')
