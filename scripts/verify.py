@@ -1319,11 +1319,13 @@ def stream_command(
     )
 
 
-def persist_sanitized_evidence(execution_id: str, payload: Mapping[str, object]) -> Path:
+def persist_sanitized_evidence(
+    execution_id: str, payload: Mapping[str, object], *, task_id: str = "101"
+) -> Path:
     """Write sanitized run evidence under the permanent evidence directory."""
     evidence_directory = ROOT / "docs" / "evidence"
     evidence_directory.mkdir(parents=True, exist_ok=True)
-    path = evidence_directory / f"dtr-101-{execution_id[:12]}.json"
+    path = evidence_directory / f"dtr-{task_id}-{execution_id[:12]}.json"
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     temporary.replace(path)
@@ -2273,6 +2275,7 @@ AIRFLOW_SCENARIOS = frozenset(
         "forced-cancellation",
         "browser-operations",
         "recovery-fixture",
+        "managed-bronze",
         "managed-silver",
         "managed-url-acquisition",
         "managed-api-acquisition",
@@ -4061,6 +4064,195 @@ def airflow_stack(
                     raise RuntimeError("; ".join(scenario_errors))
                 accounting.verify()
                 raise AirflowScenarioCompleteError
+            if airflow_scenario_requested(selected_scenarios, "managed-bronze"):
+                unpaused = docker_command(
+                    docker,
+                    ["exec", scheduler, "airflow", "dags", "unpause", "dataris_application_bronze"],
+                )
+                if unpaused.returncode:
+                    raise RuntimeError(
+                        f"Could not unpause isolated Bronze DAG: {unpaused.stderr.strip()}"
+                    )
+                bronze_path = (
+                    f"/api/v1/workspaces/{fixture['workspace_id']}/projects/{fixture['project_id']}"
+                )
+                status_code, submission = application_api_response(
+                    docker,
+                    project,
+                    "POST",
+                    bronze_path + "/operations/bronze",
+                    fixture,
+                    {"asset_id": fixture["asset_id"]},
+                )
+                if status_code != 202:
+                    raise RuntimeError(
+                        f"Managed Bronze submission failed: {status_code} {submission}"
+                    )
+                operation_endpoint = bronze_path + f"/operations/{submission['operation_id']}"
+                deadline = time.monotonic() + 180
+                while True:
+                    observed = application_api_request(
+                        docker, project, "GET", operation_endpoint, fixture
+                    )
+                    if observed.get("status") in {"succeeded", "failed", "cancelled"}:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"Managed Bronze Airflow run timed out: {submission['airflow_run_id']}"
+                        )
+                    time.sleep(2)
+                if observed.get("status") != "succeeded":
+                    raise RuntimeError(f"Managed Bronze operation did not succeed: {observed}")
+                output_ids = observed.get("output_asset_ids")
+                if not isinstance(output_ids, list) or len(output_ids) != 1:
+                    raise RuntimeError(f"Managed Bronze output binding is invalid: {output_ids}")
+                readback_script = """import json, sys, uuid
+sys.path.insert(0, "/app/apps/api")
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings, create_postgres_engine
+from dataris.registry import (
+    application_operations, asset_locations, assets, processing_executions,
+    project_storage_reservations,
+)
+engine = create_postgres_engine(DatabaseSettings.from_mapping(
+    load_yaml("/run/config/database.yml")["database"]
+))
+operation_id = uuid.UUID(sys.argv[1])
+with engine.connect() as connection:
+    operation = connection.execute(
+        select(application_operations).where(application_operations.c.id == operation_id)
+    ).mappings().one()
+    output = connection.execute(
+        select(assets).where(assets.c.id == uuid.UUID(operation["output_asset_ids"][0]))
+    ).mappings().one()
+    locations = connection.execute(
+        select(asset_locations).where(asset_locations.c.asset_id == output["id"])
+    ).mappings().all()
+    execution = connection.execute(
+        select(processing_executions).where(
+            processing_executions.c.id == operation["execution_id"]
+        )
+    ).mappings().one()
+    reservation = connection.execute(
+        select(project_storage_reservations).where(
+            project_storage_reservations.c.operation_id == str(operation_id)
+        )
+    ).mappings().one()
+    print(json.dumps({
+        "operation": {
+            "status": operation["status"], "attempt": operation["attempt"],
+            "output_asset_ids": operation["output_asset_ids"],
+            "execution_id": str(operation["execution_id"]),
+        },
+        "output": {
+            "id": str(output["id"]), "state": output["state"],
+            "byte_size": output["byte_size"], "integrity": output["integrity"],
+            "provenance_refs": output["provenance_refs"],
+        },
+        "locations": [{
+            "storage_id": str(item["storage_id"]),
+            "relative_path": item["relative_path"],
+            "availability": item["availability"],
+            "integrity_status": item["integrity_status"],
+        } for item in locations],
+        "execution": {
+            "id": str(execution["id"]),
+            "asset_id": str(execution["asset_id"]), "status": execution["status"],
+            "application_operation_id": str(execution["application_operation_id"]),
+            "application_attempt": execution["application_attempt"],
+        },
+        "reservation": {
+            "state": reservation["state"], "actual_bytes": reservation["actual_bytes"],
+            "asset_id": str(reservation["asset_id"]),
+        },
+    }, default=str))
+engine.dispose()
+"""
+                readback = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        f"{project}-application-api-1",
+                        "python",
+                        "-c",
+                        readback_script,
+                        submission["operation_id"],
+                    ],
+                )
+                if readback.returncode:
+                    raise RuntimeError(
+                        "Could not independently read managed Bronze records: "
+                        f"{readback.stderr.strip()}"
+                    )
+                persisted = json.loads(readback.stdout)
+                if (
+                    persisted["operation"]["status"] != "succeeded"
+                    or persisted["operation"]["attempt"] != 1
+                    or persisted["operation"]["output_asset_ids"] != output_ids
+                    or persisted["output"]["state"] != "finalized"
+                    or f"processing:{persisted['execution']['id']}"
+                    not in persisted["output"]["provenance_refs"]
+                    or len(persisted["locations"]) != 1
+                    or persisted["locations"][0]["storage_id"] != fixture["output_storage_id"]
+                    or persisted["locations"][0]["availability"] != "available"
+                    or persisted["locations"][0]["integrity_status"] != "verified"
+                    or persisted["execution"]["status"] != "succeeded"
+                    or persisted["execution"]["asset_id"] != fixture["asset_id"]
+                    or persisted["execution"]["application_operation_id"]
+                    != submission["operation_id"]
+                    or persisted["execution"]["application_attempt"] != 1
+                    or persisted["reservation"]["state"] != "committed"
+                    or persisted["reservation"]["asset_id"] != output_ids[0]
+                    or persisted["reservation"]["actual_bytes"] != persisted["output"]["byte_size"]
+                ):
+                    raise RuntimeError(
+                        f"Managed Bronze persisted bindings are inconsistent: {persisted}"
+                    )
+                relative_path = Path(persisted["locations"][0]["relative_path"])
+                output_path = directory / "storage" / "bronze-output" / relative_path
+                if not output_path.is_file():
+                    raise RuntimeError(f"Managed Bronze evidence file is missing: {relative_path}")
+                content = output_path.read_bytes()
+                output_sha256 = hashlib.sha256(content).hexdigest()
+                if (
+                    len(content) != persisted["output"]["byte_size"]
+                    or output_sha256 != persisted["output"]["integrity"].get("observed_sha256")
+                    or persisted["reservation"]["actual_bytes"] != len(content)
+                ):
+                    raise RuntimeError(
+                        "Managed Bronze evidence bytes do not match registry integrity"
+                    )
+                evidence_document = json.loads(content)
+                if (
+                    evidence_document.get("processing", {}).get("outcome") != "succeeded"
+                    or evidence_document.get("discovery", {}).get("input", {}).get("sha256")
+                    != hashlib.sha256(b'"Region","Value"\n"north",1\n"south",2\n').hexdigest()
+                    or evidence_document.get("integrity", {}).get("outcome") != "pass"
+                    or evidence_document.get("quality_assessments", [{}])[0].get("result") != "pass"
+                    or evidence_document.get("discovery", {})
+                    .get("structures", [{}])[0]
+                    .get("row_count", {})
+                    .get("value")
+                    != 2
+                ):
+                    raise RuntimeError("Managed Bronze evidence content is incorrect")
+                accounting.details["managed-bronze"] = {
+                    "operation_id": submission["operation_id"],
+                    "output_asset_id": output_ids[0],
+                    "output_path": relative_path.as_posix(),
+                    "byte_size": len(content),
+                    "sha256": output_sha256,
+                    "input_sha256": evidence_document["input"]["sha256"],
+                    "processing_execution_id": persisted["execution"]["id"],
+                    "quota_state": persisted["reservation"]["state"],
+                }
+                accounting.executed.add("managed-bronze")
+                accounting.passed.add("managed-bronze")
+                print(
+                    f"Managed Bronze Airflow output verified: asset {output_ids[0]}; "
+                    f"bytes {len(content)}; SHA-256 {output_sha256}; quota committed."
+                )
             if airflow_scenario_requested(selected_scenarios, "managed-silver"):
                 unpaused = docker_command(
                     docker,
@@ -4145,12 +4337,209 @@ def airflow_stack(
                         f"application worker diagnostics: "
                         f"{(worker_logs.stdout or '')[-12000:]}"
                     )
+                output_ids = observed.get("output_asset_ids")
+                if not isinstance(output_ids, list) or len(output_ids) != 1:
+                    raise RuntimeError(f"Managed Silver output binding is invalid: {output_ids}")
+                readback_script = """import json, sys, uuid
+sys.path.insert(0, "/app/apps/api")
+from sqlalchemy import select
+from dataris.configuration import load_yaml
+from dataris.database import DatabaseSettings, create_postgres_engine
+from dataris.registry import (
+    application_operations, asset_locations, assets, processing_executions,
+    project_storage_reservations,
+)
+from dataris_api.identity import recipes
+
+engine = create_postgres_engine(DatabaseSettings.from_mapping(
+    load_yaml("/run/config/database.yml")["database"]
+))
+operation_id = uuid.UUID(sys.argv[1])
+with engine.connect() as connection:
+    operation = connection.execute(
+        select(application_operations).where(application_operations.c.id == operation_id)
+    ).mappings().one()
+    output_id = uuid.UUID(operation["output_asset_ids"][0])
+    output = connection.execute(
+        select(assets).where(assets.c.id == output_id)
+    ).mappings().one()
+    locations = connection.execute(
+        select(asset_locations).where(asset_locations.c.asset_id == output_id)
+    ).mappings().all()
+    execution = connection.execute(
+        select(processing_executions).where(
+            processing_executions.c.id == operation["execution_id"]
+        )
+    ).mappings().one()
+    reservation = connection.execute(
+        select(project_storage_reservations).where(
+            project_storage_reservations.c.operation_id == str(operation_id)
+        )
+    ).mappings().one()
+    recipe = connection.execute(
+        select(recipes).where(
+            recipes.c.id == operation["recipe_id"],
+            recipes.c.revision == operation["recipe_revision"],
+        )
+    ).mappings().one()
+    evidence = {
+        "operation": {
+            "status": operation["status"],
+            "attempt": operation["attempt"],
+            "output_asset_ids": operation["output_asset_ids"],
+            "execution_id": str(operation["execution_id"]),
+            "recipe_id": str(operation["recipe_id"]),
+            "recipe_revision": operation["recipe_revision"],
+        },
+        "output": {
+            "id": str(output["id"]),
+            "state": output["state"],
+            "role": output["role"],
+            "media_type": output["media_type"],
+            "dataset_id": str(output["dataset_id"]),
+            "byte_size": output["byte_size"],
+            "integrity": output["integrity"],
+            "relationships": output["relationships"],
+            "provenance_refs": output["provenance_refs"],
+        },
+        "locations": [{
+            "id": str(item["id"]),
+            "storage_id": str(item["storage_id"]),
+            "relative_path": item["relative_path"],
+            "availability": item["availability"],
+            "integrity_status": item["integrity_status"],
+        } for item in locations],
+        "execution": {
+            "id": str(execution["id"]),
+            "asset_id": str(execution["asset_id"]),
+            "status": execution["status"],
+            "application_operation_id": str(execution["application_operation_id"]),
+            "application_attempt": execution["application_attempt"],
+        },
+        "reservation": {
+            "state": reservation["state"],
+            "reserved_bytes": reservation["reserved_bytes"],
+            "actual_bytes": reservation["actual_bytes"],
+            "asset_id": str(reservation["asset_id"]),
+        },
+        "recipe_fingerprint": recipe["fingerprint"],
+    }
+    print(json.dumps(evidence, default=str))
+engine.dispose()
+"""
+                readback = docker_command(
+                    docker,
+                    [
+                        "exec",
+                        f"{project}-application-api-1",
+                        "python",
+                        "-c",
+                        readback_script,
+                        operation["operation_id"],
+                    ],
+                )
+                if readback.returncode:
+                    raise RuntimeError(
+                        "Could not independently read managed Silver records: "
+                        f"{readback.stderr.strip()}"
+                    )
+                persisted = json.loads(readback.stdout)
+                relationships = persisted["output"]["relationships"]
+                lineage_execution = f"processing:{persisted['execution']['id']}"
+                if persisted["operation"]["status"] != "succeeded":
+                    raise RuntimeError("Persisted managed Silver operation is not successful")
+                if persisted["operation"]["attempt"] != 1:
+                    raise RuntimeError("Persisted managed Silver attempt is incorrect")
+                if persisted["operation"]["output_asset_ids"] != output_ids:
+                    raise RuntimeError("Managed Silver output binding differs from the API result")
+                if persisted["operation"]["recipe_revision"] != 1:
+                    raise RuntimeError("Managed Silver recipe revision binding is incorrect")
+                if (
+                    persisted["output"]["state"] != "finalized"
+                    or persisted["output"]["role"] != "derived"
+                    or persisted["output"]["media_type"] != "application/vnd.apache.parquet"
+                    or persisted["output"]["dataset_id"] != fixture["dataset_id"]
+                ):
+                    raise RuntimeError("Managed Silver output registration is inconsistent")
+                location = persisted["locations"]
+                if (
+                    len(location) != 1
+                    or location[0]["storage_id"] != fixture["output_storage_id"]
+                    or location[0]["availability"] != "available"
+                    or location[0]["integrity_status"] != "verified"
+                ):
+                    raise RuntimeError("Managed Silver storage location is not verified")
+                if (
+                    persisted["execution"]["status"] != "succeeded"
+                    or persisted["execution"]["asset_id"] != fixture["asset_id"]
+                    or persisted["execution"]["application_operation_id"]
+                    != operation["operation_id"]
+                    or persisted["execution"]["application_attempt"] != 1
+                ):
+                    raise RuntimeError("Managed Silver processing execution identity is incorrect")
+                if (
+                    persisted["reservation"]["state"] != "committed"
+                    or persisted["reservation"]["asset_id"] != output_ids[0]
+                    or persisted["reservation"]["actual_bytes"] != persisted["output"]["byte_size"]
+                ):
+                    raise RuntimeError("Managed Silver quota settlement is inconsistent")
+                if (
+                    persisted["recipe_fingerprint"] == ""
+                    or str(fixture["asset_id"]) not in {item["asset_ref"] for item in relationships}
+                    or lineage_execution not in persisted["output"]["provenance_refs"]
+                ):
+                    raise RuntimeError("Managed Silver recipe identity or lineage is missing")
+                relative_path = Path(persisted["locations"][0]["relative_path"])
+                output_path = directory / "storage" / "bronze-output" / relative_path
+                if not output_path.is_file():
+                    raise RuntimeError(f"Managed Silver Parquet output is missing: {relative_path}")
+                content = output_path.read_bytes()
+                output_sha256 = hashlib.sha256(content).hexdigest()
+                if (
+                    len(content) != persisted["output"]["byte_size"]
+                    or output_sha256 != persisted["output"]["integrity"].get("observed_sha256")
+                    or persisted["reservation"]["actual_bytes"] != len(content)
+                ):
+                    raise RuntimeError(
+                        "Managed Silver output bytes do not match registry integrity"
+                    )
+                import pyarrow as pa
+                import pyarrow.parquet as parquet
+
+                table = parquet.read_table(output_path)
+                expected_rows = [{"region": "north", "value": 1}, {"region": "south", "value": 2}]
+                actual_rows = [
+                    {"region": row["region"], "value": row["value"]} for row in table.to_pylist()
+                ]
+                if (
+                    table.schema.field("region").type != pa.string()
+                    or table.schema.field("value").type != pa.int64()
+                    or actual_rows != expected_rows
+                ):
+                    raise RuntimeError(
+                        "Managed Silver Parquet content/schema mismatch: "
+                        f"{table.schema}, {actual_rows}"
+                    )
+                accounting.details["managed-silver"] = {
+                    "operation_id": operation["operation_id"],
+                    "recipe_revision": persisted["operation"]["recipe_revision"],
+                    "output_asset_id": output_ids[0],
+                    "output_path": relative_path.as_posix(),
+                    "byte_size": len(content),
+                    "sha256": output_sha256,
+                    "row_count": table.num_rows,
+                    "schema": str(table.schema),
+                    "lineage_execution_id": persisted["execution"]["id"],
+                    "quota_state": persisted["reservation"]["state"],
+                    "expected_rows": expected_rows,
+                }
                 accounting.executed.add("managed-silver")
                 accounting.passed.add("managed-silver")
                 print(
                     f"Managed Silver Airflow execution succeeded: operation "
                     f"{operation['operation_id']}; run {operation['airflow_run_id']}; "
-                    f"outputs {observed.get('output_asset_ids')}."
+                    f"verified Parquet output {output_ids[0]}; rows {table.num_rows}; "
+                    f"bytes {len(content)}; SHA-256 {output_sha256}; quota committed."
                 )
             if needs_bronze:
                 unpaused = docker_command(
@@ -4299,6 +4688,9 @@ def airflow_stack(
                     "result": result,
                     "project": project,
                 },
+                task_id=(
+                    "121" if selected_scenarios & {"managed-bronze", "managed-silver"} else "101"
+                ),
             )
             print(f"Sanitized execution evidence retained at {evidence_path}", flush=True)
             preserve_browser_stack = (
@@ -4344,7 +4736,7 @@ def airflow_stack(
             or selected_scenarios == frozenset({"recovery-fixture"})
             and result == 0
         )
-        preserve_failed_diagnostics = result != 0 and bool(accounting.failed)
+        preserve_failed_diagnostics = result != 0
         if not preserve_browser_stack:
             if not remove_owned_network(docker, f"dataris-verify-{execution_id}", execution_id):
                 result = 3

@@ -858,6 +858,21 @@ def _scope(
     return str(actor_id)
 
 
+def _pipeline_airflow_run_id(run_id: uuid.UUID) -> str:
+    return f"dataris_pipeline_{run_id.hex}"
+
+
+def _dispatch_pipeline(request: Request, run_id: uuid.UUID) -> None:
+    """Submit the persisted application run under its stable Airflow identity."""
+    dispatcher = getattr(request.app.state, "pipeline_dispatch", None)
+    if dispatcher is not None:
+        dispatcher(_pipeline_airflow_run_id(run_id), run_id)
+        return
+    from .operations import _airflow_submit_pipeline
+
+    _airflow_submit_pipeline(request, _pipeline_airflow_run_id(run_id), run_id)
+
+
 def _validate_references(
     connection: Any, project_id: uuid.UUID, definition: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -1269,12 +1284,18 @@ def submit_run(
                     updated_at=now,
                 )
             )
+    try:
+        _dispatch_pipeline(request, run_id)
+    except Exception as error:
+        raise HTTPException(
+            503, "Pipeline run is queued; retry dispatch using the same run identity"
+        ) from error
     return {
         "id": str(run_id),
         "pipeline_id": str(pipeline_id),
         "revision": revision,
         "status": "queued",
-        "dispatch": "external_execution_gated",
+        "dispatch": "submitted",
     }
 
 
@@ -1476,9 +1497,15 @@ def retry_run(workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID,
             .values(status="queued", updated_at=datetime.now(UTC))
         )
     result = refresh_readiness(request.app.state.engine.connect, run_id)
+    try:
+        _dispatch_pipeline(request, run_id)
+    except Exception as error:
+        raise HTTPException(
+            503, "Pipeline retry is persisted; dispatch remains recoverable"
+        ) from error
     return {
         "run_id": str(run_id),
         "status": result["status"],
         "changed": result["changed"],
-        "dispatch": "external_execution_gated",
+        "dispatch": "submitted",
     }

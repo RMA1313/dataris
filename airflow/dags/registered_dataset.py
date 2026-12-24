@@ -1479,6 +1479,70 @@ with DAG(
 globals()["dataris_application_gold"] = application_gold_dag
 
 
+def execute_application_pipeline(**context: Any) -> dict[str, Any]:
+    """Drive persisted ready nodes for one application pipeline run."""
+    from dataris_api.pipelines import execute_node, refresh_readiness
+
+    from dataris.configuration import load_yaml
+    from dataris.database import DatabaseSettings, create_postgres_engine
+
+    run_id = UUID(context["dag_run"].conf["pipeline_run_id"])
+    database_configuration = load_yaml(os.environ["DATARIS_DATABASE_CONFIG"])
+    database = create_postgres_engine(
+        DatabaseSettings.from_mapping(database_configuration["database"])
+    )
+    try:
+        while True:
+            state = refresh_readiness(database.connect, run_id)
+            if state["status"] in {"succeeded", "failed", "cancelled"}:
+                if state["status"] != "succeeded":
+                    raise AirflowException(
+                        "Application pipeline reached a non-success terminal state"
+                    )
+                return {"pipeline_run_id": str(run_id), "status": state["status"]}
+            with database.connect() as connection:
+                from dataris_api.identity import pipeline_run_nodes
+                from sqlalchemy import select
+
+                ready = (
+                    connection.execute(
+                        select(pipeline_run_nodes.c.node_id)
+                        .where(
+                            pipeline_run_nodes.c.run_id == run_id,
+                            pipeline_run_nodes.c.status == "queued",
+                        )
+                        .order_by(pipeline_run_nodes.c.node_id)
+                    )
+                    .scalars()
+                    .all()
+                )
+            if not ready:
+                raise AirflowException("Application pipeline has no ready node and is not terminal")
+            for node_id in ready:
+                execute_node(database.connect, run_id, node_id)
+    finally:
+        database.dispose()
+
+
+with DAG(
+    dag_id="dataris_application_pipeline",
+    description="Execute persisted project pipeline nodes through managed processing workers",
+    schedule=None,
+    start_date=__import__("datetime").datetime(2026, 1, 1),
+    catchup=False,
+    max_active_runs=8,
+    default_args={"retries": 0, "execution_timeout": timedelta(seconds=7200)},
+    tags=["dataris", "application", "pipeline"],
+) as application_pipeline_dag:
+    PythonOperator(
+        task_id="execute_registered_pipeline",
+        python_callable=execute_application_pipeline,
+        pool="dataris_application",
+        pool_slots=1,
+    )
+globals()["dataris_application_pipeline"] = application_pipeline_dag
+
+
 def _execute_product_operation(kind: str, **context: Any) -> dict[str, Any]:
     """Adapt an explicit Airflow product run to the fenced application worker."""
     from dataris.configuration import load_yaml

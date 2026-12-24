@@ -73,6 +73,16 @@ def pipeline_client():
         request.state, "session", {"user_id": actor}
     )
     app.state.csrf_valid = lambda request, session: True
+    app.state.settings = type(
+        "Settings",
+        (),
+        {
+            "airflow_api_origin": "http://airflow-api-server:8080",
+            "airflow_username": "admin",
+            "airflow_password_file": None,
+        },
+    )()
+    app.state.pipeline_dispatch = lambda dag_run_id, run_id: None
     from dataris_api.pipelines import router
 
     app.include_router(router)
@@ -204,6 +214,7 @@ def test_pipeline_api_revision_archive_validation_planning_and_run_persistence(
     assert client.post(f"{base}/plan", json=definition).json()["stages"] == [["source"]]
     run = client.post(f"{base}/{pipeline_id}/runs", json={"submission_key": "once"})
     assert run.status_code == 202
+    assert run.json()["dispatch"] == "submitted"
     detail = client.get(
         f"/api/v1/workspaces/{workspace}/projects/{project}/pipeline-runs/{run.json()['id']}"
     )

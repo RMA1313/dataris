@@ -85,7 +85,7 @@ def test_openapi_describes_named_system_status_properties_only() -> None:
 
 def test_validation_error_runtime_matches_openapi_contract() -> None:
     with TestClient(create_app(ApplicationSettings(None), readiness_probe=Probe())) as client:
-        response = client.get("/api/v1/auth/me")
+        client.get("/api/v1/auth/me")
         document = client.get("/openapi.json").json()
 
     response_schema = document["paths"]["/api/v1/auth/login"]["get"]["responses"]["422"]
@@ -191,6 +191,19 @@ def test_oidc_metadata_keeps_browser_login_public_and_backchannel_internal(monke
 def test_development_issuer_rejects_non_loopback_http(monkeypatch) -> None:
     monkeypatch.setenv("DATARIS_OIDC_ISSUER", "http://identity.example/realms/dataris")
     monkeypatch.setenv("DATARIS_SESSION_SECRET", "x" * 48)
+    monkeypatch.setenv("DATARIS_COOKIE_SECURE", "false")
+    with pytest.raises(ApplicationConfigurationError):
+        ApplicationSettings.from_environment()
+
+
+def test_production_oidc_requires_https_callback_and_secure_cookie(monkeypatch) -> None:
+    monkeypatch.setenv("DATARIS_OIDC_ISSUER", "https://identity.example/realms/dataris")
+    monkeypatch.setenv("DATARIS_SESSION_SECRET", "s" * 48)
+    monkeypatch.setenv("DATARIS_OIDC_REDIRECT_URI", "https://data.example/api/v1/auth/callback")
+    monkeypatch.setenv("DATARIS_WEB_ORIGIN", "https://data.example")
+    monkeypatch.setenv("DATARIS_COOKIE_SECURE", "true")
+    assert ApplicationSettings.from_environment().cookie_secure
+
     monkeypatch.setenv("DATARIS_COOKIE_SECURE", "false")
     with pytest.raises(ApplicationConfigurationError):
         ApplicationSettings.from_environment()

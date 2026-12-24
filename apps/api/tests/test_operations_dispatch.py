@@ -58,6 +58,32 @@ def test_attempt_dag_run_id_is_stable_and_distinct_per_attempt() -> None:
         operations._attempt_dag_run_id(operation_id, 0)
 
 
+def test_pipeline_airflow_identity_is_fixed_to_persisted_run() -> None:
+    run_id = UUID("0c27ab6b-53b7-4299-b885-26f537ec644b")
+    calls = []
+
+    def submit(request, *, dag_id, dag_run_id, conf):
+        calls.append((dag_id, dag_run_id, conf))
+
+    original = operations._airflow_submit_payload
+    operations._airflow_submit_payload = submit
+    try:
+        operations._airflow_submit_pipeline(
+            cast("FastAPIRequest", SimpleNamespace()),
+            f"dataris_pipeline_{run_id.hex}",
+            run_id,
+        )
+    finally:
+        operations._airflow_submit_payload = original
+    assert calls == [
+        (
+            "dataris_application_pipeline",
+            f"dataris_pipeline_{run_id.hex}",
+            {"pipeline_run_id": str(run_id)},
+        )
+    ]
+
+
 def test_unknown_application_operation_kind_is_rejected_without_bronze_fallback() -> None:
     assert operations._operation_dag_id("gold") == "dataris_application_gold"
     assert operations._operation_dag_id("bronze") == "dataris_application_bronze"

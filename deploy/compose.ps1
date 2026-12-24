@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true, Position = 0)]
     [ValidateSet(
-        'setup', 'start', 'start-retained', 'validate-config', 'stop', 'status', 'ready', 'logs',
+        'setup', 'start', 'start-retained', 'validate-config', 'validate-ingress-config', 'start-ingress', 'stop-ingress', 'stop', 'status', 'ready', 'logs',
         'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry',
         'recreate-airflow', 'recreate-application', 'backup', 'verify-backup',
         'doctor', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification'
@@ -452,6 +452,36 @@ switch ($Action) {
     }
     'validate-config' {
         Invoke-DeploymentCompose -ComposeArguments @('config', '--quiet')
+    }
+    'validate-ingress-config' {
+        $PublicOrigin = Get-DeploymentValue -Name 'DATARIS_PUBLIC_ORIGIN'
+        $Issuer = Get-DeploymentValue -Name 'DATARIS_OIDC_ISSUER'
+        $Redirect = Get-DeploymentValue -Name 'DATARIS_OIDC_REDIRECT_URI'
+        $WebOrigin = Get-DeploymentValue -Name 'DATARIS_WEB_ORIGIN'
+        $AllowedOrigins = Get-DeploymentValue -Name 'DATARIS_ALLOWED_ORIGINS'
+        foreach ($Pair in @(@('DATARIS_PUBLIC_ORIGIN', $PublicOrigin), @('DATARIS_OIDC_ISSUER', $Issuer), @('DATARIS_OIDC_REDIRECT_URI', $Redirect), @('DATARIS_WEB_ORIGIN', $WebOrigin))) { if (-not $Pair[1] -or -not $Pair[1].StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) { throw "Ingress mode requires $($Pair[0]) to use HTTPS." } }
+        foreach ($Origin in $AllowedOrigins.Split(',')) { if (-not $Origin.Trim().StartsWith('https://', [StringComparison]::OrdinalIgnoreCase)) { throw 'Ingress mode requires every DATARIS_ALLOWED_ORIGINS entry to use HTTPS.' } }
+        if ((Get-DeploymentValue -Name 'DATARIS_COOKIE_SECURE') -ne 'true') { throw 'Ingress mode requires DATARIS_COOKIE_SECURE=true.' }
+        $BindAddress = Get-DeploymentValue -Name 'DATARIS_BIND_ADDRESS'
+        if ($BindAddress -and $BindAddress -notin @('127.0.0.1', '::1', 'localhost')) { throw 'Ingress mode must not publish backend service ports on a public interface.' }
+        $IngressBindAddress = Get-DeploymentValue -Name 'DATARIS_INGRESS_BIND_ADDRESS'
+        if ($IngressBindAddress -and $IngressBindAddress -notin @('127.0.0.1', '::1', 'localhost')) { throw 'This supported single-host profile requires a loopback ingress binding.' }
+        foreach ($Name in @('DATARIS_TLS_CERTIFICATE', 'DATARIS_TLS_PRIVATE_KEY')) {
+            $Path = Get-DeploymentValue -Name $Name
+            if (-not $Path -or $Path -match '^replace-') { throw "Ingress mode requires $Name to reference an operator-managed TLS file." }
+            $Resolved = [System.IO.Path]::GetFullPath($Path, $RepositoryRoot)
+            if (-not (Test-Path -LiteralPath $Resolved -PathType Leaf)) { throw "$Name does not reference a readable file." }
+        }
+        if ((Get-DeploymentValue -Name 'DATARIS_KEYCLOAK_ADMIN_PASSWORD') -match '^replace-' -or (Get-DeploymentValue -Name 'DATARIS_SESSION_SECRET').Length -lt 32) { throw 'Ingress mode requires initialized strong identity and session secrets.' }
+        Invoke-DeploymentCompose -ComposeArguments @('config', '--quiet')
+    }
+    'start-ingress' {
+        & $PSCommandPath validate-ingress-config
+        if ($LASTEXITCODE -ne 0) { throw 'Hardened ingress configuration validation failed.' }
+        Invoke-DeploymentCompose -ComposeArguments @('--profile', 'ingress', 'up', '-d', '--wait', '--wait-timeout', '60', 'ingress')
+    }
+    'stop-ingress' {
+        Invoke-DeploymentCompose -ComposeArguments @('--profile', 'ingress', 'stop', 'ingress')
     }
     'stop' {
         Invoke-DeploymentCompose -ComposeArguments @('stop')

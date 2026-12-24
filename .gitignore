@@ -67,3 +67,6 @@ airflow/.identity/
 .DS_Store
 Thumbs.db
 docs/evidence/
+!docs/evidence/
+docs/evidence/*
+!docs/evidence/dtr-121-*.json

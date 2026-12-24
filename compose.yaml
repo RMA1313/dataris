@@ -128,6 +128,37 @@ services:
       start_period: 10s
     logging: *container-logging
 
+  ingress:
+    image: nginx:1.28.1-alpine@sha256:5c2fdf6e0128fa01c93f1bbf03b09d418b765e29958f2115a8bfbb1bf742b317
+    profiles: ["ingress"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/var/cache/nginx, /var/run]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    ports:
+      - "${DATARIS_INGRESS_BIND_ADDRESS:-127.0.0.1}:${DATARIS_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${DATARIS_TLS_CERTIFICATE:-./.local-certificates/server.crt}
+        target: /etc/nginx/tls/server.crt
+        read_only: true
+      - type: bind
+        source: ${DATARIS_TLS_PRIVATE_KEY:-./.local-certificates/server.key}
+        target: /etc/nginx/tls/server.key
+        read_only: true
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "https://127.0.0.1:8443/healthz", "--no-check-certificate"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging: *container-logging
+
   dataris:
     image: dataris:${DATARIS_IMAGE_TAG:-0.1.0}
     build:

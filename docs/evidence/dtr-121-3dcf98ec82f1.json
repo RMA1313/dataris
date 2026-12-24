@@ -1,0 +1,17 @@
+{
+  "executed_scenarios": [
+    "managed-silver"
+  ],
+  "execution_id": "3dcf98ec82f14c94a2484614982b886c",
+  "failed_scenarios": {},
+  "missing_scenarios": [],
+  "passed_scenarios": [
+    "managed-silver"
+  ],
+  "project": "dataris-verify-3dcf98ec82f1",
+  "requested_scenarios": [
+    "managed-silver"
+  ],
+  "result": 0,
+  "scenario_details": {}
+}

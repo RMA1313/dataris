@@ -23,6 +23,13 @@ static:
     - uv run --locked --group test ruff check .
     - uv run --locked --group test ruff format --check .
     - uv run --locked --group test pyright
+security:
+  stage: validate
+  script:
+    - uv export --locked --no-dev --format requirements-txt --output-file /tmp/dataris-requirements.txt
+    - uv run --locked --with pip-audit==2.9.0 --no-project pip-audit --strict /tmp/dataris-requirements.txt
+    - npm --prefix apps/web audit --omit=dev --audit-level=high
+  allow_failure: false
 web:
   stage: validate
   image: node:24.18.0-bookworm-slim
@@ -62,6 +69,24 @@ package:
   script:
     - uv build
     - uv run --no-project --python 3.12 --with dist/dataris-0.1.0-py3-none-any.whl python -c "import dataris; from dataris.cli import create_parser; create_parser()"
+container_build:
+  stage: package
+  image: quay.io/buildah/stable:v1.42.2
+  before_script: []
+  variables:
+    STORAGE_DRIVER: vfs
+    BUILDAH_FORMAT: oci
+  script:
+    - mkdir -p .cache/ci-images
+    - buildah bud --storage-driver vfs --format oci --layers=false --tag dataris-ci:$CI_COMMIT_SHA --file Dockerfile .
+    - buildah push --storage-driver vfs dataris-ci:$CI_COMMIT_SHA oci-archive:$CI_PROJECT_DIR/.cache/ci-images/dataris.tar
+    - buildah bud --storage-driver vfs --format oci --layers=false --tag dataris-api-ci:$CI_COMMIT_SHA --file apps/api/Dockerfile .
+    - buildah push --storage-driver vfs dataris-api-ci:$CI_COMMIT_SHA oci-archive:$CI_PROJECT_DIR/.cache/ci-images/dataris-api.tar
+    - buildah bud --storage-driver vfs --format oci --layers=false --tag dataris-airflow-ci:$CI_COMMIT_SHA --file airflow/Dockerfile .
+    - buildah push --storage-driver vfs dataris-airflow-ci:$CI_COMMIT_SHA oci-archive:$CI_PROJECT_DIR/.cache/ci-images/dataris-airflow.tar
+  artifacts:
+    paths: [.cache/ci-images/]
+    expire_in: 1 day
 airflow_dag:
   stage: airflow
   script:
@@ -79,3 +104,14 @@ full:
     - DATARIS_RCLONE=/usr/local/bin/rclone uv run --locked --group test python scripts/verify.py full
   rules:
     - if: '$CI_COMMIT_TAG'
+container_scan:
+  stage: package
+  image: aquasec/trivy:0.69.3
+  before_script: []
+  script:
+    - trivy image --input .cache/ci-images/dataris.tar --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
+    - trivy image --input .cache/ci-images/dataris-api.tar --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
+    - trivy image --input .cache/ci-images/dataris-airflow.tar --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
+  needs:
+    - job: container_build
+      artifacts: true

@@ -21,7 +21,11 @@ This roadmap guides sequential backend implementation on the existing `backend` 
 
 ## Baseline and blockers
 
-The development baseline is READY. DTR-101, DTR-102 and DTR-103 are DONE. DTR-101 isolated runtime evidence now includes durable URL transfer recovery and stale-owner fencing followed by valid-owner recovery, alongside URL/API/crawl, retry, cancellation, duplicate replay, and quota settlement. DTR-121 remains IN_PROGRESS pending its separate managed processing acceptance. DTR-104, DTR-136, and DTR-105 remain dependency-ready.
+The development baseline is READY. DTR-101, DTR-102 and DTR-103 are DONE. DTR-101 isolated runtime evidence now includes durable URL transfer recovery and stale-owner fencing followed by valid-owner recovery, alongside URL/API/crawl, retry, cancellation, duplicate replay, and quota settlement. DTR-121 has retained isolated Airflow and physical-output evidence for managed Bronze and Silver; Gold worker persistence/union and processing failure cleanup have focused PostgreSQL evidence. DTR-121 remains IN_PROGRESS pending managed Gold Airflow, pipeline dispatch/chain, and processing-specific ownership recovery acceptance. DTR-104, DTR-136, and DTR-105 remain dependency-ready.
+
+## Active backend execution
+
+DTR-133 local deployment and CI changes are implemented, but its official supported-runner acceptance remains pending actual GitLab runner execution; do not mark it DONE from local checks. DTR-121 is the active backend task: its DTR-101 and DTR-103 dependencies are DONE, and managed Bronze/Silver output persistence is accepted in retained isolated Airflow evidence. Resume at managed Gold API/Airflow output verification, then implement durable pipeline dispatch through the existing Airflow integration and verify a real chain, retry, cancellation, and ownership recovery. Do not repeat accepted Bronze/Silver or DTR-101 acquisition scenarios.
 
 ## Initial execution queue
 

@@ -74,7 +74,16 @@ def execute_managed_silver(
         asset_id = operation["input_asset_id"]
         output_storage_id = operation["output_storage_id"]
         stored_configuration = dict(operation["request_configuration"])
-        configuration = dict(stored_configuration.get("configuration", stored_configuration))
+        nested_configuration = stored_configuration.get("configuration")
+        configuration = (
+            dict(nested_configuration)
+            if isinstance(nested_configuration, dict)
+            else {
+                key: value
+                for key, value in stored_configuration.items()
+                if key not in {"input_asset_id", "input_sha256", "reference_asset_ids"}
+            }
+        )
 
     try:
         result = execute_silver(

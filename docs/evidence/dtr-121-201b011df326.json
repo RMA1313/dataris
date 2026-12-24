@@ -1,0 +1,28 @@
+{
+  "executed_scenarios": [
+    "managed-bronze"
+  ],
+  "execution_id": "201b011df3264dc3835ae95092753fc5",
+  "failed_scenarios": {},
+  "missing_scenarios": [],
+  "passed_scenarios": [
+    "managed-bronze"
+  ],
+  "project": "dataris-verify-201b011df326",
+  "requested_scenarios": [
+    "managed-bronze"
+  ],
+  "result": 0,
+  "scenario_details": {
+    "managed-bronze": {
+      "byte_size": 7440,
+      "input_sha256": "b6cab6b7fad7539e91afc2b173c32caddbf5aa1dea2f5a38e40d401deccf9d8a",
+      "operation_id": "9f805f47-5f8f-445d-a6d4-ec2a1706d95c",
+      "output_asset_id": "8310c797-5f2e-4ebd-bc01-3d42f7f75463",
+      "output_path": "bronze/aeb9cb66-b15d-4514-9572-a8e0f4383d9b.json",
+      "processing_execution_id": "aeb9cb66-b15d-4514-9572-a8e0f4383d9b",
+      "quota_state": "committed",
+      "sha256": "8908a99bc04fd929603d41f9afe5bb140577befbbe795c35c059ed6beff8a08c"
+    }
+  }
+}

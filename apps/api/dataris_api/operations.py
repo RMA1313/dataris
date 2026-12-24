@@ -813,6 +813,18 @@ def _operation_dag_id(kind: str) -> str:
         raise ValueError(f"Unsupported application operation kind: {kind}") from error
 
 
+def _airflow_submit_pipeline(request: Request, dag_run_id: str, run_id: UUID) -> None:
+    """Submit a durable pipeline run to the fixed application pipeline DAG."""
+    if dag_run_id != f"dataris_pipeline_{run_id.hex}":
+        raise ValueError("Airflow pipeline identity does not match the application run")
+    _airflow_submit_payload(
+        request,
+        dag_id="dataris_application_pipeline",
+        dag_run_id=dag_run_id,
+        conf={"pipeline_run_id": str(run_id)},
+    )
+
+
 def _acquisition_configuration_fingerprint(
     kind: str, endpoint: str, source_id: UUID, dataset_id: UUID, configuration: dict
 ) -> str:
@@ -1339,8 +1351,16 @@ def _airflow_submit(
 ) -> None:
     if dag_run_id != _attempt_dag_run_id(operation_id, attempt):
         raise ValueError("Airflow run identity does not match the application attempt")
+    _airflow_submit_payload(
+        request,
+        dag_id=_operation_dag_id(kind),
+        dag_run_id=dag_run_id,
+        conf={"operation_id": str(operation_id), "attempt": attempt},
+    )
+
+
+def _airflow_submit_payload(request: Request, *, dag_id: str, dag_run_id: str, conf: dict) -> None:
     settings = request.app.state.settings
-    dag_id = _operation_dag_id(kind)
     if not (
         settings.airflow_api_origin and settings.airflow_username and settings.airflow_password_file
     ):
@@ -1371,7 +1391,7 @@ def _airflow_submit(
         {
             "dag_run_id": dag_run_id,
             "logical_date": datetime.now(UTC).isoformat(),
-            "conf": {"operation_id": str(operation_id), "attempt": attempt},
+            "conf": conf,
         }
     ).encode()
     request_message = urllib.request.Request(  # noqa: S310 - fixed internal Airflow origin above
@@ -1395,8 +1415,7 @@ def _airflow_submit(
                 existing_run = json.loads(response.read())
             if (
                 existing_run.get("dag_run_id") == dag_run_id
-                and existing_run.get("conf")
-                == {"operation_id": str(operation_id), "attempt": attempt}
+                and existing_run.get("conf") == conf
                 and existing_run.get("state") in {"queued", "running"}
             ):
                 return

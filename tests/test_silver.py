@@ -256,7 +256,12 @@ def test_managed_silver_worker_executes_persisted_operation(tmp_path: Path, monk
                 output_storage_id=output_storage_id,
                 recipe_id=recipe_id,
                 recipe_revision=1,
-                request_configuration=configuration,
+                request_configuration={
+                    **configuration,
+                    "input_asset_id": str(registered.id),
+                    "input_sha256": registered.integrity["observed_sha256"],
+                    "reference_asset_ids": [],
+                },
                 configuration_fingerprint=recipe_fingerprint,
                 airflow_run_id=f"dataris_{operation_id.hex}_attempt_1",
                 status="queued",
