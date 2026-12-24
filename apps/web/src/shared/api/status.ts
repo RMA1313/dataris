@@ -1,29 +1,22 @@
-export interface SystemStatus {
-  application: {
-    status: 'available' | 'degraded'
-    version: string
-  }
-  engine: {
-    version: string
-    runtime: string
-  }
-  database: {
-    status: 'ready' | 'unavailable'
-  }
-  capabilities: {
-    identity_provider: 'configuration_required' | 'configured'
-    project_data_api: boolean
-    registry_api: boolean
-  }
+import type { components } from '../../api/schema'
+import { apiRequest, isRecord } from './http'
+
+export type SystemStatus = components['schemas']['SystemStatusResponse']
+
+function isSystemStatus(value: unknown): value is SystemStatus {
+  return (
+    isRecord(value) &&
+    isRecord(value.application) &&
+    isRecord(value.engine) &&
+    isRecord(value.database) &&
+    isRecord(value.capabilities)
+  )
 }
 
 export async function fetchSystemStatus(signal?: AbortSignal): Promise<SystemStatus> {
-  const response = await fetch('/api/v1/status', {
-    headers: { Accept: 'application/json' },
+  return apiRequest<SystemStatus>('/status', {
     signal,
+    validate: isSystemStatus,
   })
-  if (!response.ok) {
-    throw new Error(`Status request failed (${response.status})`)
-  }
-  return (await response.json()) as SystemStatus
 }
+
