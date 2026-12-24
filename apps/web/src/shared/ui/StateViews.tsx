@@ -79,3 +79,49 @@ export function ErrorNotice({
     </div>
   )
 }
+
+export function PermissionDeniedState({
+  title,
+  description,
+  action,
+  className,
+}: {
+  title?: ReactNode
+  description?: ReactNode
+  action?: ReactNode
+  className?: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className={cn('home-empty-plate state-denied', className)} role="alert">
+      <div className="home-empty-body">
+        <p className="home-empty-title">{title ?? t('states.forbiddenTitle')}</p>
+        <p className="home-empty-copy">{description ?? t('states.forbiddenDescription')}</p>
+      </div>
+      {action}
+    </div>
+  )
+}
+
+export function UnavailableState({
+  title,
+  description,
+  action,
+  className,
+}: {
+  title?: ReactNode
+  description?: ReactNode
+  action?: ReactNode
+  className?: string
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className={cn('home-empty-plate state-unavailable', className)} role="status">
+      <div className="home-empty-body">
+        <p className="home-empty-title">{title ?? t('states.unavailableTitle')}</p>
+        <p className="home-empty-copy">{description ?? t('states.unavailableDescription')}</p>
+      </div>
+      {action}
+    </div>
+  )
+}

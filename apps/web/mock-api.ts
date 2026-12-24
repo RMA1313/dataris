@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
+import { PreviewSimulationEngine } from './src/preview/engine.ts'
+import type { ScenarioKey } from './src/preview/domain/types.ts'
 
 interface MockWorkspace {
   id: string
@@ -344,6 +346,30 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
 
 export function createMockApiHandler() {
   const state = createSeedState()
+  const sim = new PreviewSimulationEngine()
+
+  function isLegacyDefaultWs(id: string) {
+    return id === DEFAULT_WORKSPACE_ID
+  }
+
+  function mapSimWorkspace(w: { id: string; name: string; description: string | null; status: string }): MockWorkspace {
+    return {
+      id: w.id,
+      name: w.name,
+      description: w.description,
+      status: w.status,
+    }
+  }
+
+  function mapSimProject(p: { id: string; workspaceId: string; name: string; description: string; executionStatus: string }): MockProject {
+    return {
+      id: p.id,
+      workspace_id: p.workspaceId,
+      name: p.name,
+      description: p.description,
+      status: p.executionStatus === 'completed' ? 'completed' : p.executionStatus === 'paused' ? 'paused' : 'active',
+    }
+  }
 
   return async function handleMockApiRequest(
     req: IncomingMessage,
@@ -358,6 +384,198 @@ export function createMockApiHandler() {
     const url = new URL(rawUrl, 'http://localhost:3000')
     const pathname = url.pathname
     const method = (req.method ?? 'GET').toUpperCase()
+
+    // Preview-only simulation control namespace (never called in Connected Mode)
+    if (pathname === '/api/v1/_preview/state' && method === 'GET') {
+      sendJson(res, 200, sim.getControlState())
+      return
+    }
+    if (pathname === '/api/v1/_preview/persona' && method === 'POST') {
+      const body = await readBody(req)
+      const userId = typeof body.userId === 'string' ? body.userId : ''
+      const result = sim.switchPersona(userId)
+      if (!result.ok) {
+        sendJson(res, result.status, errorEnvelope('not_found', result.error ?? 'Persona not found'))
+        return
+      }
+      sendJson(res, 200, sim.getControlState())
+      return
+    }
+    if (pathname === '/api/v1/_preview/scenario' && method === 'POST') {
+      const body = await readBody(req)
+      const scenario = typeof body.scenario === 'string' ? (body.scenario as ScenarioKey) : ('default' as ScenarioKey)
+      const result = sim.switchScenario(scenario)
+      if (!result.ok) {
+        sendJson(res, result.status, errorEnvelope('invalid_request', result.error ?? 'Invalid scenario'))
+        return
+      }
+      sendJson(res, 200, sim.getControlState())
+      return
+    }
+    if (pathname === '/api/v1/_preview/reset' && method === 'POST') {
+      sim.reset()
+      sendJson(res, 200, sim.getControlState())
+      return
+    }
+    if (pathname === '/api/v1/_preview/portal' && method === 'GET') {
+      const portal = sim.getCustomerPortalView()
+      if (!portal) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Customer portal view is only available for external personas'))
+        return
+      }
+      sendJson(res, 200, portal)
+      return
+    }
+    if (pathname === '/api/v1/_preview/assets' && method === 'GET') {
+      const ctx = sim.getActiveContext()
+      if (ctx.isExternal || ctx.isInactive) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Internal asset catalog is unavailable for external personas'))
+        return
+      }
+      const q = (url.searchParams.get('q') ?? '').trim()
+      const modality = (url.searchParams.get('modality') ?? '').trim()
+      const items = sim.getScopedAssets({ q }).filter((a) => !modality || a.modality === modality)
+      sendJson(res, 200, {
+        items: items.map((a) => ({
+          id: a.id,
+          name: a.name,
+          description: a.description,
+          modality: a.modality,
+          lifecycle_stage: a.lifecycleStage,
+          freshness_status: a.freshnessStatus,
+          quality_status: a.qualityStatus,
+          reuse_status: a.reuseStatus,
+          workspace_id: a.workspaceId,
+          project_ids: a.projectIds,
+          metadata_complete: a.metadataComplete,
+          logical_size_bytes: a.logicalSizeBytes,
+          updated_at: a.updatedAt,
+        })),
+        total: items.length,
+      })
+      return
+    }
+    if (pathname === '/api/v1/_preview/sources' && method === 'GET') {
+      const ctx = sim.getActiveContext()
+      if (ctx.isExternal || ctx.isInactive) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Source atlas is unavailable for external personas'))
+        return
+      }
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const world = sim.getState().world
+      const pubMap = new Map(world.publishers.map((p) => [p.id, p.name]))
+      const list = sim.getState().activeScenario === 'new_organization'
+        ? []
+        : world.sources.filter((s) =>
+            !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q) || s.type.toLowerCase().includes(q),
+          )
+      sendJson(res, 200, {
+        items: list.map((s) => ({
+          id: s.id,
+          name: s.name,
+          description: s.description,
+          publisher_name: pubMap.get(s.publisherId) ?? '',
+          type: s.type,
+          status: s.status,
+          access_method: s.accessMethod,
+          update_cadence: s.updateCadence,
+          output_asset_count: s.outputAssetIds.length,
+          last_fetched_at: s.lastFetchedAt,
+          schema_changed_at: s.schemaChangedAt,
+        })),
+        total: list.length,
+      })
+      return
+    }
+    if (pathname === '/api/v1/_preview/projects' && method === 'GET') {
+      const ctx = sim.getActiveContext()
+      if (ctx.isInactive) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Access denied'))
+        return
+      }
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+      const world = sim.getState().world
+      const wsMap = new Map(world.workspaces.map((w) => [w.id, w.name]))
+      const items = sim.getScopedProjects().filter((p) =>
+        !q || p.name.toLowerCase().includes(q) || p.description.toLowerCase().includes(q),
+      )
+      sendJson(res, 200, {
+        items: items.map((p) => {
+          const tasks = world.tasks.filter((t) => t.projectId === p.id && t.status !== 'cancelled')
+          const totalW = tasks.reduce((s, t) => s + Math.max(t.weight, 1), 0)
+          const doneW = tasks.filter((t) => t.status === 'completed').reduce((s, t) => s + Math.max(t.weight, 1), 0)
+          return {
+            id: p.id,
+            workspace_id: p.workspaceId,
+            workspace_name: wsMap.get(p.workspaceId) ?? '',
+            name: p.name,
+            description: p.description,
+            type: p.type,
+            phase: p.phase,
+            execution_status: p.executionStatus,
+            schedule_status: p.scheduleStatus,
+            acceptance_status: p.acceptanceStatus,
+            execution_progress: totalW > 0 ? Math.round((doneW / totalW) * 100) : null,
+            asset_count: p.assetIds.length,
+            target_end_at: p.targetEndAt,
+          }
+        }),
+        total: items.length,
+      })
+      return
+    }
+    if (pathname === '/api/v1/_preview/tasks' && method === 'GET') {
+      const ctx = sim.getActiveContext()
+      if (ctx.isExternal || ctx.isInactive) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Internal tasks are unavailable for external personas'))
+        return
+      }
+      const world = sim.getState().world
+      const projMap = new Map(world.projects.map((p) => [p.id, p]))
+      const visibleProjIds = new Set(sim.getScopedProjects().map((p) => p.id))
+      const mine = world.tasks.filter((t) =>
+        visibleProjIds.has(t.projectId) &&
+        (ctx.isOrgAdmin ? t.status !== 'completed' && t.status !== 'cancelled' : t.assigneeIds.includes(ctx.user.id)),
+      )
+      sendJson(res, 200, {
+        items: mine.slice(0, 60).map((t) => {
+          const p = projMap.get(t.projectId)
+          return {
+            id: t.id,
+            title: t.title,
+            project_id: t.projectId,
+            workspace_id: p?.workspaceId ?? '',
+            project_name: p?.name ?? '',
+            status: t.status,
+            priority: t.priority,
+            due_at: t.dueAt,
+          }
+        }),
+        total: mine.length,
+      })
+      return
+    }
+
+    // Apply non-destructive scenario overlays (latency / transient error / 403)
+    const activeScenario = sim.getScenario()
+    if (activeScenario.latencyMs && pathname !== '/api/v1/status' && pathname !== '/api/v1/auth/me') {
+      await new Promise((r) => setTimeout(r, activeScenario.latencyMs))
+    }
+    if (
+      activeScenario.forceHttpStatus &&
+      pathname !== '/api/v1/status' &&
+      !pathname.startsWith('/api/v1/auth/')
+    ) {
+      sendJson(
+        res,
+        activeScenario.forceHttpStatus,
+        errorEnvelope(
+          activeScenario.forceHttpStatus === 403 ? 'forbidden' : 'service_unavailable',
+          activeScenario.forceErrorMessage ?? 'Simulated scenario error',
+        ),
+      )
+      return
+    }
 
     // Status (matches SystemStatusResponse)
     if (pathname === '/api/v1/status' && method === 'GET') {
@@ -376,7 +594,25 @@ export function createMockApiHandler() {
 
     // Identity endpoints (match IdentityResponse, AuthorizationProbeResponse, LogoutResponse)
     if (pathname === '/api/v1/auth/me' && method === 'GET') {
-      sendJson(res, 200, PREVIEW_USER, {
+      const ctx = sim.getActiveContext()
+      const userPayload = ctx.user.id === 'usr-01' && sim.getState().activeScenario === 'default'
+        ? {
+            id: ctx.user.id,
+            display_name: ctx.user.displayName,
+            email: ctx.user.email,
+            email_verified: false,
+            experience_profile: ctx.experienceProfile,
+            audience: ctx.isExternal ? 'external' : 'internal',
+          }
+        : {
+            id: ctx.user.id,
+            display_name: ctx.user.displayName,
+            email: ctx.user.email,
+            email_verified: false,
+            experience_profile: ctx.experienceProfile,
+            audience: ctx.isExternal ? 'external' : 'internal',
+          }
+      sendJson(res, 200, userPayload, {
         'Set-Cookie': 'dataris_csrf=preview-csrf; Path=/; SameSite=Lax',
       })
       return
@@ -400,17 +636,37 @@ export function createMockApiHandler() {
       return
     }
     if (pathname === '/api/v1/auth/protected' && method === 'GET') {
-      sendJson(res, 200, { authorized: true })
+      const ctx = sim.getActiveContext()
+      sendJson(res, 200, { authorized: !ctx.isInactive })
       return
     }
     if (pathname === '/api/v1/members/candidates' && method === 'GET') {
-      sendJson(res, 200, { items: [PREVIEW_USER] })
+      const ctx = sim.getActiveContext()
+      if (ctx.isExternal) {
+        sendJson(res, 200, { items: [] })
+        return
+      }
+      sendJson(res, 200, {
+        items: sim.getState().world.internalUsers
+          .filter((u) => u.active)
+          .map((u) => ({
+            id: u.id,
+            display_name: u.displayName,
+            email: u.email,
+            email_verified: false,
+          })),
+      })
       return
     }
 
     // Workspaces collection
     if (pathname === '/api/v1/workspaces') {
+      const ctx = sim.getActiveContext()
       if (method === 'POST') {
+        if (ctx.isInactive || ctx.isExternal || ctx.isReadOnly) {
+          sendJson(res, 403, errorEnvelope('forbidden', 'Current preview persona cannot create workspaces'))
+          return
+        }
         const body = await readBody(req)
         const name = typeof body.name === 'string' ? body.name.trim() : ''
         if (!name) {
@@ -428,7 +684,15 @@ export function createMockApiHandler() {
         return
       }
       if (method === 'GET') {
-        sendJson(res, 200, { items: state.workspaces })
+        if (ctx.isExternal || ctx.isInactive) {
+          sendJson(res, 200, { items: [] })
+          return
+        }
+        const simItems = sim.getScopedWorkspaces().map(mapSimWorkspace)
+        const items = sim.getState().activeScenario === 'new_organization'
+          ? []
+          : [...simItems, ...state.workspaces.filter((w) => !isLegacyDefaultWs(w.id))]
+        sendJson(res, 200, { items })
         return
       }
     }
@@ -438,9 +702,16 @@ export function createMockApiHandler() {
     if (wsMatch) {
       const workspaceId = wsMatch[1]
       const rest = wsMatch[2] || ''
-      const workspace = state.workspaces.find((w) => w.id === workspaceId)
+      const ctx = sim.getActiveContext()
+      const legacyWs = state.workspaces.find((w) => w.id === workspaceId)
+      const simWs = sim.getScopedWorkspaces().find((w) => w.id === workspaceId)
+      const workspace = simWs ? mapSimWorkspace(simWs) : legacyWs
       if (!workspace) {
         sendJson(res, 404, errorEnvelope('not_found', 'Resource not found'))
+        return
+      }
+      if (!isLegacyDefaultWs(workspaceId) && (ctx.isExternal || ctx.isInactive)) {
+        sendJson(res, 403, errorEnvelope('forbidden', 'Access denied for active persona'))
         return
       }
 
@@ -449,11 +720,25 @@ export function createMockApiHandler() {
         return
       }
       if (rest === '/permissions' && method === 'GET') {
-        sendJson(res, 200, { permissions: ALL_PERMISSIONS })
+        const perms = isLegacyDefaultWs(workspaceId)
+          ? ALL_PERMISSIONS
+          : sim.getEffectiveWorkspacePermissions()
+        sendJson(res, 200, { permissions: perms })
         return
       }
       if (rest === '/members' && method === 'GET') {
-        sendJson(res, 200, { items: [{ ...PREVIEW_USER, role: 'workspace_admin' }] })
+        const members = isLegacyDefaultWs(workspaceId)
+          ? [{ ...PREVIEW_USER, role: 'workspace_admin' }]
+          : sim.getState().world.internalUsers
+              .filter((u) => u.workspaceIds.includes(workspaceId))
+              .map((u) => ({
+                id: u.id,
+                display_name: u.displayName,
+                email: u.email,
+                email_verified: false,
+                role: u.roles[0] ?? 'member',
+              }))
+        sendJson(res, 200, { items: members })
         return
       }
       if (rest === '/registry-project-candidates' && method === 'GET') {
@@ -466,6 +751,10 @@ export function createMockApiHandler() {
       }
       if (rest === '/projects') {
         if (method === 'POST') {
+          if (ctx.isInactive || ctx.isExternal || ctx.isReadOnly) {
+            sendJson(res, 403, errorEnvelope('forbidden', 'Current preview persona cannot create projects'))
+            return
+          }
           const body = await readBody(req)
           const name = typeof body.name === 'string' ? body.name.trim() : ''
           if (!name) {
@@ -484,8 +773,10 @@ export function createMockApiHandler() {
           return
         }
         if (method === 'GET') {
+          const simProjs = sim.getScopedProjects(workspaceId).map(mapSimProject)
+          const legacyProjs = state.projects.filter((p) => p.workspace_id === workspaceId)
           sendJson(res, 200, {
-            items: state.projects.filter((p) => p.workspace_id === workspaceId),
+            items: isLegacyDefaultWs(workspaceId) ? legacyProjs : [...simProjs, ...legacyProjs],
           })
           return
         }
@@ -496,9 +787,11 @@ export function createMockApiHandler() {
       if (projMatch) {
         const projectId = projMatch[1]
         const projRest = projMatch[2] || ''
-        const project = state.projects.find(
+        const simProject = sim.getScopedProjects(workspaceId).find((p) => p.id === projectId)
+        const legacyProject = state.projects.find(
           (p) => p.id === projectId && p.workspace_id === workspaceId,
         )
+        const project = simProject ? mapSimProject(simProject) : legacyProject
         if (!project) {
           sendJson(res, 404, errorEnvelope('not_found', 'Resource not found'))
           return
@@ -506,6 +799,10 @@ export function createMockApiHandler() {
 
         if (projRest === '') {
           if (method === 'PATCH') {
+            if (ctx.isInactive || ctx.isExternal || ctx.isReadOnly) {
+              sendJson(res, 403, errorEnvelope('forbidden', 'Current preview persona cannot update projects'))
+              return
+            }
             const body = await readBody(req)
             if (typeof body.name === 'string' && body.name.trim()) {
               project.name = body.name.trim()
@@ -520,12 +817,19 @@ export function createMockApiHandler() {
           }
         }
         if (projRest === '/archive' && method === 'POST') {
+          if (ctx.isInactive || ctx.isExternal || ctx.isReadOnly) {
+            sendJson(res, 403, errorEnvelope('forbidden', 'Current preview persona cannot archive projects'))
+            return
+          }
           project.status = 'archived'
           sendJson(res, 200, project)
           return
         }
         if (projRest === '/permissions' && method === 'GET') {
-          sendJson(res, 200, { permissions: ALL_PERMISSIONS })
+          const perms = isLegacyDefaultWs(workspaceId)
+            ? ALL_PERMISSIONS
+            : sim.getEffectiveWorkspacePermissions()
+          sendJson(res, 200, { permissions: perms })
           return
         }
         if (projRest === '/members' && method === 'GET') {
@@ -687,8 +991,27 @@ export function createMockApiHandler() {
           }
           if (method === 'GET' && !entityId) {
             const q = (url.searchParams.get('q') ?? '').toLowerCase()
+            const baseList: MockCatalogEntity[] =
+              kind === 'assets' && !isLegacyDefaultWs(workspaceId)
+                ? sim.getScopedAssets({ projectId }).map((a) => ({
+                    id: a.id,
+                    name: a.name,
+                    original_filename: `${a.id}.${a.modality}`,
+                    description: a.description,
+                    format: a.modality,
+                    media_type: a.modality === 'tabular' ? 'text/csv' : 'application/octet-stream',
+                    byte_size: a.logicalSizeBytes,
+                    metadata: {
+                      modality: a.modality,
+                      lifecycle_stage: a.lifecycleStage,
+                      freshness_status: a.freshnessStatus,
+                      quality_status: a.qualityStatus,
+                      preview_fixture: true,
+                    },
+                  }))
+                : list
             const filtered = q
-              ? list.filter(
+              ? baseList.filter(
                   (item) =>
                     String(item.name ?? item.original_filename ?? '')
                       .toLowerCase()
@@ -697,7 +1020,7 @@ export function createMockApiHandler() {
                       .toLowerCase()
                       .includes(q),
                 )
-              : list
+              : baseList
             sendJson(res, 200, {
               items: filtered,
               total: filtered.length,

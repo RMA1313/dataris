@@ -26,6 +26,10 @@ const PipelinesPage = lazy(() => import('./features/pipelines/PipelinesPage').th
 const ProductsPage = lazy(() => import('./features/products/ProductsPage').then((m) => ({ default: m.ProductsPage })))
 const SchedulesPage = lazy(() => import('./features/catalog/SchedulesPage').then((m) => ({ default: m.SchedulesPage })))
 const AdminPage = lazy(() => import('./features/admin/AdminPage').then((m) => ({ default: m.AdminPage })))
+const GlobalProjectsPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalProjectsPage })))
+const GlobalCatalogPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalCatalogPage })))
+const GlobalSourcesPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalSourcesPage })))
+const MyWorkPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.MyWorkPage })))
 
 function withBoundary(element: ReactNode) {
   return (
@@ -45,6 +49,10 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/overview" replace /> },
       { path: 'overview', element: withBoundary(<StatusPage />) },
+      { path: 'my-work', element: withBoundary(<MyWorkPage />) },
+      { path: 'projects', element: withBoundary(<GlobalProjectsPage />) },
+      { path: 'catalog', element: withBoundary(<GlobalCatalogPage />) },
+      { path: 'sources', element: withBoundary(<GlobalSourcesPage />) },
       { path: '_identity/probe', element: withBoundary(<AuthorizationPage />) },
       { path: 'workspaces', element: withBoundary(<WorkspacePage />) },
       { path: 'workspaces/:workspaceId', element: withBoundary(<WorkspacePage />) },

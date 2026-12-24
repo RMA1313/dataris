@@ -96,7 +96,8 @@ describe('AppShell', () => {
 
   it('renders clean sentence-case section label and active nav indicator without decorative version dot', async () => {
     renderShell('/workspaces')
-    expect(document.querySelector('.nav-section-label')?.textContent).toBe('Workspace')
+    const sectionLabels = Array.from(document.querySelectorAll('.nav-section-label')).map((el) => el.textContent)
+    expect(sectionLabels).toContain('Workspace')
     const workspacesLink = screen.getByRole('link', { name: 'Workspaces' })
     expect(workspacesLink).toHaveClass('active')
     expect(workspacesLink.querySelector('.nav-active-mark')).not.toBeNull()
