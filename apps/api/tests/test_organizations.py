@@ -788,3 +788,143 @@ def test_custom_role_assignment_routes_are_scoped_and_revocable(
             is not None
         )
     client.close()
+
+
+def test_permission_origins_and_read_only_impact_preview(organization_engine: Engine) -> None:
+    now = datetime.now(UTC)
+    actors = {name: uuid.uuid4() for name in ("admin", "one", "two")}
+    with organization_engine.begin() as connection:
+        for name, actor in actors.items():
+            connection.execute(
+                users.insert().values(
+                    id=actor,
+                    issuer="https://id.example",
+                    subject=f"impact-{name}",
+                    display_name=name,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        org_id = _organization(connection, actors["admin"], "impact")
+        _member(connection, actors["admin"], org_id, "Admin")
+        one_membership = _member(connection, actors["one"], org_id, "One")
+        two_membership = _member(connection, actors["two"], org_id, "Two")
+        _seed_admin(connection, actors["admin"], org_id)
+        authority = _role(
+            connection,
+            "impact_authority",
+            ("organization:widgets:read", "organization:widgets:update"),
+            org_id=org_id,
+            delegable=("organization:widgets:read", "organization:widgets:update"),
+        )
+        _assign(connection, actors["admin"], authority, org_id)
+        role_a = _role(
+            connection,
+            "impact_role_a",
+            ("organization:widgets:read", "organization:widgets:update"),
+            org_id=org_id,
+            delegable=("organization:widgets:read", "organization:widgets:update"),
+        )
+        role_b = _role(
+            connection,
+            "impact_role_b",
+            ("organization:widgets:read",),
+            org_id=org_id,
+            delegable=("organization:widgets:read",),
+        )
+        _assign(connection, actors["one"], role_a, org_id)
+        _assign(connection, actors["two"], role_a, org_id)
+        _assign(connection, actors["two"], role_b, org_id)
+    client = _client(organization_engine, {"admin": actors["admin"], "one": actors["one"]})
+    client.cookies.set("actor", "one")
+    own = client.get(
+        f"/api/v1/organizations/{org_id}/members/{one_membership}/effective-permissions"
+    )
+    assert own.status_code == 200, own.text
+    assert (
+        len(
+            [
+                item
+                for item in own.json()["permissions"]
+                if item["permission_code"] == "organization:widgets:read"
+            ][0]["origins"]
+        )
+        == 1
+    )
+    client.cookies.set("actor", "admin")
+    target = client.get(
+        f"/api/v1/organizations/{org_id}/members/{two_membership}/effective-permissions"
+    )
+    assert target.status_code == 200, target.text
+    p = next(
+        item
+        for item in target.json()["permissions"]
+        if item["permission_code"] == "organization:widgets:read"
+    )
+    assert len(p["origins"]) == 2
+    preview = client.post(
+        f"/api/v1/organizations/{org_id}/roles/{role_a}/permission-impact",
+        json={"permission_codes": ["organization:widgets:update"], "revision": 1},
+    )
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    by_user = {row["user_id"]: row for row in body["items"]}
+    assert "organization:widgets:read" in by_user[str(actors["one"])]["lost_permissions"]
+    assert "organization:widgets:read" in by_user[str(actors["two"])]["retained_permissions"]
+    assert body["members_losing"] == 1
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(select(roles.c.revision).where(roles.c.id == role_a)).scalar_one()
+            == 1
+        )
+        assert set(
+            connection.execute(
+                select(permissions.c.name)
+                .join(role_permissions, role_permissions.c.permission_id == permissions.c.id)
+                .where(role_permissions.c.role_id == role_a)
+            ).scalars()
+        ) == {"organization:widgets:read", "organization:widgets:update"}
+    revoke_a = client.delete(
+        f"/api/v1/organizations/{org_id}/members/{two_membership}/role-assignments/{role_a}"
+    )
+    assert revoke_a.status_code == 200, revoke_a.text
+    retained = client.get(
+        f"/api/v1/organizations/{org_id}/members/{two_membership}/effective-permissions"
+    )
+    retained_permission = next(
+        item
+        for item in retained.json()["permissions"]
+        if item["permission_code"] == "organization:widgets:read"
+    )
+    assert len(retained_permission["origins"]) == 1
+    revoke_b = client.delete(
+        f"/api/v1/organizations/{org_id}/members/{two_membership}/role-assignments/{role_b}"
+    )
+    assert revoke_b.status_code == 200, revoke_b.text
+    removed = client.get(
+        f"/api/v1/organizations/{org_id}/members/{two_membership}/effective-permissions"
+    )
+    assert "organization:widgets:read" not in {
+        item["permission_code"] for item in removed.json()["permissions"]
+    }
+    metadata = client.patch(
+        f"/api/v1/organizations/{org_id}/roles/{role_a}/metadata",
+        json={"display_name": "Renamed for display", "description": "Updated", "revision": 1},
+    )
+    assert metadata.status_code == 200, metadata.text
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(assignments.c.id).where(
+                    assignments.c.role_id == role_a,
+                    assignments.c.user_id == actors["one"],
+                    assignments.c.revoked_at.is_(None),
+                )
+            ).first()
+            is not None
+        )
+        assert (
+            connection.execute(select(roles.c.name).where(roles.c.id == role_a)).scalar_one()
+            == "impact_role_a"
+        )
+    client.close()

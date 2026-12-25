@@ -5,13 +5,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, insert, or_, select, update
+from sqlalchemy import and_, func, insert, or_, select, update
 
 from .authorization import (
     allowed,
     applicable_permissions,
     assign_scoped_role,
     assignments,
+    effective_scoped_grants,
     permissions,
     role_permissions,
     roles,
@@ -79,6 +80,17 @@ class RoleInput(BaseModel):
     revision: int | None = Field(default=None, ge=1)
 
 
+class RolePermissionProposal(BaseModel):
+    permission_codes: list[str] = Field(max_length=100)
+    revision: int | None = Field(default=None, ge=1)
+
+
+class RoleMetadataInput(BaseModel):
+    display_name: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    revision: int = Field(ge=1)
+
+
 class UnitInput(BaseModel):
     code: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
     name: str = Field(min_length=1, max_length=255)
@@ -120,7 +132,7 @@ def _require_permission(connection, actor: UUID, permission: str, organization_i
         raise HTTPException(403, "Permission denied")
 
 
-def _audit(connection, actor, event, resource_type, resource_id, scope_id=None):
+def _audit(connection, actor, event, resource_type, resource_id, scope_id=None, details=None):
     audit(
         connection,
         actor,
@@ -130,6 +142,21 @@ def _audit(connection, actor, event, resource_type, resource_id, scope_id=None):
         resource_type=resource_type,
         resource_id=str(resource_id),
         scope_id=str(scope_id) if scope_id else None,
+        details=details,
+    )
+
+
+def _audit_details(connection, actor, event, resource_type, resource_id, scope_id, details):
+    audit(
+        connection,
+        actor,
+        event,
+        "succeeded",
+        datetime.now(UTC),
+        resource_type=resource_type,
+        resource_id=str(resource_id),
+        scope_id=str(scope_id) if scope_id else None,
+        details=details,
     )
 
 
@@ -181,6 +208,44 @@ def _ensure_administrator_remains(
     )
     if not remaining:
         raise HTTPException(409, "Cannot remove the last active organization administrator")
+
+
+def _organization_origins(connection, organization_id: UUID, now):
+    """Return effective organization grants, grouped by member and permission."""
+    grouped = {}
+    grants = effective_scoped_grants(
+        connection, "organization", str(organization_id), evaluated_at=now
+    )
+    for grant in grants:
+        key = (grant["user_id"], grant["permission_code"])
+        grouped.setdefault(key, []).append(
+            {
+                "assignment_id": grant["assignment_id"],
+                "origin_type": "role_assignment",
+                "role_id": grant["role_id"],
+                "role_code": grant["role_code"],
+                "role_display_name": grant["role_display_name"],
+                "scope_type": grant["scope_type"],
+                "scope_id": grant["scope_id"],
+                "valid_from": grant["valid_from"],
+                "valid_until": grant["valid_until"],
+            }
+        )
+    return grouped
+
+
+def _effective_permission_origins(connection, organization_id: UUID, user_id: UUID, now):
+    grouped = _organization_origins(connection, organization_id, now)
+    return [
+        {
+            "permission_code": code,
+            "scope_type": "organization",
+            "scope_id": str(organization_id),
+            "origins": origins,
+        }
+        for (member_id, code), origins in sorted(grouped.items(), key=lambda item: item[0][1])
+        if member_id == user_id
+    ]
 
 
 def _delegated_permissions(connection, actor: UUID, organization_id: UUID) -> dict[str, UUID]:
@@ -780,7 +845,7 @@ def permission_catalog(organization_id: UUID, request: Request):
                 "code": row["name"],
                 "domain": row["name"].split(":", 1)[0],
                 "label_key": row["name"],
-                "description_key": None,
+                "description_key": f"{row['name']}.description",
                 "scope_types": ["organization"],
                 "delegable": row["delegable"],
                 "existing": True,
@@ -970,7 +1035,20 @@ def archive_role(organization_id: UUID, role_id: UUID, request: Request):
                 status="archived", archived_at=now, revision=roles.c.revision + 1, updated_at=now
             )
         )
-        _audit(connection, actor, "role.archive", "role", role_id, organization_id)
+        _audit_details(
+            connection,
+            actor,
+            "role.archive",
+            "role",
+            role_id,
+            organization_id,
+            {
+                "before_status": "active",
+                "after_status": "archived",
+                "before_revision": role["revision"],
+                "after_revision": role["revision"] + 1,
+            },
+        )
     return {"id": role_id, "status": "archived"}
 
 
@@ -981,6 +1059,13 @@ def restore_role(organization_id: UUID, role_id: UUID, request: Request):
     with request.app.state.engine.begin() as connection:
         _lock_organization(connection, organization_id)
         _require_permission(connection, actor, "organization:roles:manage", organization_id)
+        archived = connection.execute(
+            select(roles.c.revision).where(
+                roles.c.id == role_id,
+                roles.c.organization_id == organization_id,
+                roles.c.status == "archived",
+            )
+        ).scalar_one_or_none()
         result = connection.execute(
             update(roles)
             .where(
@@ -994,7 +1079,20 @@ def restore_role(organization_id: UUID, role_id: UUID, request: Request):
         )
         if not result.rowcount:
             raise HTTPException(404, "Archived custom role not found")
-        _audit(connection, actor, "role.restore", "role", role_id, organization_id)
+        _audit_details(
+            connection,
+            actor,
+            "role.restore",
+            "role",
+            role_id,
+            organization_id,
+            {
+                "before_status": "archived",
+                "after_status": "active",
+                "before_revision": archived,
+                "after_revision": archived + 1,
+            },
+        )
     return {"id": role_id, "status": "active"}
 
 
@@ -1021,6 +1119,8 @@ def replace_role(organization_id: UUID, role_id: UUID, payload: RoleInput, reque
             raise HTTPException(409, "Archived role cannot be edited")
         if role["revision"] != payload.revision:
             raise HTTPException(409, "Role revision conflict")
+        if payload.code != role["name"]:
+            raise HTTPException(409, "Role identity is immutable; edit display metadata instead")
         if payload.code in {
             "organization_admin",
             "organization_manager",
@@ -1075,6 +1175,13 @@ def replace_role(organization_id: UUID, role_id: UUID, payload: RoleInput, reque
                 now,
                 excluded_user_ids=effective_admins & assigned_users,
             )
+        old_codes = sorted(
+            connection.execute(
+                select(permissions.c.name)
+                .join(role_permissions, role_permissions.c.permission_id == permissions.c.id)
+                .where(role_permissions.c.role_id == role_id)
+            ).scalars()
+        )
         connection.execute(
             update(roles)
             .where(roles.c.id == role_id)
@@ -1095,12 +1202,234 @@ def replace_role(organization_id: UUID, role_id: UUID, payload: RoleInput, reque
                     for code in payload.permission_codes
                 ],
             )
-        _audit(connection, actor, "role.permissions.replace", "role", role_id, organization_id)
+        # Audit records capture the actual replacement without personal data.
+        audit(
+            connection,
+            actor,
+            "role.permissions.replace",
+            "succeeded",
+            now,
+            resource_type="role",
+            resource_id=str(role_id),
+            scope_id=str(organization_id),
+            details={
+                "before_permissions": old_codes,
+                "after_permissions": sorted(payload.permission_codes),
+                "added_permissions": sorted(set(payload.permission_codes) - set(old_codes)),
+                "removed_permissions": sorted(set(old_codes) - set(payload.permission_codes)),
+            },
+        )
         return {
             "id": role_id,
             "code": payload.code,
             "permission_codes": payload.permission_codes,
             "revision": role["revision"] + 1,
+        }
+
+
+@router.patch("/organizations/{organization_id}/roles/{role_id}/metadata")
+def update_role_metadata(
+    organization_id: UUID, role_id: UUID, payload: RoleMetadataInput, request: Request
+):
+    _permission(request, "organization:roles:manage", organization_id)
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        _require_permission(connection, actor, "organization:roles:manage", organization_id)
+        role = (
+            connection.execute(
+                select(roles)
+                .where(roles.c.id == role_id, roles.c.organization_id == organization_id)
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if role is None:
+            raise HTTPException(404, "Custom role not found")
+        if role["status"] != "active":
+            raise HTTPException(409, "Archived role cannot be edited")
+        if payload.revision != role["revision"]:
+            raise HTTPException(409, "Role revision conflict")
+        before = {"display_name": role["display_name"], "description": role["description"]}
+        after = {
+            "display_name": payload.display_name.strip(),
+            "description": payload.description.strip() if payload.description else None,
+        }
+        if not after["display_name"]:
+            raise HTTPException(422, "Role display name cannot be blank")
+        connection.execute(
+            update(roles)
+            .where(roles.c.id == role_id)
+            .values(
+                display_name=after["display_name"],
+                description=after["description"],
+                revision=roles.c.revision + 1,
+                updated_at=now,
+            )
+        )
+        audit(
+            connection,
+            actor,
+            "role.metadata.update",
+            "succeeded",
+            now,
+            resource_type="role",
+            resource_id=str(role_id),
+            scope_id=str(organization_id),
+            details={
+                "before": before,
+                "after": after,
+                "changed_fields": [key for key in before if before[key] != after[key]],
+            },
+        )
+        return {"id": role_id, "code": role["name"], **after, "revision": role["revision"] + 1}
+
+
+@router.post("/organizations/{organization_id}/roles/{role_id}/permission-impact")
+def role_permission_impact(
+    organization_id: UUID,
+    role_id: UUID,
+    payload: RolePermissionProposal,
+    request: Request,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    _permission(request, "organization:roles:manage", organization_id)
+    actor = _session(request)
+    with request.app.state.engine.connect().execution_options(
+        isolation_level="REPEATABLE READ"
+    ) as connection:
+        now = connection.execute(select(func.statement_timestamp())).scalar_one()
+        _require_permission(connection, actor, "organization:roles:manage", organization_id)
+        role = (
+            connection.execute(
+                select(roles).where(
+                    roles.c.id == role_id, roles.c.organization_id == organization_id
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if role is None:
+            raise HTTPException(404, "Custom role not found")
+        if role["status"] != "active":
+            raise HTTPException(409, "Archived role cannot be edited")
+        if payload.revision is not None and payload.revision != role["revision"]:
+            raise HTTPException(409, "Role revision conflict")
+        if len(set(payload.permission_codes)) != len(payload.permission_codes):
+            raise HTTPException(422, "Duplicate permission codes")
+        catalog = _delegated_permissions(connection, actor, organization_id)
+        known = set(connection.execute(select(permissions.c.name)).scalars())
+        proposed = set(payload.permission_codes)
+        if proposed - known:
+            raise HTTPException(422, "Unsupported permission code")
+        if proposed - set(catalog):
+            raise HTTPException(403, "Cannot delegate permissions beyond your authority")
+        current_role_codes = set(
+            connection.execute(
+                select(permissions.c.name)
+                .join(role_permissions, role_permissions.c.permission_id == permissions.c.id)
+                .where(role_permissions.c.role_id == role_id)
+            ).scalars()
+        )
+        origins = _organization_origins(connection, organization_id, now)
+        assigned_effective = set(
+            connection.execute(
+                select(assignments.c.user_id)
+                .join(roles, roles.c.id == assignments.c.role_id)
+                .join(users, users.c.id == assignments.c.user_id)
+                .join(people, people.c.application_user_id == users.c.id)
+                .join(
+                    memberships,
+                    and_(
+                        memberships.c.person_id == people.c.id,
+                        memberships.c.organization_id == organization_id,
+                    ),
+                )
+                .join(organizations, organizations.c.id == memberships.c.organization_id)
+                .where(
+                    assignments.c.role_id == role_id,
+                    assignments.c.scope_type == "organization",
+                    assignments.c.scope_id == str(organization_id),
+                    assignments.c.revoked_at.is_(None),
+                    or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= now),
+                    or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= now),
+                    users.c.active.is_(True),
+                    people.c.status == "active",
+                    memberships.c.status == "active",
+                    or_(memberships.c.starts_on.is_(None), memberships.c.starts_on <= now),
+                    or_(memberships.c.ends_on.is_(None), memberships.c.ends_on >= now),
+                    roles.c.status == "active",
+                    or_(roles.c.archived_at.is_(None), roles.c.archived_at > now),
+                    organizations.c.status == "active",
+                )
+            ).scalars()
+        )
+        affected = assigned_effective
+        changes = []
+        gain_members, lose_members, retain_members, unchanged_members = set(), set(), set(), set()
+        for member in sorted(affected, key=str):
+            before = {code for (uid, code) in origins if uid == member}
+            other_origin_codes = {
+                code
+                for (uid, code), member_origins in origins.items()
+                if uid == member and any(origin["role_id"] != role_id for origin in member_origins)
+            }
+            removed_effective = current_role_codes - other_origin_codes
+            after = before - removed_effective
+            if member in assigned_effective:
+                after |= proposed
+            gained, lost = sorted(after - before), sorted(before - after)
+            if gained:
+                gain_members.add(member)
+            if lost:
+                lose_members.add(member)
+            if (current_role_codes - proposed) & other_origin_codes:
+                retain_members.add(member)
+            if not gained and not lost:
+                unchanged_members.add(member)
+            changes.append(
+                {
+                    "user_id": member,
+                    "gained_permissions": gained,
+                    "lost_permissions": lost,
+                    "retained_permissions": sorted(before & after),
+                }
+            )
+        admin_conflict = False
+        if (
+            "organization:roles:assign_admin" in current_role_codes
+            and "organization:roles:assign_admin" not in proposed
+        ):
+            active_admins = _effective_admin_user_ids(connection, organization_id, now)
+            assigned_admins = {
+                uid for uid in affected if (uid, "organization:roles:assign_admin") in origins
+            }
+            admin_conflict = not (active_admins - assigned_admins)
+        ordered = sorted(changes, key=lambda row: str(row["user_id"]))
+        return {
+            "role_id": role_id,
+            "current_revision": role["revision"],
+            "proposed_additions": sorted(proposed - current_role_codes),
+            "proposed_removals": sorted(current_role_codes - proposed),
+            "eligible_assigned_members": len(affected),
+            "members_gaining": len(gain_members),
+            "members_losing": len(lose_members),
+            "members_retaining_permissions": len(retain_members),
+            "members_unchanged": len(unchanged_members),
+            "last_administrator_conflict": admin_conflict,
+            "policy_conflicts": (
+                ["last_active_organization_administrator"] if admin_conflict else []
+            ),
+            "evaluation_scope": "effective organization role assignments",
+            "uncertainties": [],
+            "evaluation_time": now,
+            "counts_are_distinct": False,
+            "items": ordered[offset : offset + limit],
+            "limit": limit,
+            "offset": offset,
+            "total": len(ordered),
         }
 
 
@@ -1215,7 +1544,15 @@ def grant_role(organization_id: UUID, membership_id: UUID, role_name: str, reque
             )
             .values(granted_by=actor)
         )
-        _audit(connection, actor, "role.grant", "membership", membership_id, organization_id)
+        _audit(
+            connection,
+            actor,
+            "role.grant",
+            "membership",
+            membership_id,
+            organization_id,
+            {"role_code": role_name, "before_status": "inactive", "after_status": "active"},
+        )
     return {"membership_id": membership_id, "role": role_name, "scope": str(organization_id)}
 
 
@@ -1273,7 +1610,15 @@ def revoke_role(organization_id: UUID, membership_id: UUID, role_name: str, requ
         )
         if not result.rowcount:
             raise HTTPException(404, "Role assignment not found")
-        _audit(connection, actor, "role.revoke", "membership", membership_id, organization_id)
+        _audit(
+            connection,
+            actor,
+            "role.revoke",
+            "membership",
+            membership_id,
+            organization_id,
+            {"role_code": role_name, "before_status": "active", "after_status": "revoked"},
+        )
     return {"membership_id": membership_id, "role": role_name, "status": "revoked"}
 
 
@@ -1351,7 +1696,15 @@ def grant_custom_role(organization_id: UUID, membership_id: UUID, role_id: UUID,
             now,
             granted_by=actor,
         )
-        _audit(connection, actor, "role.grant", "membership", membership_id, organization_id)
+        _audit(
+            connection,
+            actor,
+            "role.grant",
+            "membership",
+            membership_id,
+            organization_id,
+            {"role_id": str(role_id), "before_status": "inactive", "after_status": "active"},
+        )
     return {"membership_id": membership_id, "role_id": role_id, "status": "active"}
 
 
@@ -1416,7 +1769,15 @@ def revoke_custom_role(organization_id: UUID, membership_id: UUID, role_id: UUID
         )
         if not result.rowcount:
             raise HTTPException(404, "Role assignment not found")
-        _audit(connection, actor, "role.revoke", "membership", membership_id, organization_id)
+        _audit(
+            connection,
+            actor,
+            "role.revoke",
+            "membership",
+            membership_id,
+            organization_id,
+            {"role_id": str(role_id), "before_status": "active", "after_status": "revoked"},
+        )
     return {"membership_id": membership_id, "role_id": role_id, "status": "revoked"}
 
 
@@ -1445,28 +1806,178 @@ def organization_context(request: Request):
 
 
 @router.get("/organizations/{organization_id}/role-assignments")
-def list_role_assignments(organization_id: UUID, request: Request):
+def list_role_assignments(
+    organization_id: UUID,
+    request: Request,
+    role_id: UUID | None = None,
+    membership_id: UUID | None = None,
+    search: str | None = Query(None, max_length=120),
+    status: str = Query("active", pattern="^(active|historical|all)$"),
+    effective: bool | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
     _permission(request, "organization:roles:read", organization_id)
-    with request.app.state.engine.connect() as connection:
-        rows = connection.execute(
+    with request.app.state.engine.connect().execution_options(
+        isolation_level="REPEATABLE READ"
+    ) as connection:
+        now = connection.execute(select(func.statement_timestamp())).scalar_one()
+        query = (
             select(
                 assignments.c.id,
                 assignments.c.user_id,
+                memberships.c.id.label("membership_id"),
+                people.c.display_name,
+                roles.c.id.label("role_id"),
                 roles.c.name.label("role"),
+                roles.c.display_name.label("role_display_name"),
                 assignments.c.scope_type,
                 assignments.c.scope_id,
                 assignments.c.granted_by,
                 assignments.c.created_at,
+                assignments.c.valid_from,
+                assignments.c.valid_until,
                 assignments.c.revoked_at,
+                roles.c.status.label("role_status"),
+                memberships.c.status.label("membership_status"),
+                users.c.active.label("user_active"),
+                people.c.status.label("person_status"),
+                organizations.c.status.label("organization_status"),
             )
             .join(roles, roles.c.id == assignments.c.role_id)
+            .join(users, users.c.id == assignments.c.user_id)
+            .join(people, people.c.application_user_id == users.c.id)
+            .join(
+                memberships,
+                and_(
+                    memberships.c.person_id == people.c.id,
+                    memberships.c.organization_id == organization_id,
+                ),
+            )
+            .join(organizations, organizations.c.id == organization_id)
             .where(
                 assignments.c.scope_type == "organization",
                 assignments.c.scope_id == str(organization_id),
-                assignments.c.revoked_at.is_(None),
             )
-        ).mappings()
-        return [dict(row) for row in rows]
+        )
+        if role_id:
+            query = query.where(assignments.c.role_id == role_id)
+        if membership_id:
+            query = query.where(memberships.c.id == membership_id)
+        if search:
+            query = query.where(
+                or_(
+                    people.c.display_name.ilike(f"%{search}%"),
+                    roles.c.display_name.ilike(f"%{search}%"),
+                    roles.c.name.ilike(f"%{search}%"),
+                )
+            )
+        if status == "active":
+            query = query.where(assignments.c.revoked_at.is_(None))
+        elif status == "historical":
+            query = query.where(assignments.c.revoked_at.is_not(None))
+        effective_condition = and_(
+            assignments.c.revoked_at.is_(None),
+            or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= now),
+            or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= now),
+            roles.c.status == "active",
+            or_(roles.c.archived_at.is_(None), roles.c.archived_at > now),
+            users.c.active.is_(True),
+            people.c.status == "active",
+            memberships.c.status == "active",
+            or_(memberships.c.starts_on.is_(None), memberships.c.starts_on <= now),
+            or_(memberships.c.ends_on.is_(None), memberships.c.ends_on >= now),
+            organizations.c.status == "active",
+        )
+        if effective is True:
+            query = query.where(effective_condition)
+        elif effective is False:
+            query = query.where(~effective_condition)
+        total = connection.execute(
+            select(func.count(func.distinct(assignments.c.id))).select_from(
+                query.order_by(None).subquery()
+            )
+        ).scalar_one()
+        query = query.order_by(
+            people.c.display_name,
+            assignments.c.user_id,
+            roles.c.name,
+            assignments.c.created_at,
+            assignments.c.id,
+        )
+        rows = [
+            dict(row) for row in connection.execute(query.limit(limit).offset(offset)).mappings()
+        ]
+        items = []
+        for row in rows:
+            current = (
+                row["revoked_at"] is None
+                and (row["valid_from"] is None or row["valid_from"] <= now)
+                and (row["valid_until"] is None or row["valid_until"] >= now)
+                and row["role_status"] == "active"
+                and row["user_active"]
+                and row["person_status"] == "active"
+                and row["membership_status"] == "active"
+                and row["organization_status"] == "active"
+            )
+            row["effective"] = current
+            row["non_revoked"] = row["revoked_at"] is None
+            row["historical"] = row["revoked_at"] is not None
+            row["assignment_state"] = (
+                "revoked" if row["revoked_at"] else "effective" if current else "inactive"
+            )
+            row.pop("role_status")
+            row.pop("membership_status")
+            row.pop("user_active")
+            row.pop("person_status")
+            row.pop("organization_status")
+            items.append(row)
+        return {
+            "items": items,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "evaluation_time": now,
+        }
+
+
+@router.get("/organizations/{organization_id}/members/{membership_id}/effective-permissions")
+def member_effective_permissions(
+    organization_id: UUID,
+    membership_id: UUID,
+    request: Request,
+    permission: str | None = Query(None, max_length=100),
+):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        own = (
+            connection.execute(
+                select(memberships.c.person_id)
+                .join(people, people.c.id == memberships.c.person_id)
+                .where(
+                    memberships.c.id == membership_id,
+                    memberships.c.organization_id == organization_id,
+                    people.c.application_user_id == actor,
+                )
+            ).scalar_one_or_none()
+            is not None
+        )
+        if not own:
+            _require_permission(connection, actor, "organization:roles:read", organization_id)
+        target = connection.execute(
+            select(people.c.application_user_id)
+            .select_from(memberships.join(people, people.c.id == memberships.c.person_id))
+            .where(
+                memberships.c.id == membership_id, memberships.c.organization_id == organization_id
+            )
+        ).scalar_one_or_none()
+        if target is None:
+            raise HTTPException(404, "Membership not found")
+        now = connection.execute(select(func.statement_timestamp())).scalar_one()
+        values = _effective_permission_origins(connection, organization_id, target, now)
+        if permission:
+            values = [value for value in values if value["permission_code"] == permission]
+        return {"membership_id": membership_id, "permissions": values, "evaluation_time": now}
 
 
 @router.get("/auth/effective-permissions")

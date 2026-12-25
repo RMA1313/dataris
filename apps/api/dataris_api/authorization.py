@@ -174,12 +174,29 @@ def allowed(connection: Connection, user_id: UUID, permission: str) -> bool:
     return permission in applicable_permissions(connection, user_id)
 
 
-def scoped_permissions(
-    connection: Connection, user_id: UUID, scope_type: str, scope_id: str
-) -> list[str]:
-    current_time = func.statement_timestamp()
-    rows = connection.execute(
-        select(permissions.c.name)
+def effective_scoped_grants(
+    connection: Connection,
+    scope_type: str,
+    scope_id: str,
+    *,
+    user_id: UUID | None = None,
+    evaluated_at: datetime | None = None,
+) -> list[dict[str, object]]:
+    """Resolve effective grants and their assignment provenance using policy rules."""
+    current_time = evaluated_at or func.statement_timestamp()
+    query = (
+        select(
+            assignments.c.user_id,
+            assignments.c.id.label("assignment_id"),
+            assignments.c.scope_type,
+            assignments.c.scope_id,
+            assignments.c.valid_from,
+            assignments.c.valid_until,
+            roles.c.id.label("role_id"),
+            roles.c.name.label("role_code"),
+            roles.c.display_name.label("role_display_name"),
+            permissions.c.name.label("permission_code"),
+        )
         .select_from(
             assignments.join(
                 role_permissions, assignments.c.role_id == role_permissions.c.role_id
@@ -198,7 +215,6 @@ def scoped_permissions(
         )
         .outerjoin(organizations, organizations.c.id == memberships.c.organization_id)
         .where(
-            assignments.c.user_id == user_id,
             assignments.c.revoked_at.is_(None),
             or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= current_time),
             or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= current_time),
@@ -215,8 +231,18 @@ def scoped_permissions(
                 & (memberships.c.ends_on.is_(None) | (memberships.c.ends_on >= current_time))
             ),
         )
-    ).scalars()
-    return sorted(set(rows))
+        .order_by(assignments.c.user_id, permissions.c.name, roles.c.id, assignments.c.id)
+    )
+    if user_id is not None:
+        query = query.where(assignments.c.user_id == user_id)
+    return [dict(row) for row in connection.execute(query).mappings()]
+
+
+def scoped_permissions(
+    connection: Connection, user_id: UUID, scope_type: str, scope_id: str
+) -> list[str]:
+    grants = effective_scoped_grants(connection, scope_type, scope_id, user_id=user_id)
+    return sorted({str(grant["permission_code"]) for grant in grants})
 
 
 ROLE_PERMISSIONS = {
