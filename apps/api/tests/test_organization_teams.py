@@ -251,6 +251,10 @@ def test_unit_hierarchy_rejects_cycles_and_stale_revision(
     assert hierarchy.json()[0]["children"][0]["children"][0]["name"] == "Leaf"
 
     first_revision = client.get(f"{base}/{first}").json()["updated_at"]
+    self_parent = client.patch(
+        f"{base}/{first}", json={"parent_id": str(first), "revision": first_revision}
+    )
+    assert self_parent.status_code == 409
     move_first = client.patch(
         f"{base}/{first}", json={"parent_id": str(second), "revision": first_revision}
     )
@@ -340,6 +344,79 @@ def test_primary_placement_transfer_preserves_history_and_additional_roles(
     archived = client.post(f"{base}/{responsibility_unit}/archive")
     assert archived.status_code == 409
     assert client.get(f"{base}/{responsibility_unit}").json()["status"] == "active"
+
+
+def test_team_participation_duplicate_conflict_and_historical_rejoin(
+    organization_context: tuple[Engine, TestClient, uuid.UUID, list[uuid.UUID]],
+) -> None:
+    engine, client, organization_id, actor_ids = organization_context
+    base = f"/api/v1/organizations/{organization_id}"
+    created = client.post(
+        f"{base}/teams", json={"code": "participation", "name": "Participation", "category": "test"}
+    )
+    assert created.status_code == 201, created.text
+    team_id = uuid.UUID(created.json()["id"])
+    member_id = actor_ids[1]
+
+    added = client.post(f"{base}/teams/{team_id}/members", params={"membership_id": str(member_id)})
+    assert added.status_code == 201, added.text
+    duplicate = client.post(
+        f"{base}/teams/{team_id}/members",
+        params={"membership_id": str(member_id), "responsibility": "lead"},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": "Active team membership already exists"}
+    with engine.connect() as connection:
+        active = (
+            connection.execute(
+                select(team_memberships).where(
+                    team_memberships.c.team_id == team_id,
+                    team_memberships.c.membership_id == member_id,
+                    team_memberships.c.status == "active",
+                )
+            )
+            .mappings()
+            .all()
+        )
+    assert len(active) == 1
+    assert active[0]["id"] == uuid.UUID(added.json()["id"])
+    assert active[0]["responsibility"] == "member"
+
+    unauthorized = TestClient(client.app)
+    unauthorized.cookies.set("actor", str(member_id))
+    try:
+        denied = unauthorized.post(
+            f"{base}/teams/{team_id}/members", params={"membership_id": str(member_id)}
+        )
+    finally:
+        unauthorized.close()
+    assert denied.status_code == 403
+
+    ended = client.delete(f"{base}/teams/{team_id}/members/{member_id}")
+    assert ended.status_code == 204, ended.text
+    rejoined = client.post(
+        f"{base}/teams/{team_id}/members", params={"membership_id": str(member_id)}
+    )
+    assert rejoined.status_code == 201, rejoined.text
+    with engine.connect() as connection:
+        history = (
+            connection.execute(
+                select(team_memberships)
+                .where(
+                    team_memberships.c.team_id == team_id,
+                    team_memberships.c.membership_id == member_id,
+                )
+                .order_by(team_memberships.c.created_at)
+            )
+            .mappings()
+            .all()
+        )
+    assert len(history) == 2
+    assert {row["status"] for row in history} == {"ended", "active"}
+    assert {row["id"] for row in history} == {
+        uuid.UUID(added.json()["id"]),
+        uuid.UUID(rejoined.json()["id"]),
+    }
 
 
 @pytest.mark.parametrize("_run", range(3))

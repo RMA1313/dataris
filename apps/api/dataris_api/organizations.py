@@ -6,7 +6,8 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy import and_, exists, func, insert, or_, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .authorization import (
     allowed,
@@ -2373,33 +2374,42 @@ def update_unit(organization_id: UUID, unit_id: UUID, payload: UnitUpdate, reque
                 raise HTTPException(409, "Archived parent cannot receive active children")
             if parent_id == unit_id:
                 raise HTTPException(409, "Unit cannot be its own parent")
-            descendants = (
-                connection.execute(
-                    select(organizational_units.c.id).where(
-                        organizational_units.c.organization_id == organization_id,
-                        organizational_units.c.parent_id == unit_id,
+            ancestors_cte = (
+                select(organizational_units.c.id, organizational_units.c.parent_id)
+                .where(
+                    organizational_units.c.id == parent_id,
+                    organizational_units.c.organization_id == organization_id,
+                )
+                .cte("ancestors", recursive=True)
+            )
+            next_unit = organizational_units.alias("next_unit")
+            ancestors_cte = ancestors_cte.union(
+                select(next_unit.c.id, next_unit.c.parent_id)
+                .select_from(
+                    ancestors_cte.join(next_unit, next_unit.c.id == ancestors_cte.c.parent_id)
+                )
+                .where(next_unit.c.organization_id == organization_id)
+            )
+            creates_cycle = connection.execute(
+                select(
+                    exists(
+                        select(1).select_from(ancestors_cte).where(ancestors_cte.c.id == unit_id)
                     )
                 )
-                .scalars()
-                .all()
-            )
-            frontier, seen = list(descendants), set()
-            while frontier:
-                node = frontier.pop()
-                if node == parent_id:
-                    raise HTTPException(409, "Hierarchy move would create a cycle")
-                if node not in seen:
-                    seen.add(node)
-                    frontier.extend(
-                        connection.execute(
-                            select(organizational_units.c.id).where(
-                                organizational_units.c.organization_id == organization_id,
-                                organizational_units.c.parent_id == node,
-                            )
-                        )
-                        .scalars()
-                        .all()
+            ).scalar_one()
+            reaches_root = connection.execute(
+                select(
+                    exists(
+                        select(1)
+                        .select_from(ancestors_cte)
+                        .where(ancestors_cte.c.parent_id.is_(None))
                     )
+                )
+            ).scalar_one()
+            if not reaches_root:
+                raise HTTPException(409, "Parent hierarchy is invalid or cyclic")
+            if creates_cycle:
+                raise HTTPException(409, "Hierarchy move would create a cycle")
         before = {key: current[key] for key in values}
         connection.execute(
             update(organizational_units)
@@ -2961,70 +2971,88 @@ def add_team_member(
     if responsibility not in {"lead", "deputy", "member", "specialist", "reviewer"}:
         raise HTTPException(422, "Unsupported team responsibility")
     actor, now, link_id = _session(request), datetime.now(UTC), uuid4()
-    with request.app.state.engine.begin() as connection:
-        _lock_organization(connection, organization_id)
-        _require_permission(connection, actor, "organization:members:manage", organization_id)
-        member = connection.execute(
-            select(memberships.c.id).where(
-                memberships.c.id == membership_id,
-                memberships.c.organization_id == organization_id,
-                memberships.c.status == "active",
-            )
-        ).scalar_one_or_none()
-        team = connection.execute(
-            select(teams.c.id).where(
-                teams.c.id == team_id,
-                teams.c.organization_id == organization_id,
-                teams.c.status == "active",
-            )
-        ).scalar_one_or_none()
-        if member is None or team is None:
-            raise HTTPException(404, "Team or active organization membership not found")
-        if responsibility == "lead":
-            previous_lead = (
-                connection.execute(
-                    select(team_memberships)
-                    .where(
-                        team_memberships.c.team_id == team_id,
-                        team_memberships.c.responsibility == "lead",
-                        team_memberships.c.status == "active",
+    try:
+        with request.app.state.engine.begin() as connection:
+            _lock_organization(connection, organization_id)
+            _require_permission(connection, actor, "organization:members:manage", organization_id)
+            member = connection.execute(
+                select(memberships.c.id).where(
+                    memberships.c.id == membership_id,
+                    memberships.c.organization_id == organization_id,
+                    memberships.c.status == "active",
+                )
+            ).scalar_one_or_none()
+            team = connection.execute(
+                select(teams.c.id).where(
+                    teams.c.id == team_id,
+                    teams.c.organization_id == organization_id,
+                    teams.c.status == "active",
+                )
+            ).scalar_one_or_none()
+            if member is None or team is None:
+                raise HTTPException(404, "Team or active organization membership not found")
+            active_participation = connection.execute(
+                select(team_memberships.c.id).where(
+                    team_memberships.c.team_id == team_id,
+                    team_memberships.c.membership_id == membership_id,
+                    team_memberships.c.status == "active",
+                )
+            ).scalar_one_or_none()
+            if active_participation is not None:
+                raise HTTPException(409, "Active team membership already exists")
+            if responsibility == "lead":
+                previous_lead = (
+                    connection.execute(
+                        select(team_memberships)
+                        .where(
+                            team_memberships.c.team_id == team_id,
+                            team_memberships.c.responsibility == "lead",
+                            team_memberships.c.status == "active",
+                        )
+                        .with_for_update()
                     )
-                    .with_for_update()
+                    .mappings()
+                    .one_or_none()
                 )
-                .mappings()
-                .one_or_none()
-            )
-            if previous_lead is not None and previous_lead["membership_id"] != membership_id:
-                connection.execute(
-                    update(team_memberships)
-                    .where(team_memberships.c.id == previous_lead["id"])
-                    .values(responsibility="member", updated_at=now)
+                if previous_lead is not None and previous_lead["membership_id"] != membership_id:
+                    connection.execute(
+                        update(team_memberships)
+                        .where(team_memberships.c.id == previous_lead["id"])
+                        .values(responsibility="member", updated_at=now)
+                    )
+            connection.execute(
+                insert(team_memberships).values(
+                    id=link_id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                    membership_id=membership_id,
+                    responsibility=responsibility,
+                    operational_title=None,
+                    starts_on=now,
+                    ends_on=None,
+                    status="active",
+                    assigned_by=actor,
+                    created_at=now,
+                    updated_at=now,
                 )
-        connection.execute(
-            insert(team_memberships).values(
-                id=link_id,
-                organization_id=organization_id,
-                team_id=team_id,
-                membership_id=membership_id,
-                responsibility=responsibility,
-                operational_title=None,
-                starts_on=now,
-                ends_on=None,
-                status="active",
-                assigned_by=actor,
-                created_at=now,
-                updated_at=now,
             )
-        )
-        _audit(
-            connection,
-            actor,
-            "team.membership.add",
-            "team_membership",
-            link_id,
-            organization_id,
-            {"membership_id": str(membership_id), "responsibility": responsibility},
-        )
+            _audit(
+                connection,
+                actor,
+                "team.membership.add",
+                "team_membership",
+                link_id,
+                organization_id,
+                {"membership_id": str(membership_id), "responsibility": responsibility},
+            )
+    except IntegrityError as error:
+        diagnostic = getattr(error.orig, "diag", None)
+        sqlstate = getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
+        if sqlstate == "23505" and getattr(diagnostic, "constraint_name", None) == (
+            "uq_team_membership_active"
+        ):
+            raise HTTPException(409, "Active team membership already exists") from error
+        raise
     return {
         "id": link_id,
         "team_id": team_id,
