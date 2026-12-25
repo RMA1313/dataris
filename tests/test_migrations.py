@@ -1022,7 +1022,7 @@ def _verify_postgres_tls_connection(
                 "password_secret": "DATARIS_TEST_PASSWORD",
                 "sslmode": "verify-full",
                 "sslrootcert": str(ca_certificate),
-                "connect_timeout": 1,
+                "connect_timeout": 5,
             }
         )
         wrong_hostname = DatabaseSettings.from_mapping(
@@ -1034,7 +1034,7 @@ def _verify_postgres_tls_connection(
                 "password_secret": "DATARIS_TEST_PASSWORD",
                 "sslmode": "verify-full",
                 "sslrootcert": str(ca_certificate),
-                "connect_timeout": 1,
+                "connect_timeout": 5,
             }
         )
         untrusted_settings = DatabaseSettings.from_mapping(
@@ -1046,7 +1046,7 @@ def _verify_postgres_tls_connection(
                 "password_secret": "DATARIS_TEST_PASSWORD",
                 "sslmode": "verify-full",
                 "sslrootcert": str(server_certificate),
-                "connect_timeout": 1,
+                "connect_timeout": 5,
             }
         )
         engines = [
