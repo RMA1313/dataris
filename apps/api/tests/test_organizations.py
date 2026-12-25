@@ -586,3 +586,205 @@ def test_concurrent_admin_removal_preserves_one_administrator(
         assert len(_effective_admin_user_ids(connection, org_id, datetime.now(UTC))) == 1
     for client in clients.values():
         client.close()
+
+
+def test_role_listing_detail_catalog_and_lifecycle_routes(organization_engine: Engine) -> None:
+    now = datetime.now(UTC)
+    actor = uuid.uuid4()
+    with organization_engine.begin() as connection:
+        connection.execute(
+            users.insert().values(
+                id=actor,
+                issuer="https://id.example",
+                subject="role-route-admin",
+                display_name="Admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        org_id = _organization(connection, actor, "role-routes")
+        _member(connection, actor, org_id, "Admin")
+        _seed_admin(connection, actor, org_id)
+        role_id = _role(
+            connection,
+            "reviewer_custom",
+            ("organization:read",),
+            org_id=org_id,
+            delegable=("organization:read",),
+        )
+    client = _client(organization_engine, {"admin": actor})
+    client.cookies.set("actor", "admin")
+    response = client.get(f"/api/v1/organizations/{org_id}/roles")
+    assert response.status_code == 200
+    assert str(role_id) in {row["id"] for row in response.json()}
+    detail = client.get(f"/api/v1/organizations/{org_id}/roles/{role_id}")
+    assert detail.status_code == 200
+    assert detail.json()["permission_codes"] == ["organization:read"]
+    catalog = client.get(f"/api/v1/organizations/{org_id}/permissions")
+    assert catalog.status_code == 200
+    assert any(item["code"] == "organization:read" for item in catalog.json())
+    archived = client.post(f"/api/v1/organizations/{org_id}/roles/{role_id}/archive")
+    assert archived.status_code == 200
+    assert (
+        client.get(f"/api/v1/organizations/{org_id}/roles/{role_id}").json()["status"] == "archived"
+    )
+    restored = client.post(f"/api/v1/organizations/{org_id}/roles/{role_id}/restore")
+    assert restored.status_code == 200
+    assert restored.json()["status"] == "active"
+    client.close()
+
+
+def test_role_duplication_and_active_assignment_block_archival(organization_engine: Engine) -> None:
+    now = datetime.now(UTC)
+    actor = uuid.uuid4()
+    with organization_engine.begin() as connection:
+        connection.execute(
+            users.insert().values(
+                id=actor,
+                issuer="https://id.example",
+                subject="role-duplicate-admin",
+                display_name="Admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        org_id = _organization(connection, actor, "role-duplicate")
+        _member(connection, actor, org_id, "Admin")
+        _seed_admin(connection, actor, org_id)
+        source_id = _role(
+            connection,
+            "source_custom",
+            ("organization:read",),
+            org_id=org_id,
+            delegable=("organization:read",),
+        )
+    client = _client(organization_engine, {"admin": actor})
+    client.cookies.set("actor", "admin")
+    base = f"/api/v1/organizations/{org_id}/roles"
+    response = client.post(
+        f"{base}/{source_id}/duplicate",
+        json={"code": "copied_custom", "display_name": "Copied role"},
+    )
+    assert response.status_code == 201, response.text
+    copied_id = uuid.UUID(response.json()["id"])
+    with organization_engine.begin() as connection:
+        assert (
+            connection.execute(
+                select(assignments.c.id).where(assignments.c.role_id == copied_id)
+            ).first()
+            is None
+        )
+        _assign(connection, actor, copied_id, org_id)
+    blocked = client.post(f"{base}/{copied_id}/archive")
+    assert blocked.status_code == 409
+    with organization_engine.begin() as connection:
+        connection.execute(
+            assignments.update()
+            .where(assignments.c.role_id == copied_id)
+            .values(revoked_at=datetime.now(UTC))
+        )
+    assert client.post(f"{base}/{copied_id}/archive").status_code == 200
+    assert client.post(f"{base}/{copied_id}/restore").status_code == 200
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(assignments.c.id).where(
+                    assignments.c.role_id == copied_id, assignments.c.revoked_at.is_(None)
+                )
+            ).first()
+            is None
+        )
+    client.close()
+
+
+def test_stale_role_revision_is_rejected_without_overwriting(organization_engine: Engine) -> None:
+    now = datetime.now(UTC)
+    actor = uuid.uuid4()
+    with organization_engine.begin() as connection:
+        connection.execute(
+            users.insert().values(
+                id=actor,
+                issuer="https://id.example",
+                subject="role-revision-admin",
+                display_name="Admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        org_id = _organization(connection, actor, "role-revision")
+        _member(connection, actor, org_id, "Admin")
+        _seed_admin(connection, actor, org_id)
+    client = _client(organization_engine, {"admin": actor})
+    client.cookies.set("actor", "admin")
+    base = f"/api/v1/organizations/{org_id}/roles"
+    created = client.post(
+        base,
+        json={"code": "revision_custom", "display_name": "Revision role", "permission_codes": []},
+    )
+    role_id = created.json()["id"]
+    body = {
+        "code": "revision_custom",
+        "display_name": "Changed role",
+        "revision": 1,
+        "permission_codes": [],
+    }
+    assert client.put(f"{base}/{role_id}", json=body).status_code == 200
+    stale = client.put(f"{base}/{role_id}", json={**body, "display_name": "Stale overwrite"})
+    assert stale.status_code == 409
+    with organization_engine.connect() as connection:
+        row = (
+            connection.execute(select(roles).where(roles.c.id == uuid.UUID(role_id)))
+            .mappings()
+            .one()
+        )
+        assert row["display_name"] == "Changed role"
+        assert row["revision"] == 2
+    client.close()
+
+
+def test_custom_role_assignment_routes_are_scoped_and_revocable(
+    organization_engine: Engine,
+) -> None:
+    now = datetime.now(UTC)
+    actors = {"admin": uuid.uuid4(), "member": uuid.uuid4()}
+    with organization_engine.begin() as connection:
+        for name, actor in actors.items():
+            connection.execute(
+                users.insert().values(
+                    id=actor,
+                    issuer="https://id.example",
+                    subject=f"custom-grant-{name}",
+                    display_name=name,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        org_id = _organization(connection, actors["admin"], "custom-grant")
+        _member(connection, actors["admin"], org_id, "Admin")
+        member_id = _member(connection, actors["member"], org_id, "Member")
+        _seed_admin(connection, actors["admin"], org_id)
+        role_id = _role(
+            connection,
+            "read_custom",
+            ("organization:read",),
+            org_id=org_id,
+            delegable=("organization:read",),
+        )
+    client = _client(organization_engine, {"admin": actors["admin"]})
+    client.cookies.set("actor", "admin")
+    path = f"/api/v1/organizations/{org_id}/members/{member_id}/role-assignments/{role_id}"
+    granted = client.post(path)
+    assert granted.status_code == 201, granted.text
+    revoked = client.delete(path)
+    assert revoked.status_code == 200, revoked.text
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(assignments.c.revoked_at).where(
+                    assignments.c.role_id == role_id,
+                    assignments.c.user_id == actors["member"],
+                )
+            ).scalar_one()
+            is not None
+        )
+    client.close()
