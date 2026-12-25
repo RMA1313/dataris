@@ -18,6 +18,9 @@ from dataris_api.identity import (
     current_session,
     digest,
     identity_metadata,
+    memberships,
+    organizations,
+    people,
     resolve_user,
     sessions,
     users,
@@ -137,6 +140,96 @@ def test_persisted_platform_grant_is_deny_by_default_and_bootstrap_is_audited(
     repeated = bootstrap_admin(identity_connection, user["id"], now)
     assert repeated == assignment
     assert len(identity_connection.execute(select(audit_events)).all()) == 2
+
+
+def test_suspended_or_ended_membership_revokes_organization_permissions(
+    identity_connection: Connection,
+) -> None:
+    from dataris_api.authorization import (
+        permissions as authorization_permissions,
+    )
+    from dataris_api.authorization import (
+        role_permissions,
+        scoped_permissions,
+    )
+    from dataris_api.authorization import (
+        roles as authorization_roles,
+    )
+
+    now = datetime.now(UTC)
+    actor = resolve_user(identity_connection, {"iss": "https://id.example", "sub": "member"}, now)
+    organization_id, person_id, membership_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    identity_connection.execute(
+        organizations.insert().values(
+            id=organization_id,
+            code="org",
+            display_name="Org",
+            organization_type="other",
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    identity_connection.execute(
+        people.insert().values(
+            id=person_id,
+            application_user_id=actor["id"],
+            display_name="Member",
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    identity_connection.execute(
+        memberships.insert().values(
+            id=membership_id,
+            organization_id=organization_id,
+            person_id=person_id,
+            status="active",
+            membership_type="employee",
+            starts_on=now,
+            created_by=actor["id"],
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    role_id, permission_id = uuid.uuid4(), uuid.uuid4()
+    identity_connection.execute(
+        authorization_roles.insert().values(id=role_id, name="organization_member")
+    )
+    identity_connection.execute(
+        authorization_permissions.insert().values(id=permission_id, name="organization:read")
+    )
+    identity_connection.execute(
+        role_permissions.insert().values(role_id=role_id, permission_id=permission_id)
+    )
+    from dataris_api.authorization import assignments
+
+    identity_connection.execute(
+        assignments.insert().values(
+            id=uuid.uuid4(),
+            user_id=actor["id"],
+            role_id=role_id,
+            scope_type="organization",
+            scope_id=str(organization_id),
+            created_at=now,
+        )
+    )
+    assert "organization:read" in scoped_permissions(
+        identity_connection, actor["id"], "organization", str(organization_id)
+    )
+    identity_connection.execute(
+        memberships.update().where(memberships.c.id == membership_id).values(status="suspended")
+    )
+    assert "organization:read" not in scoped_permissions(
+        identity_connection, actor["id"], "organization", str(organization_id)
+    )
+    identity_connection.execute(
+        memberships.update().where(memberships.c.id == membership_id).values(status="ended")
+    )
+    assert "organization:read" not in scoped_permissions(
+        identity_connection, actor["id"], "organization", str(organization_id)
+    )
 
 
 def test_authlib_rejects_invalid_signature_issuer_audience_nonce_and_expiry() -> None:

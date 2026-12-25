@@ -1,0 +1,588 @@
+"""Organization authorization and administrator protection regressions."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from threading import Barrier
+from typing import TYPE_CHECKING
+
+import pytest
+from dataris_api.authorization import (
+    assignments,
+    permissions,
+    role_permissions,
+    roles,
+)
+from dataris_api.identity import (
+    identity_metadata,
+    memberships,
+    organizations,
+    people,
+    users,
+)
+from dataris_api.organizations import _effective_admin_user_ids, router
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select, text
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from sqlalchemy.engine import Engine
+
+pytestmark = pytest.mark.postgres
+
+
+@pytest.fixture
+def organization_engine() -> Iterator[Engine]:
+    dsn = os.environ.get("DATARIS_TEST_DSN")
+    if not dsn:
+        pytest.skip("requires verifier-owned PostgreSQL")
+    engine = create_engine(dsn)
+    schema = f"organization_test_{uuid.uuid4().hex}"
+    with engine.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    metadata = identity_metadata
+    isolated = type(metadata)()
+    for table in metadata.sorted_tables:
+        table.to_metadata(isolated, schema=schema)
+    isolated.create_all(engine)
+    try:
+        yield engine.execution_options(schema_translate_map={None: schema})
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
+def _client(engine: Engine, actors: dict[str, uuid.UUID]) -> TestClient:
+    app = FastAPI()
+    app.state.engine = engine
+
+    def authenticate(request):
+        request.state.session = {"user_id": actors[request.cookies["actor"]]}
+
+    app.state.authenticate_session = authenticate
+    app.include_router(router)
+    return TestClient(app)
+
+
+def _organization(connection, actor: uuid.UUID, suffix: str):
+    now = datetime.now(UTC)
+    organization_id = uuid.uuid4()
+    connection.execute(
+        organizations.insert().values(
+            id=organization_id,
+            code=f"org-{suffix}",
+            display_name=f"Organization {suffix}",
+            organization_type="other",
+            created_by=actor,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    return organization_id
+
+
+def _member(connection, actor: uuid.UUID, organization_id: uuid.UUID, suffix: str):
+    now = datetime.now(UTC)
+    person_id = connection.execute(
+        select(people.c.id).where(people.c.application_user_id == actor)
+    ).scalar_one_or_none()
+    if person_id is None:
+        person_id = uuid.uuid4()
+        connection.execute(
+            people.insert().values(
+                id=person_id,
+                application_user_id=actor,
+                display_name=suffix,
+                created_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    membership_id = uuid.uuid4()
+    connection.execute(
+        memberships.insert().values(
+            id=membership_id,
+            organization_id=organization_id,
+            person_id=person_id,
+            status="active",
+            membership_type="employee",
+            created_by=actor,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    return membership_id
+
+
+def _role(connection, name: str, codes: tuple[str, ...], *, org_id=None, delegable=()):
+    role_id = uuid.uuid4()
+    connection.execute(
+        roles.insert().values(
+            id=role_id,
+            name=name,
+            organization_id=org_id,
+            scope_type="organization" if org_id else "platform",
+            status="active",
+            revision=1,
+        )
+    )
+    for code in codes:
+        permission_id = connection.execute(
+            select(permissions.c.id).where(permissions.c.name == code)
+        ).scalar_one_or_none()
+        if permission_id is None:
+            permission_id = uuid.uuid4()
+            connection.execute(
+                permissions.insert().values(
+                    id=permission_id,
+                    name=code,
+                    delegable=code in delegable,
+                    restricted=code.startswith(("instance:", "identity:")),
+                )
+            )
+        connection.execute(
+            role_permissions.insert().values(role_id=role_id, permission_id=permission_id)
+        )
+    return role_id
+
+
+def _assign(connection, actor, role_id, organization_id):
+    connection.execute(
+        assignments.insert().values(
+            id=uuid.uuid4(),
+            user_id=actor,
+            role_id=role_id,
+            scope_type="organization",
+            scope_id=str(organization_id),
+            created_at=datetime.now(UTC),
+        )
+    )
+
+
+def _seed_admin(connection, actor, organization_id):
+    codes = (
+        "organization:read",
+        "organization:members:read",
+        "organization:members:suspend",
+        "organization:members:end",
+        "organization:roles:read",
+        "organization:roles:manage",
+        "organization:roles:assign",
+        "organization:roles:assign_admin",
+        "organization:roles:revoke",
+    )
+    role_id = _role(
+        connection,
+        "organization_admin",
+        codes,
+        delegable=("organization:read", "organization:members:read", "organization:roles:read"),
+    )
+    _assign(connection, actor, role_id, organization_id)
+
+
+def test_role_delegation_denies_escalation_and_is_atomic(organization_engine: Engine) -> None:
+    now = datetime.now(UTC)
+    actors = {name: uuid.uuid4() for name in ("admin", "unauthorized", "other")}
+    with organization_engine.begin() as connection:
+        for name, actor in actors.items():
+            connection.execute(
+                users.insert().values(
+                    id=actor,
+                    issuer="https://id.example",
+                    subject=name,
+                    display_name=name,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        org_id = _organization(connection, actors["admin"], "delegation")
+        _member(connection, actors["admin"], org_id, "Admin")
+        _member(connection, actors["unauthorized"], org_id, "Unauthorized")
+        admin_role_id = _role(
+            connection,
+            "organization_admin",
+            (
+                "organization:roles:manage",
+                "organization:roles:assign",
+                "organization:roles:assign_admin",
+                "organization:roles:revoke",
+            ),
+            delegable=(),
+        )
+        read_id = _role(
+            connection,
+            "delegable_admin",
+            ("organization:roles:manage", "organization:read", "organization:roles:assign"),
+            org_id=org_id,
+            delegable=("organization:read",),
+        )
+        _assign(connection, actors["admin"], admin_role_id, org_id)
+        _assign(connection, actors["admin"], read_id, org_id)
+        connection.execute(
+            permissions.insert().values(
+                id=uuid.uuid4(),
+                name="instance:admin",
+                delegable=False,
+                restricted=True,
+            )
+        )
+        manager_role_id = _role(
+            connection,
+            "delegation_manager",
+            ("organization:roles:manage", "organization:roles:assign", "organization:read"),
+            delegable=("organization:read",),
+        )
+        _assign(connection, actors["unauthorized"], manager_role_id, org_id)
+        other_org_id = _organization(connection, actors["other"], "other-org")
+        other_role_id = _role(
+            connection,
+            "other_org_role",
+            ("organization:read",),
+            org_id=other_org_id,
+            delegable=("organization:read",),
+        )
+    clients = {key: _client(organization_engine, actors) for key in actors}
+    for key, client in clients.items():
+        client.cookies.set("actor", key)
+    base = f"/api/v1/organizations/{org_id}/roles"
+    allowed = clients["admin"].post(
+        base,
+        json={
+            "code": "read_only",
+            "display_name": "Read only",
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert allowed.status_code == 201, allowed.text
+    denied = clients["unauthorized"].post(
+        base,
+        json={
+            "code": "unsafe",
+            "display_name": "Unsafe",
+            "permission_codes": ["organization:roles:assign"],
+        },
+    )
+    assert denied.status_code == 403
+    cross_organization_read = clients["admin"].get(f"/api/v1/organizations/{other_org_id}/roles")
+    assert cross_organization_read.status_code == 403
+    unauthorized_membership = _membership_for(organization_engine, actors["unauthorized"], org_id)
+    self_grant = clients["unauthorized"].post(
+        f"/api/v1/organizations/{org_id}/members/{unauthorized_membership}/roles/organization_admin"
+    )
+    assert self_grant.status_code == 403
+    for code in ("permission:unknown", "instance:admin", "organization:roles:assign"):
+        response = clients["admin"].post(
+            base,
+            json={
+                "code": f"bad_{len(code)}",
+                "display_name": "Bad",
+                "permission_codes": ["organization:read", code],
+            },
+        )
+        assert response.status_code in {403, 422}
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(select(roles.c.id).where(roles.c.name == "unsafe")).first() is None
+        )
+        assert (
+            connection.execute(select(roles.c.id).where(roles.c.name.like("bad_%"))).first() is None
+        )
+    role_id = uuid.UUID(allowed.json()["id"])
+    cross_org = clients["admin"].put(
+        f"{base}/{other_role_id}",
+        json={
+            "code": "stolen",
+            "display_name": "Stolen",
+            "revision": 1,
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert cross_org.status_code == 404
+    protected = clients["admin"].put(
+        f"{base}/{admin_role_id}",
+        json={
+            "code": "changed_admin",
+            "display_name": "Changed",
+            "revision": 1,
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert protected.status_code == 404
+    replacement = clients["admin"].put(
+        f"{base}/{role_id}",
+        json={
+            "code": "read_only",
+            "display_name": "Read only",
+            "revision": 1,
+            "permission_codes": ["organization:read", "organization:roles:assign"],
+        },
+    )
+    assert replacement.status_code == 403
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(role_permissions.c.permission_id).where(
+                    role_permissions.c.role_id == role_id
+                )
+            )
+            .all()
+            .__len__()
+            == 1
+        )
+    for client in clients.values():
+        client.close()
+
+
+def _membership_for(engine: Engine, actor: uuid.UUID, org_id: uuid.UUID) -> uuid.UUID:
+    with engine.connect() as connection:
+        return connection.execute(
+            select(memberships.c.id)
+            .join(people, people.c.id == memberships.c.person_id)
+            .where(
+                memberships.c.organization_id == org_id,
+                people.c.application_user_id == actor,
+            )
+        ).scalar_one()
+
+
+def test_revocation_and_suspension_are_immediate_and_org_scoped(
+    organization_engine: Engine,
+) -> None:
+    now = datetime.now(UTC)
+    actors = {name: uuid.uuid4() for name in ("first", "second")}
+    with organization_engine.begin() as connection:
+        for name, actor in actors.items():
+            connection.execute(
+                users.insert().values(
+                    id=actor,
+                    issuer="https://id.example",
+                    subject=f"fresh-{name}",
+                    display_name=name,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        org_id = _organization(connection, actors["first"], "fresh")
+        other_org_id = _organization(connection, actors["first"], "fresh-other")
+        first_member = _member(connection, actors["first"], org_id, "First")
+        second_member = _member(connection, actors["second"], org_id, "Second")
+        _member(connection, actors["first"], other_org_id, "First Other")
+        admin_role_id = _role(
+            connection,
+            "organization_admin",
+            (
+                "organization:roles:manage",
+                "organization:read",
+                "organization:roles:revoke",
+                "organization:roles:assign",
+                "organization:roles:assign_admin",
+                "organization:members:suspend",
+            ),
+            delegable=("organization:read",),
+        )
+        for actor in actors.values():
+            _assign(connection, actor, admin_role_id, org_id)
+        _assign(connection, actors["first"], admin_role_id, other_org_id)
+    clients = {key: _client(organization_engine, actors) for key in actors}
+    for key, client in clients.items():
+        client.cookies.set("actor", key)
+    revoked = clients["second"].delete(
+        f"/api/v1/organizations/{org_id}/members/{first_member}/roles/organization_admin"
+    )
+    assert revoked.status_code == 200
+    denied = clients["first"].post(
+        f"/api/v1/organizations/{org_id}/roles",
+        json={
+            "code": "after_revoke",
+            "display_name": "After revoke",
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert denied.status_code == 403
+    suspended = clients["second"].post(
+        f"/api/v1/organizations/{org_id}/members/{first_member}/suspend"
+    )
+    assert suspended.status_code == 200
+    still_allowed = clients["first"].post(
+        f"/api/v1/organizations/{other_org_id}/roles",
+        json={
+            "code": "other_org_read",
+            "display_name": "Other org",
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert still_allowed.status_code == 201, still_allowed.text
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(select(roles.c.id).where(roles.c.name == "after_revoke")).first()
+            is None
+        )
+        assert (
+            connection.execute(
+                select(memberships.c.status).where(memberships.c.id == second_member)
+            ).scalar_one()
+            == "active"
+        )
+    for client in clients.values():
+        client.close()
+
+
+def test_role_replacement_cannot_remove_the_final_admin_authority(
+    organization_engine: Engine,
+) -> None:
+    actor = uuid.uuid4()
+    now = datetime.now(UTC)
+    with organization_engine.begin() as connection:
+        connection.execute(
+            users.insert().values(
+                id=actor,
+                issuer="https://id.example",
+                subject="admin-role-replacement",
+                display_name="Admin",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        org_id = _organization(connection, actor, "replace-admin")
+        _member(connection, actor, org_id, "Admin")
+        manager_id = _role(
+            connection,
+            "organization_manager",
+            ("organization:roles:manage",),
+        )
+        _assign(connection, actor, manager_id, org_id)
+        connection.execute(
+            permissions.insert().values(
+                id=uuid.uuid4(),
+                name="organization:roles:assign_admin",
+                delegable=False,
+                restricted=False,
+            )
+        )
+        connection.execute(
+            permissions.insert().values(
+                id=uuid.uuid4(),
+                name="organization:read",
+                delegable=True,
+                restricted=False,
+            )
+        )
+        platform_id = _role(connection, "platform_admin", ("instance:admin",))
+        connection.execute(
+            assignments.insert().values(
+                id=uuid.uuid4(),
+                user_id=actor,
+                role_id=platform_id,
+                scope_type="platform",
+                scope_id="*",
+                created_at=now,
+            )
+        )
+    client = _client(organization_engine, {"admin": actor})
+    client.cookies.set("actor", "admin")
+    base = f"/api/v1/organizations/{org_id}/roles"
+    created = client.post(
+        base,
+        json={
+            "code": "custom_admin",
+            "display_name": "Custom admin",
+            "permission_codes": ["organization:roles:assign_admin"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    role_id = uuid.UUID(created.json()["id"])
+    with organization_engine.begin() as connection:
+        _assign(connection, actor, role_id, org_id)
+    replaced = client.put(
+        f"{base}/{role_id}",
+        json={
+            "code": "custom_admin",
+            "display_name": "Custom admin",
+            "revision": 1,
+            "permission_codes": ["organization:read"],
+        },
+    )
+    assert replaced.status_code == 409
+    with organization_engine.connect() as connection:
+        assert (
+            connection.execute(select(roles.c.revision).where(roles.c.id == role_id)).scalar_one()
+            == 1
+        )
+        assert (
+            connection.execute(
+                select(role_permissions.c.permission_id)
+                .join(permissions, permissions.c.id == role_permissions.c.permission_id)
+                .where(
+                    role_permissions.c.role_id == role_id,
+                    permissions.c.name == "organization:roles:assign_admin",
+                )
+            ).first()
+            is not None
+        )
+    client.close()
+
+
+@pytest.mark.parametrize("mode", ["revoke", "suspend", "mixed"])
+def test_concurrent_admin_removal_preserves_one_administrator(
+    organization_engine: Engine, mode: str
+) -> None:
+    now = datetime.now(UTC)
+    actors = {name: uuid.uuid4() for name in ("first", "second")}
+    with organization_engine.begin() as connection:
+        for name, actor in actors.items():
+            connection.execute(
+                users.insert().values(
+                    id=actor,
+                    issuer="https://id.example",
+                    subject=f"{mode}-{name}",
+                    display_name=name,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        org_id = _organization(connection, actors["first"], mode)
+        member_ids = {
+            name: _member(connection, actor, org_id, name) for name, actor in actors.items()
+        }
+        admin_role_id = _role(
+            connection,
+            "organization_admin",
+            (
+                "organization:roles:revoke",
+                "organization:members:suspend",
+                "organization:members:end",
+                "organization:roles:assign_admin",
+            ),
+        )
+        for actor in actors.values():
+            _assign(connection, actor, admin_role_id, org_id)
+    clients = {key: _client(organization_engine, actors) for key in actors}
+    for key, client in clients.items():
+        client.cookies.set("actor", key)
+    gate = Barrier(2)
+
+    def mutate(name):
+        client = clients[name]
+        member_id = member_ids[name]
+        gate.wait(timeout=5)
+        if mode == "revoke":
+            return client.delete(
+                f"/api/v1/organizations/{org_id}/members/{member_id}/roles/organization_admin"
+            )
+        action = "suspend" if mode == "suspend" or name == "first" else "end"
+        return client.post(f"/api/v1/organizations/{org_id}/members/{member_id}/{action}")
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(mutate, name) for name in actors]
+        responses = [future.result(timeout=10) for future in futures]
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    with organization_engine.connect() as connection:
+        assert len(_effective_admin_user_ids(connection, org_id, datetime.now(UTC))) == 1
+    for client in clients.values():
+        client.close()

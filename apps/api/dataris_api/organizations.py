@@ -1,0 +1,1357 @@
+"""Organization directory, membership lifecycle, and scoped role operations."""
+
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, insert, or_, select, update
+
+from .authorization import (
+    allowed,
+    applicable_permissions,
+    assign_scoped_role,
+    assignments,
+    permissions,
+    role_permissions,
+    roles,
+    scoped_permissions,
+)
+from .identity import (
+    audit,
+    memberships,
+    organizational_units,
+    organizations,
+    people,
+    team_memberships,
+    teams,
+    users,
+)
+
+router = APIRouter(prefix="/api/v1")
+
+
+def authenticate_request(request: Request) -> None:
+    request.app.state.authenticate_session(request)
+
+
+router.dependencies.append(Depends(authenticate_request))
+
+
+class OrganizationInput(BaseModel):
+    code: str = Field(min_length=2, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    display_name: str = Field(min_length=1, max_length=255)
+    original_name: str | None = Field(default=None, max_length=255)
+    alternate_name: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=4000)
+    organization_type: str = "other"
+    country_code: str | None = Field(default=None, min_length=2, max_length=2)
+    website: str | None = Field(default=None, max_length=2048)
+
+
+class PersonInput(BaseModel):
+    display_name: str = Field(min_length=1, max_length=255)
+    given_name: str | None = Field(default=None, max_length=120)
+    family_name: str | None = Field(default=None, max_length=120)
+    preferred_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=320)
+    phone: str | None = Field(default=None, max_length=40)
+    preferred_language: str | None = Field(default=None, max_length=16)
+
+
+class SelfProfileInput(BaseModel):
+    preferred_name: str | None = Field(default=None, max_length=255)
+    preferred_language: str | None = Field(default=None, max_length=16)
+
+
+class MembershipInput(BaseModel):
+    person_id: UUID
+    membership_type: str = Field(default="employee", max_length=32)
+    job_title: str | None = Field(default=None, max_length=160)
+    employee_code: str | None = Field(default=None, max_length=80)
+
+
+class RoleInput(BaseModel):
+    code: str = Field(min_length=2, max_length=80, pattern=r"^[a-z][a-z0-9_-]*$")
+    display_name: str = Field(min_length=1, max_length=160)
+    description: str | None = Field(default=None, max_length=2000)
+    permission_codes: list[str] = Field(default_factory=list, max_length=100)
+    revision: int | None = Field(default=None, ge=1)
+
+
+class UnitInput(BaseModel):
+    code: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=255)
+    parent_id: UUID | None = None
+    description: str | None = Field(default=None, max_length=4000)
+    unit_type: str | None = Field(default=None, max_length=80)
+    display_order: int = 0
+
+
+class TeamInput(BaseModel):
+    code: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=255)
+    category: str = Field(min_length=1, max_length=80)
+    unit_id: UUID | None = None
+    description: str | None = Field(default=None, max_length=4000)
+    purpose: str | None = Field(default=None, max_length=4000)
+
+
+def _session(request: Request) -> UUID:
+    return request.state.session["user_id"]
+
+
+def _permission(request: Request, permission: str, organization_id: UUID | None = None):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        ok = allowed(connection, actor, permission)
+        if organization_id is not None:
+            ok = ok or permission in scoped_permissions(
+                connection, actor, "organization", str(organization_id)
+            )
+    if not ok:
+        raise HTTPException(403, "Permission denied")
+
+
+def _require_permission(connection, actor: UUID, permission: str, organization_id: UUID) -> None:
+    if not allowed(connection, actor, permission) and permission not in scoped_permissions(
+        connection, actor, "organization", str(organization_id)
+    ):
+        raise HTTPException(403, "Permission denied")
+
+
+def _audit(connection, actor, event, resource_type, resource_id, scope_id=None):
+    audit(
+        connection,
+        actor,
+        event,
+        "succeeded",
+        datetime.now(UTC),
+        resource_type=resource_type,
+        resource_id=str(resource_id),
+        scope_id=str(scope_id) if scope_id else None,
+    )
+
+
+def _lock_organization(connection, organization_id: UUID) -> None:
+    found = connection.execute(
+        select(organizations.c.id).where(organizations.c.id == organization_id).with_for_update()
+    ).scalar_one_or_none()
+    if found is None:
+        raise HTTPException(404, "Organization not found")
+
+
+def _effective_admin_user_ids(connection, organization_id: UUID, now: datetime) -> set[UUID]:
+    rows = connection.execute(
+        select(people.c.application_user_id)
+        .select_from(assignments)
+        .join(roles, roles.c.id == assignments.c.role_id)
+        .join(role_permissions, role_permissions.c.role_id == roles.c.id)
+        .join(permissions, permissions.c.id == role_permissions.c.permission_id)
+        .join(people, people.c.application_user_id == assignments.c.user_id)
+        .join(users, users.c.id == assignments.c.user_id)
+        .join(memberships, memberships.c.person_id == people.c.id)
+        .join(organizations, organizations.c.id == memberships.c.organization_id)
+        .where(
+            memberships.c.organization_id == organization_id,
+            memberships.c.status == "active",
+            or_(memberships.c.starts_on.is_(None), memberships.c.starts_on <= now),
+            or_(memberships.c.ends_on.is_(None), memberships.c.ends_on >= now),
+            people.c.status == "active",
+            users.c.active.is_(True),
+            organizations.c.status == "active",
+            assignments.c.scope_type == "organization",
+            assignments.c.scope_id == str(organization_id),
+            assignments.c.revoked_at.is_(None),
+            or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= now),
+            or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= now),
+            permissions.c.name == "organization:roles:assign_admin",
+            roles.c.status == "active",
+            or_(roles.c.archived_at.is_(None), roles.c.archived_at > now),
+        )
+    ).scalars()
+    return set(rows)
+
+
+def _ensure_administrator_remains(
+    connection, organization_id: UUID, now: datetime, *, excluded_user_ids: set[UUID] | None = None
+) -> None:
+    remaining = _effective_admin_user_ids(connection, organization_id, now) - (
+        excluded_user_ids or set()
+    )
+    if not remaining:
+        raise HTTPException(409, "Cannot remove the last active organization administrator")
+
+
+def _delegated_permissions(connection, actor: UUID, organization_id: UUID) -> dict[str, UUID]:
+    current_time = func.statement_timestamp()
+    platform_authorized = allowed(connection, actor, "instance:admin")
+    if platform_authorized:
+        rows = connection.execute(
+            select(permissions.c.name, permissions.c.id).where(
+                permissions.c.name.like("organization:%")
+            )
+        )
+        return {row.name: row.id for row in rows}
+    rows = connection.execute(
+        select(permissions.c.name, permissions.c.id)
+        .join(role_permissions, role_permissions.c.permission_id == permissions.c.id)
+        .join(roles, roles.c.id == role_permissions.c.role_id)
+        .join(assignments, assignments.c.role_id == roles.c.id)
+        .where(
+            assignments.c.user_id == actor,
+            assignments.c.scope_type == "organization",
+            assignments.c.scope_id == str(organization_id),
+            assignments.c.revoked_at.is_(None),
+            or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= current_time),
+            or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= current_time),
+            roles.c.status == "active",
+            permissions.c.name.like("organization:%"),
+            permissions.c.delegable.is_(True),
+            permissions.c.restricted.is_(False),
+            memberships.c.organization_id == organization_id,
+            memberships.c.status == "active",
+            or_(memberships.c.starts_on.is_(None), memberships.c.starts_on <= current_time),
+            or_(memberships.c.ends_on.is_(None), memberships.c.ends_on >= current_time),
+            people.c.status == "active",
+            users.c.active.is_(True),
+            organizations.c.status == "active",
+        )
+        .join(people, people.c.application_user_id == assignments.c.user_id)
+        .join(users, users.c.id == assignments.c.user_id)
+        .join(memberships, memberships.c.person_id == people.c.id)
+        .join(organizations, organizations.c.id == memberships.c.organization_id)
+    )
+    return {row.name: row.id for row in rows}
+
+
+@router.get("/organizations")
+def list_organizations(
+    request: Request, search: str | None = None, limit: int = Query(50, ge=1, le=100)
+):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        if allowed(connection, actor, "organization:read"):
+            query = select(organizations).where(organizations.c.status == "active")
+        else:
+            query = (
+                select(organizations)
+                .join(memberships, memberships.c.organization_id == organizations.c.id)
+                .join(people, people.c.id == memberships.c.person_id)
+                .where(
+                    people.c.application_user_id == actor,
+                    memberships.c.status == "active",
+                    organizations.c.status == "active",
+                )
+            )
+        if search:
+            query = query.where(organizations.c.display_name.ilike(f"%{search}%"))
+        return [
+            dict(row)
+            for row in connection.execute(
+                query.order_by(organizations.c.display_name).limit(limit)
+            ).mappings()
+        ]
+
+
+@router.post("/organizations", status_code=201)
+def create_organization(payload: OrganizationInput, request: Request):
+    actor = _session(request)
+    _permission(request, "organization:create")
+    identity, now = uuid4(), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        values = payload.model_dump() | {
+            "id": identity,
+            "created_by": actor,
+            "created_at": now,
+            "updated_at": now,
+        }
+        connection.execute(insert(organizations).values(**values))
+        _audit(connection, actor, "organization.create", "organization", identity)
+    return {
+        "id": identity,
+        **payload.model_dump(),
+        "status": "active",
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+@router.get("/organizations/{organization_id}")
+def get_organization(organization_id: UUID, request: Request):
+    _permission(request, "organization:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        row = (
+            connection.execute(
+                select(organizations).where(
+                    organizations.c.id == organization_id, organizations.c.status == "active"
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        raise HTTPException(404, "Organization not found")
+    return dict(row)
+
+
+@router.patch("/organizations/{organization_id}")
+def update_organization(organization_id: UUID, payload: OrganizationInput, request: Request):
+    _permission(request, "organization:update", organization_id)
+    now = datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        result = connection.execute(
+            update(organizations)
+            .where(organizations.c.id == organization_id, organizations.c.status == "active")
+            .values(**payload.model_dump(), updated_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Organization not found")
+        _audit(
+            connection,
+            _session(request),
+            "organization.update",
+            "organization",
+            organization_id,
+            organization_id,
+        )
+        return dict(
+            connection.execute(select(organizations).where(organizations.c.id == organization_id))
+            .mappings()
+            .one()
+        )
+
+
+@router.post("/organizations/{organization_id}/archive")
+def archive_organization(organization_id: UUID, request: Request):
+    _permission(request, "organization:archive", organization_id)
+    now = datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        result = connection.execute(
+            update(organizations)
+            .where(organizations.c.id == organization_id, organizations.c.status == "active")
+            .values(status="archived", archived_at=now, updated_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Organization not found")
+        _audit(
+            connection,
+            _session(request),
+            "organization.archive",
+            "organization",
+            organization_id,
+            organization_id,
+        )
+    return {"status": "archived"}
+
+
+@router.post("/organizations/{organization_id}/restore")
+def restore_organization(organization_id: UUID, request: Request):
+    _permission(request, "organization:update", organization_id)
+    now = datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        result = connection.execute(
+            update(organizations)
+            .where(organizations.c.id == organization_id, organizations.c.status == "archived")
+            .values(status="active", archived_at=None, updated_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Organization not found")
+        _audit(
+            connection,
+            _session(request),
+            "organization.restore",
+            "organization",
+            organization_id,
+            organization_id,
+        )
+    return {"status": "active"}
+
+
+@router.post("/organizations/{organization_id}/people", status_code=201)
+def create_person(organization_id: UUID, payload: PersonInput, request: Request):
+    _permission(request, "organization:members:manage", organization_id)
+    identity, now, actor = uuid4(), datetime.now(UTC), _session(request)
+    with request.app.state.engine.begin() as connection:
+        exists = connection.execute(
+            select(organizations.c.id).where(
+                organizations.c.id == organization_id, organizations.c.status == "active"
+            )
+        ).scalar_one_or_none()
+        if exists is None:
+            raise HTTPException(404, "Organization not found")
+        connection.execute(
+            insert(people).values(
+                id=identity,
+                created_by=actor,
+                created_at=now,
+                updated_at=now,
+                **payload.model_dump(),
+            )
+        )
+    return {"id": identity, **payload.model_dump(), "application_user_id": None}
+
+
+@router.get("/people/me")
+def get_own_profile(request: Request):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        row = (
+            connection.execute(select(people).where(people.c.application_user_id == actor))
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            user = connection.execute(select(users).where(users.c.id == actor)).mappings().one()
+            return {"id": None, "display_name": user["display_name"], "application_user_id": actor}
+        return {key: value for key, value in dict(row).items() if key not in {"email", "phone"}}
+
+
+@router.patch("/people/me")
+def update_own_profile(payload: SelfProfileInput, request: Request):
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        result = connection.execute(
+            update(people)
+            .where(people.c.application_user_id == actor)
+            .values(**payload.model_dump(), updated_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Person profile not found")
+    return {"status": "updated"}
+
+
+@router.get("/organizations/{organization_id}/people")
+def search_people(
+    organization_id: UUID,
+    request: Request,
+    search: str = Query(min_length=1, max_length=120),
+    limit: int = Query(20, ge=1, le=50),
+):
+    _permission(request, "organization:people:search", organization_id)
+    with request.app.state.engine.connect() as connection:
+        rows = connection.execute(
+            select(people.c.id, people.c.display_name)
+            .join(memberships, memberships.c.person_id == people.c.id)
+            .where(
+                memberships.c.organization_id == organization_id,
+                memberships.c.status == "active",
+                people.c.display_name.ilike(f"%{search}%"),
+            )
+            .order_by(people.c.display_name)
+            .limit(limit)
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+@router.get("/organizations/{organization_id}/members")
+def list_members(organization_id: UUID, request: Request, limit: int = Query(50, ge=1, le=100)):
+    _permission(request, "organization:members:read", organization_id)
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        rows = connection.execute(
+            select(
+                memberships.c.id,
+                memberships.c.organization_id,
+                memberships.c.person_id,
+                memberships.c.status,
+                memberships.c.membership_type,
+                memberships.c.job_title,
+                memberships.c.created_at,
+                people.c.display_name,
+            )
+            .join(people, people.c.id == memberships.c.person_id)
+            .where(
+                memberships.c.organization_id == organization_id, memberships.c.status != "ended"
+            )
+            .order_by(people.c.display_name)
+            .limit(limit)
+        ).mappings()
+        protected = "organization:membership:details:read" in scoped_permissions(
+            connection, actor, "organization", str(organization_id)
+        ) or allowed(connection, actor, "organization:membership:details:read")
+        return [
+            dict(row)
+            | (
+                {
+                    "employee_code": connection.execute(
+                        select(memberships.c.employee_code).where(memberships.c.id == row["id"])
+                    ).scalar_one()
+                }
+                if protected
+                else {}
+            )
+            for row in rows
+        ]
+
+
+@router.post("/organizations/{organization_id}/members", status_code=201)
+def create_membership(organization_id: UUID, payload: MembershipInput, request: Request):
+    _permission(request, "organization:members:manage", organization_id)
+    actor, identity, now = _session(request), uuid4(), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        connection.execute(
+            select(organizations.c.id)
+            .where(organizations.c.id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none() or (_ for _ in ()).throw(
+            HTTPException(404, "Organization not found")
+        )
+        if (
+            connection.execute(
+                select(people.c.id).where(people.c.id == payload.person_id)
+            ).scalar_one_or_none()
+            is None
+        ):
+            raise HTTPException(404, "Person not found")
+        existing = connection.execute(
+            select(memberships.c.id, memberships.c.status)
+            .where(
+                memberships.c.organization_id == organization_id,
+                memberships.c.person_id == payload.person_id,
+            )
+            .with_for_update()
+        ).one_or_none()
+        if existing and existing.status != "ended":
+            raise HTTPException(409, "Person already has a current membership")
+        if existing:
+            connection.execute(
+                update(memberships)
+                .where(memberships.c.id == existing.id)
+                .values(
+                    status="active",
+                    ends_on=None,
+                    updated_at=now,
+                    membership_type=payload.membership_type,
+                    job_title=payload.job_title,
+                    employee_code=payload.employee_code,
+                )
+            )
+            identity = existing.id
+        else:
+            connection.execute(
+                insert(memberships).values(
+                    id=identity,
+                    organization_id=organization_id,
+                    person_id=payload.person_id,
+                    status="active",
+                    starts_on=now,
+                    created_by=actor,
+                    created_at=now,
+                    updated_at=now,
+                    **payload.model_dump(),
+                )
+            )
+        _audit(connection, actor, "membership.create", "membership", identity, organization_id)
+    return {
+        "id": identity,
+        "organization_id": organization_id,
+        "person_id": payload.person_id,
+        "status": "active",
+    }
+
+
+@router.patch("/organizations/{organization_id}/members/{membership_id}")
+def update_membership(
+    organization_id: UUID, membership_id: UUID, payload: MembershipInput, request: Request
+):
+    _permission(request, "organization:members:manage", organization_id)
+    with request.app.state.engine.begin() as connection:
+        result = connection.execute(
+            update(memberships)
+            .where(
+                memberships.c.id == membership_id,
+                memberships.c.organization_id == organization_id,
+                memberships.c.status.in_(["active", "pending", "suspended"]),
+            )
+            .values(**payload.model_dump(), updated_at=datetime.now(UTC))
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Membership not found")
+    return {"id": membership_id, "status": "updated"}
+
+
+def _transition(
+    organization_id: UUID, membership_id: UUID, request: Request, status: str, permission: str
+):
+    _permission(request, permission, organization_id)
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        now = datetime.now(UTC)
+        _require_permission(connection, actor, permission, organization_id)
+        row = (
+            connection.execute(
+                select(memberships)
+                .where(
+                    memberships.c.id == membership_id,
+                    memberships.c.organization_id == organization_id,
+                )
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise HTTPException(404, "Membership not found")
+        if row["status"] == "active" and status != "active":
+            target_user = connection.execute(
+                select(people.c.application_user_id).where(people.c.id == row["person_id"])
+            ).scalar_one_or_none()
+            if target_user in _effective_admin_user_ids(connection, organization_id, now):
+                _ensure_administrator_remains(
+                    connection, organization_id, now, excluded_user_ids={target_user}
+                )
+        end = now if status == "ended" else None
+        if status == "active" and row["status"] != "active":
+            connection.execute(
+                update(assignments)
+                .where(
+                    assignments.c.user_id
+                    == select(people.c.application_user_id)
+                    .where(people.c.id == row["person_id"])
+                    .scalar_subquery(),
+                    assignments.c.scope_type == "organization",
+                    assignments.c.scope_id == str(organization_id),
+                    assignments.c.revoked_at.is_(None),
+                )
+                .values(revoked_at=now)
+            )
+        connection.execute(
+            update(memberships)
+            .where(memberships.c.id == membership_id)
+            .values(status=status, ends_on=end, updated_at=now)
+        )
+        _audit(
+            connection, actor, f"membership.{status}", "membership", membership_id, organization_id
+        )
+    return {"id": membership_id, "status": status}
+
+
+@router.post("/organizations/{organization_id}/members/{membership_id}/suspend")
+def suspend_membership(organization_id: UUID, membership_id: UUID, request: Request):
+    return _transition(
+        organization_id, membership_id, request, "suspended", "organization:members:suspend"
+    )
+
+
+@router.post("/organizations/{organization_id}/members/{membership_id}/reactivate")
+def reactivate_membership(organization_id: UUID, membership_id: UUID, request: Request):
+    return _transition(
+        organization_id, membership_id, request, "active", "organization:members:manage"
+    )
+
+
+@router.post("/organizations/{organization_id}/members/{membership_id}/end")
+def end_membership(organization_id: UUID, membership_id: UUID, request: Request):
+    return _transition(organization_id, membership_id, request, "ended", "organization:members:end")
+
+
+@router.get("/organizations/{organization_id}/members/{membership_id}")
+def get_membership(organization_id: UUID, membership_id: UUID, request: Request):
+    actor = _session(request)
+    _permission(request, "organization:members:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        row = (
+            connection.execute(
+                select(memberships).where(
+                    memberships.c.id == membership_id,
+                    memberships.c.organization_id == organization_id,
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        protected = allowed(connection, actor, "organization:membership:details:read") or (
+            "organization:membership:details:read"
+            in scoped_permissions(connection, actor, "organization", str(organization_id))
+        )
+    if row is None:
+        raise HTTPException(404, "Membership not found")
+    details = dict(row)
+    if not protected:
+        details.pop("employee_code", None)
+    return details
+
+
+@router.get("/organizations/{organization_id}/roles")
+def list_roles(organization_id: UUID, request: Request):
+    _permission(request, "organization:roles:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        return [
+            dict(row)
+            for row in connection.execute(
+                select(roles)
+                .where(
+                    (roles.c.organization_id == organization_id)
+                    | (
+                        roles.c.name.in_(
+                            (
+                                "organization_admin",
+                                "organization_manager",
+                                "organization_member",
+                                "organization_viewer",
+                            )
+                        )
+                    ),
+                    roles.c.status == "active",
+                )
+                .order_by(roles.c.name)
+            ).mappings()
+        ]
+
+
+@router.post("/organizations/{organization_id}/roles", status_code=201)
+def create_role(organization_id: UUID, payload: RoleInput, request: Request):
+    _permission(request, "organization:roles:manage", organization_id)
+    actor, now, role_id = _session(request), datetime.now(UTC), uuid4()
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        _require_permission(connection, actor, "organization:roles:manage", organization_id)
+        catalog = _delegated_permissions(connection, actor, organization_id)
+        known = set(connection.execute(select(permissions.c.name)).scalars())
+        if len(set(payload.permission_codes)) != len(payload.permission_codes) or any(
+            code not in known for code in payload.permission_codes
+        ):
+            raise HTTPException(422, "Unsupported permission code")
+        if any(code not in catalog for code in payload.permission_codes):
+            raise HTTPException(403, "Cannot delegate permissions beyond your authority")
+        if payload.code in {
+            "organization_admin",
+            "organization_manager",
+            "organization_member",
+            "organization_viewer",
+        }:
+            raise HTTPException(409, "Protected system role name")
+        connection.execute(
+            insert(roles).values(
+                id=role_id,
+                name=payload.code,
+                organization_id=organization_id,
+                display_name=payload.display_name,
+                description=payload.description,
+                scope_type="organization",
+                status="active",
+                revision=1,
+                created_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        if payload.permission_codes:
+            connection.execute(
+                insert(role_permissions),
+                [
+                    {"role_id": role_id, "permission_id": catalog[code]}
+                    for code in payload.permission_codes
+                ],
+            )
+        _audit(connection, actor, "role.create", "role", role_id, organization_id)
+    return {
+        "id": role_id,
+        "code": payload.code,
+        "display_name": payload.display_name,
+        "permission_codes": payload.permission_codes,
+        "revision": 1,
+    }
+
+
+@router.put("/organizations/{organization_id}/roles/{role_id}")
+def replace_role(organization_id: UUID, role_id: UUID, payload: RoleInput, request: Request):
+    _permission(request, "organization:roles:manage", organization_id)
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        now = datetime.now(UTC)
+        _require_permission(connection, actor, "organization:roles:manage", organization_id)
+        role = (
+            connection.execute(
+                select(roles)
+                .where(roles.c.id == role_id, roles.c.organization_id == organization_id)
+                .with_for_update()
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if role is None:
+            raise HTTPException(404, "Role not found")
+        if role["status"] != "active":
+            raise HTTPException(409, "Archived role cannot be edited")
+        if role["revision"] != payload.revision:
+            raise HTTPException(409, "Role revision conflict")
+        if payload.code in {
+            "organization_admin",
+            "organization_manager",
+            "organization_member",
+            "organization_viewer",
+        }:
+            raise HTTPException(409, "Protected system role name")
+        catalog = _delegated_permissions(connection, actor, organization_id)
+        known = set(connection.execute(select(permissions.c.name)).scalars())
+        if len(set(payload.permission_codes)) != len(payload.permission_codes) or any(
+            code not in known for code in payload.permission_codes
+        ):
+            raise HTTPException(422, "Unsupported permission code")
+        if any(code not in catalog for code in payload.permission_codes):
+            raise HTTPException(403, "Cannot delegate permissions beyond your authority")
+        if role["name"] in {
+            "organization_admin",
+            "organization_manager",
+            "organization_member",
+            "organization_viewer",
+        }:
+            raise HTTPException(403, "Protected system role cannot be modified")
+        removes_admin_authority = (
+            "organization:roles:assign_admin" not in payload.permission_codes
+            and connection.execute(
+                select(role_permissions.c.permission_id)
+                .join(permissions, permissions.c.id == role_permissions.c.permission_id)
+                .where(
+                    role_permissions.c.role_id == role_id,
+                    permissions.c.name == "organization:roles:assign_admin",
+                )
+            ).first()
+            is not None
+        )
+        if removes_admin_authority:
+            effective_admins = _effective_admin_user_ids(connection, organization_id, now)
+            assigned_users = set(
+                connection.execute(
+                    select(assignments.c.user_id).where(
+                        assignments.c.role_id == role_id,
+                        assignments.c.scope_type == "organization",
+                        assignments.c.scope_id == str(organization_id),
+                        assignments.c.revoked_at.is_(None),
+                        or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= now),
+                        or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= now),
+                    )
+                ).scalars()
+            )
+            _ensure_administrator_remains(
+                connection,
+                organization_id,
+                now,
+                excluded_user_ids=effective_admins & assigned_users,
+            )
+        connection.execute(
+            update(roles)
+            .where(roles.c.id == role_id)
+            .values(
+                name=payload.code,
+                display_name=payload.display_name,
+                description=payload.description,
+                revision=roles.c.revision + 1,
+                updated_at=now,
+            )
+        )
+        connection.execute(role_permissions.delete().where(role_permissions.c.role_id == role_id))
+        if payload.permission_codes:
+            connection.execute(
+                insert(role_permissions),
+                [
+                    {"role_id": role_id, "permission_id": catalog[code]}
+                    for code in payload.permission_codes
+                ],
+            )
+        _audit(connection, actor, "role.permissions.replace", "role", role_id, organization_id)
+        return {
+            "id": role_id,
+            "code": payload.code,
+            "permission_codes": payload.permission_codes,
+            "revision": role["revision"] + 1,
+        }
+
+
+@router.post(
+    "/organizations/{organization_id}/members/{membership_id}/roles/{role_name}", status_code=201
+)
+def grant_role(organization_id: UUID, membership_id: UUID, role_name: str, request: Request):
+    _permission(request, "organization:roles:assign", organization_id)
+    if role_name not in {
+        "organization_admin",
+        "organization_manager",
+        "organization_member",
+        "organization_viewer",
+    }:
+        raise HTTPException(404, "Role not found")
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        now = datetime.now(UTC)
+        _require_permission(connection, actor, "organization:roles:assign", organization_id)
+        row = connection.execute(
+            select(
+                memberships.c.person_id,
+                memberships.c.status,
+                memberships.c.starts_on,
+                memberships.c.ends_on,
+            )
+            .where(
+                memberships.c.id == membership_id, memberships.c.organization_id == organization_id
+            )
+            .with_for_update()
+        ).one_or_none()
+        if row is None or row.status != "active":
+            raise HTTPException(404, "Active membership not found")
+        if (row.starts_on is not None and row.starts_on > now) or (
+            row.ends_on is not None and row.ends_on < now
+        ):
+            raise HTTPException(409, "Membership is outside its validity period")
+        user_id = connection.execute(
+            select(people.c.application_user_id).where(people.c.id == row.person_id)
+        ).scalar_one_or_none()
+        if user_id is None:
+            raise HTTPException(409, "Membership person has no authenticated account")
+        target_person_active = connection.execute(
+            select(people.c.status).where(people.c.id == row.person_id)
+        ).scalar_one_or_none()
+        if target_person_active != "active":
+            raise HTTPException(409, "Membership person is inactive")
+        target_user_active = connection.execute(
+            select(users.c.active).where(users.c.id == user_id)
+        ).scalar_one_or_none()
+        if not target_user_active:
+            raise HTTPException(409, "Membership account is inactive")
+        if role_name in {"organization_manager", "organization_admin"}:
+            delegated = {
+                permission
+                for permission in scoped_permissions(
+                    connection, actor, "organization", str(organization_id)
+                )
+                if permission.startswith("organization:")
+            }
+            target_permissions = {
+                "organization:read",
+                "organization:members:read",
+                "organization:members:manage",
+                "organization:members:suspend",
+                "organization:members:end",
+                "organization:roles:read",
+                "organization:roles:assign",
+                "organization:roles:revoke",
+            }
+            if role_name == "organization_admin":
+                target_permissions |= {
+                    "organization:update",
+                    "organization:archive",
+                    "organization:membership:details:read",
+                    "organization:roles:assign_admin",
+                }
+            if not target_permissions.issubset(delegated) and not allowed(
+                connection, actor, "organization:roles:assign_admin"
+            ):
+                raise HTTPException(403, "Cannot delegate privileges beyond your authority")
+        if (
+            role_name == "organization_admin"
+            and "organization:roles:assign_admin"
+            not in scoped_permissions(connection, actor, "organization", str(organization_id))
+            and not allowed(connection, actor, "organization:roles:assign_admin")
+        ):
+            raise HTTPException(403, "Cannot delegate organization administrator privileges")
+        role_id = connection.execute(
+            select(roles.c.id).where(roles.c.name == role_name)
+        ).scalar_one_or_none()
+        if role_id is None:
+            raise HTTPException(404, "Role not found")
+        assign_scoped_role(
+            connection,
+            user_id,
+            role_name,
+            "organization",
+            str(organization_id),
+            now,
+            granted_by=actor,
+        )
+        connection.execute(
+            update(assignments)
+            .where(
+                assignments.c.user_id == user_id,
+                assignments.c.role_id == role_id,
+                assignments.c.scope_type == "organization",
+                assignments.c.scope_id == str(organization_id),
+                assignments.c.revoked_at.is_(None),
+            )
+            .values(granted_by=actor)
+        )
+        _audit(connection, actor, "role.grant", "membership", membership_id, organization_id)
+    return {"membership_id": membership_id, "role": role_name, "scope": str(organization_id)}
+
+
+@router.delete("/organizations/{organization_id}/members/{membership_id}/roles/{role_name}")
+def revoke_role(organization_id: UUID, membership_id: UUID, role_name: str, request: Request):
+    _permission(request, "organization:roles:revoke", organization_id)
+    actor, now = _session(request), datetime.now(UTC)
+    with request.app.state.engine.begin() as connection:
+        _lock_organization(connection, organization_id)
+        now = datetime.now(UTC)
+        _require_permission(connection, actor, "organization:roles:revoke", organization_id)
+        person_id = connection.execute(
+            select(memberships.c.person_id).where(
+                memberships.c.id == membership_id,
+                memberships.c.organization_id == organization_id,
+            )
+        ).scalar_one_or_none()
+        if person_id is None:
+            raise HTTPException(404, "Role assignment not found")
+        user_id = connection.execute(
+            select(people.c.application_user_id).where(people.c.id == person_id)
+        ).scalar_one_or_none()
+        role_id = connection.execute(
+            select(roles.c.id).where(roles.c.name == role_name)
+        ).scalar_one_or_none()
+        if user_id is None or role_id is None:
+            raise HTTPException(404, "Role assignment not found")
+        grants_admin_authority = (
+            connection.execute(
+                select(role_permissions.c.permission_id)
+                .join(permissions, permissions.c.id == role_permissions.c.permission_id)
+                .where(
+                    role_permissions.c.role_id == role_id,
+                    permissions.c.name == "organization:roles:assign_admin",
+                )
+            ).first()
+            is not None
+        )
+        if grants_admin_authority and user_id in _effective_admin_user_ids(
+            connection, organization_id, now
+        ):
+            _ensure_administrator_remains(
+                connection, organization_id, now, excluded_user_ids={user_id}
+            )
+        result = connection.execute(
+            update(assignments)
+            .where(
+                assignments.c.user_id == user_id,
+                assignments.c.role_id == role_id,
+                assignments.c.scope_type == "organization",
+                assignments.c.scope_id == str(organization_id),
+                assignments.c.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Role assignment not found")
+        _audit(connection, actor, "role.revoke", "membership", membership_id, organization_id)
+    return {"membership_id": membership_id, "role": role_name, "status": "revoked"}
+
+
+@router.get("/auth/organization-context")
+def organization_context(request: Request):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        person_id = connection.execute(
+            select(people.c.id).where(people.c.application_user_id == actor)
+        ).scalar_one_or_none()
+        if person_id is None:
+            return {"organizations": [], "permissions": []}
+        rows = connection.execute(
+            select(organizations.c.id, organizations.c.code, organizations.c.display_name)
+            .join(memberships, memberships.c.organization_id == organizations.c.id)
+            .where(
+                memberships.c.person_id == person_id,
+                memberships.c.status == "active",
+                organizations.c.status == "active",
+            )
+        ).mappings()
+        return {
+            "organizations": [dict(row) for row in rows],
+            "permissions": applicable_permissions(connection, actor),
+        }
+
+
+@router.get("/organizations/{organization_id}/role-assignments")
+def list_role_assignments(organization_id: UUID, request: Request):
+    _permission(request, "organization:roles:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        rows = connection.execute(
+            select(
+                assignments.c.id,
+                assignments.c.user_id,
+                roles.c.name.label("role"),
+                assignments.c.scope_type,
+                assignments.c.scope_id,
+                assignments.c.granted_by,
+                assignments.c.created_at,
+                assignments.c.revoked_at,
+            )
+            .join(roles, roles.c.id == assignments.c.role_id)
+            .where(
+                assignments.c.scope_type == "organization",
+                assignments.c.scope_id == str(organization_id),
+                assignments.c.revoked_at.is_(None),
+            )
+        ).mappings()
+        return [dict(row) for row in rows]
+
+
+@router.get("/auth/effective-permissions")
+def effective_permissions(request: Request):
+    actor = _session(request)
+    with request.app.state.engine.connect() as connection:
+        return {
+            "system": applicable_permissions(connection, actor),
+            "organizations": {
+                str(organization_id): scoped_permissions(
+                    connection, actor, "organization", str(organization_id)
+                )
+                for organization_id in connection.execute(
+                    select(organizations.c.id)
+                    .join(memberships, memberships.c.organization_id == organizations.c.id)
+                    .join(people, people.c.id == memberships.c.person_id)
+                    .where(people.c.application_user_id == actor, memberships.c.status == "active")
+                ).scalars()
+            },
+        }
+
+
+@router.get("/organizations/{organization_id}/units")
+def list_units(organization_id: UUID, request: Request):
+    _permission(request, "organization:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        return [
+            dict(row)
+            for row in connection.execute(
+                select(organizational_units)
+                .where(
+                    organizational_units.c.organization_id == organization_id,
+                    organizational_units.c.status == "active",
+                )
+                .order_by(organizational_units.c.display_order, organizational_units.c.name)
+            ).mappings()
+        ]
+
+
+@router.post("/organizations/{organization_id}/units", status_code=201)
+def create_unit(organization_id: UUID, payload: UnitInput, request: Request):
+    _permission(request, "organization:members:manage", organization_id)
+    actor, now, unit_id = _session(request), datetime.now(UTC), uuid4()
+    with request.app.state.engine.begin() as connection:
+        connection.execute(
+            select(organizations.c.id)
+            .where(organizations.c.id == organization_id, organizations.c.status == "active")
+            .with_for_update()
+        ).scalar_one_or_none() or (_ for _ in ()).throw(
+            HTTPException(404, "Organization not found")
+        )
+        if (
+            payload.parent_id is not None
+            and connection.execute(
+                select(organizational_units.c.id).where(
+                    organizational_units.c.id == payload.parent_id,
+                    organizational_units.c.organization_id == organization_id,
+                    organizational_units.c.status == "active",
+                )
+            ).scalar_one_or_none()
+            is None
+        ):
+            raise HTTPException(404, "Parent unit not found")
+        connection.execute(
+            insert(organizational_units).values(
+                id=unit_id,
+                organization_id=organization_id,
+                **payload.model_dump(),
+                responsible_membership_id=None,
+                status="active",
+                created_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        _audit(connection, actor, "unit.create", "organizational_unit", unit_id, organization_id)
+    return {
+        "id": unit_id,
+        **payload.model_dump(),
+        "organization_id": organization_id,
+        "status": "active",
+    }
+
+
+@router.get("/organizations/{organization_id}/units/hierarchy")
+def unit_hierarchy(organization_id: UUID, request: Request):
+    rows = list_units(organization_id, request)
+    by_parent: dict[str | None, list[dict]] = {}
+    for row in rows:
+        by_parent.setdefault(str(row["parent_id"]) if row["parent_id"] else None, []).append(row)
+
+    def build(parent: str | None) -> list[dict]:
+        return [{**row, "children": build(str(row["id"]))} for row in by_parent.get(parent, [])]
+
+    return build(None)
+
+
+@router.get("/organizations/{organization_id}/teams")
+def list_teams(
+    organization_id: UUID,
+    request: Request,
+    category: str | None = None,
+    unit_id: UUID | None = None,
+    search: str | None = None,
+):
+    _permission(request, "organization:read", organization_id)
+    query = select(teams).where(
+        teams.c.organization_id == organization_id, teams.c.status == "active"
+    )
+    if category:
+        query = query.where(teams.c.category == category)
+    if unit_id:
+        query = query.where(teams.c.unit_id == unit_id)
+    if search:
+        query = query.where(teams.c.name.ilike(f"%{search}%"))
+    with request.app.state.engine.connect() as connection:
+        return [
+            dict(row)
+            for row in connection.execute(query.order_by(teams.c.name).limit(100)).mappings()
+        ]
+
+
+@router.post("/organizations/{organization_id}/teams", status_code=201)
+def create_team(organization_id: UUID, payload: TeamInput, request: Request):
+    _permission(request, "organization:members:manage", organization_id)
+    actor, now, team_id = _session(request), datetime.now(UTC), uuid4()
+    with request.app.state.engine.begin() as connection:
+        if (
+            payload.unit_id
+            and connection.execute(
+                select(organizational_units.c.id).where(
+                    organizational_units.c.id == payload.unit_id,
+                    organizational_units.c.organization_id == organization_id,
+                    organizational_units.c.status == "active",
+                )
+            ).scalar_one_or_none()
+            is None
+        ):
+            raise HTTPException(404, "Organizational unit not found")
+        connection.execute(
+            insert(teams).values(
+                id=team_id,
+                organization_id=organization_id,
+                **payload.model_dump(),
+                status="active",
+                created_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        _audit(connection, actor, "team.create", "team", team_id, organization_id)
+    return {
+        "id": team_id,
+        **payload.model_dump(),
+        "organization_id": organization_id,
+        "status": "active",
+    }
+
+
+@router.get("/organizations/{organization_id}/teams/{team_id}/members")
+def list_team_members(organization_id: UUID, team_id: UUID, request: Request):
+    _permission(request, "organization:members:read", organization_id)
+    with request.app.state.engine.connect() as connection:
+        return [
+            dict(row)
+            for row in connection.execute(
+                select(
+                    team_memberships.c.id,
+                    team_memberships.c.responsibility,
+                    team_memberships.c.status,
+                    memberships.c.id.label("membership_id"),
+                    people.c.display_name,
+                )
+                .join(memberships, memberships.c.id == team_memberships.c.membership_id)
+                .join(people, people.c.id == memberships.c.person_id)
+                .where(
+                    team_memberships.c.organization_id == organization_id,
+                    team_memberships.c.team_id == team_id,
+                    team_memberships.c.status == "active",
+                )
+                .order_by(people.c.display_name)
+            ).mappings()
+        ]
+
+
+@router.post("/organizations/{organization_id}/teams/{team_id}/members", status_code=201)
+def add_team_member(
+    organization_id: UUID,
+    team_id: UUID,
+    membership_id: UUID,
+    request: Request,
+    responsibility: str = "member",
+):
+    _permission(request, "organization:members:manage", organization_id)
+    if responsibility not in {"lead", "deputy", "member", "specialist", "reviewer"}:
+        raise HTTPException(422, "Unsupported team responsibility")
+    actor, now, link_id = _session(request), datetime.now(UTC), uuid4()
+    with request.app.state.engine.begin() as connection:
+        connection.execute(
+            select(organizations.c.id)
+            .where(organizations.c.id == organization_id)
+            .with_for_update()
+        ).scalar_one_or_none() or (_ for _ in ()).throw(
+            HTTPException(404, "Organization not found")
+        )
+        member = connection.execute(
+            select(memberships.c.id).where(
+                memberships.c.id == membership_id,
+                memberships.c.organization_id == organization_id,
+                memberships.c.status == "active",
+            )
+        ).scalar_one_or_none()
+        team = connection.execute(
+            select(teams.c.id).where(
+                teams.c.id == team_id,
+                teams.c.organization_id == organization_id,
+                teams.c.status == "active",
+            )
+        ).scalar_one_or_none()
+        if member is None or team is None:
+            raise HTTPException(404, "Team or active organization membership not found")
+        connection.execute(
+            insert(team_memberships).values(
+                id=link_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                membership_id=membership_id,
+                responsibility=responsibility,
+                operational_title=None,
+                starts_on=now,
+                ends_on=None,
+                status="active",
+                assigned_by=actor,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        _audit(
+            connection, actor, "team.membership.add", "team_membership", link_id, organization_id
+        )
+    return {
+        "id": link_id,
+        "team_id": team_id,
+        "membership_id": membership_id,
+        "responsibility": responsibility,
+        "status": "active",
+    }
+
+
+@router.post("/organizations/{organization_id}/teams/{team_id}/archive")
+def archive_team(organization_id: UUID, team_id: UUID, request: Request):
+    _permission(request, "organization:members:manage", organization_id)
+    now, actor = datetime.now(UTC), _session(request)
+    with request.app.state.engine.begin() as connection:
+        result = connection.execute(
+            update(teams)
+            .where(
+                teams.c.id == team_id,
+                teams.c.organization_id == organization_id,
+                teams.c.status == "active",
+            )
+            .values(status="archived", updated_at=now)
+        )
+        if not result.rowcount:
+            raise HTTPException(404, "Team not found")
+        connection.execute(
+            update(team_memberships)
+            .where(team_memberships.c.team_id == team_id, team_memberships.c.status == "active")
+            .values(status="ended", ends_on=now, updated_at=now)
+        )
+        _audit(connection, actor, "team.archive", "team", team_id, organization_id)
+    return {"status": "archived"}

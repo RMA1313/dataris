@@ -40,6 +40,7 @@ from .identity import (
 from .lineage import router as lineage_router
 from .models import HealthResponse, SystemStatusResponse
 from .operations import router as operations_router
+from .organizations import router as organizations_router
 from .pipelines import router as pipelines_router
 from .products import router as products_router
 from .quality_evaluations import router as quality_evaluations_router
@@ -197,6 +198,7 @@ def create_app(
     )
     application.include_router(api)
     application.include_router(workspace_router)
+    application.include_router(organizations_router)
     application.include_router(catalog_router)
     application.include_router(acquisition_router)
     application.include_router(storage_router)

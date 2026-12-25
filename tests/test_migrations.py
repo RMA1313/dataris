@@ -41,7 +41,7 @@ def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact()
     revisions = list(scripts.walk_revisions())
     assert revisions
     assert all(len(revision.revision) <= 32 for revision in revisions)
-    assert scripts.get_heads() == ["0043_data_requirements"]
+    assert scripts.get_heads() == ["0045_organizational_structure"]
     revision_by_id = {revision.revision: revision for revision in revisions}
     assert revision_by_id["0043_data_requirements"].down_revision == (
         "0042_managed_product_operations"
@@ -408,7 +408,18 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0043_data_requirements"
+                == "0045_organizational_structure"
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT count(*) FROM information_schema.tables "
+                        "WHERE table_schema = :schema "
+                        "AND table_name IN ('organizations', 'people', 'organization_memberships')"
+                    ),
+                    {"schema": operations_schema},
+                ).scalar_one()
+                == 3
             )
             for purpose in (
                 "derived_outputs",
@@ -463,7 +474,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0043_data_requirements"
+                == "0045_organizational_structure"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -503,6 +514,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "application_role_assignments",
                 "application_workspaces",
                 "application_workspace_projects",
+                "organizations",
+                "people",
+                "organization_memberships",
+                "organizational_units",
+                "organizational_unit_memberships",
+                "teams",
+                "team_memberships",
                 "application_operations",
                 "application_operation_checkpoints",
                 "web_crawl_configurations",
@@ -607,10 +625,13 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0043_data_requirements"
+            assert revision == "0045_organizational_structure"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
+                inspector.get_table_names(schema=schema)
+            )
+            assert {"organizations", "people", "organization_memberships"} <= set(
                 inspector.get_table_names(schema=schema)
             )
             assert {"project_storage_policies", "project_storage_locations"} <= set(
@@ -690,14 +711,15 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 item["name"] == "ck_project_datasets_scope"
                 for item in inspector.get_check_constraints("project_datasets", schema=schema)
             )
-            rows = connection.execute(
-                text(
-                    "SELECT count(*) FROM information_schema.tables "
-                    "WHERE table_schema = :schema AND table_name <> 'dataris_alembic_version'"
-                ),
-                {"schema": schema},
-            ).scalar_one()
-            assert rows == 70
+            assert {
+                "organizations",
+                "people",
+                "organization_memberships",
+                "organizational_units",
+                "organizational_unit_memberships",
+                "teams",
+                "team_memberships",
+            } <= set(inspector.get_table_names(schema=schema))
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema

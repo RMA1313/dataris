@@ -24,16 +24,14 @@ def _application_metadata():
     if package:
         sys.path.insert(0, package)
         from dataris_api.authorization import authorization_metadata
-        from dataris_api.identity import identity_metadata
 
-        return identity_metadata, authorization_metadata
+        return authorization_metadata
     application_root = os.environ.get("DATARIS_APPLICATION_ROOT")
     if application_root:
         sys.path.insert(0, application_root)
         from dataris_api.authorization import authorization_metadata
-        from dataris_api.identity import identity_metadata
 
-        return identity_metadata, authorization_metadata
+        return authorization_metadata
     return None
 
 
@@ -79,7 +77,7 @@ def run_migrations_online() -> None:
     target_metadata = registry_metadata_for_schema(schema)
     identity_schema = None if schema == "public" else schema
     app_metadata = _application_metadata()
-    app_tables = () if app_metadata is None else app_metadata[0].sorted_tables
+    app_tables = () if app_metadata is None else app_metadata.sorted_tables
     for table in app_tables:
         if identity_schema is None:
             table.to_metadata(target_metadata)

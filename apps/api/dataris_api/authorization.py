@@ -5,18 +5,27 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
+    Integer,
     String,
     Table,
     UniqueConstraint,
     Uuid,
+    and_,
+    func,
     insert,
+    or_,
     select,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from .identity import identity_metadata, memberships, organizations, people, users
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -24,20 +33,47 @@ if TYPE_CHECKING:
 
     from sqlalchemy.engine import Connection
 
-from .identity import identity_metadata
-
 authorization_metadata = identity_metadata
 roles = Table(
     "application_roles",
     authorization_metadata,
     Column("id", Uuid(as_uuid=True), primary_key=True),
     Column("name", String(80), nullable=False, unique=True),
+    Column("organization_id", Uuid(as_uuid=True)),
+    Column("display_name", String(160)),
+    Column("description", String(2000)),
+    Column("scope_type", String(24), nullable=False, server_default="platform"),
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("revision", Integer, nullable=False, server_default="1"),
+    Column("created_by", Uuid(as_uuid=True)),
+    Column("created_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True)),
+    Column("archived_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(
+        ["organization_id"],
+        ["organizations.id"],
+        name="fk_application_roles_organization",
+        ondelete="RESTRICT",
+    ),
+    ForeignKeyConstraint(
+        ["created_by"],
+        ["application_users.id"],
+        name="fk_application_roles_creator",
+        ondelete="RESTRICT",
+    ),
+    CheckConstraint(
+        "scope_type IN ('platform','organization','workspace','project','resource','team')",
+        name="ck_application_roles_scope",
+    ),
+    CheckConstraint("status IN ('active','archived')", name="ck_application_roles_status"),
 )
 permissions = Table(
     "application_permissions",
     authorization_metadata,
     Column("id", Uuid(as_uuid=True), primary_key=True),
     Column("name", String(100), nullable=False, unique=True),
+    Column("delegable", Boolean, nullable=False, server_default="false"),
+    Column("restricted", Boolean, nullable=False, server_default="false"),
 )
 role_permissions = Table(
     "application_role_permissions",
@@ -74,6 +110,16 @@ assignments = Table(
     Column("scope_type", String(24), nullable=False),
     Column("scope_id", String(128), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    Column(
+        "granted_by", Uuid(as_uuid=True), ForeignKey("application_users.id", ondelete="RESTRICT")
+    ),
+    Column("revoked_at", DateTime(timezone=True)),
+    Column("valid_from", DateTime(timezone=True)),
+    Column("valid_until", DateTime(timezone=True)),
+    CheckConstraint(
+        "scope_type IN ('platform','organization','workspace','project','resource')",
+        name="ck_application_assignment_scope",
+    ),
     UniqueConstraint(
         "user_id", "role_id", "scope_type", "scope_id", name="uq_application_role_assignment"
     ),
@@ -90,9 +136,17 @@ Index(
     assignments.c.scope_id,
     assignments.c.role_id,
 )
+Index(
+    "uq_application_roles_org_name",
+    roles.c.organization_id,
+    roles.c.name,
+    unique=True,
+    postgresql_where=roles.c.organization_id.is_not(None),
+)
 
 
 def applicable_permissions(connection: Connection, user_id: UUID) -> list[str]:
+    current_time = func.statement_timestamp()
     rows = connection.execute(
         select(permissions.c.name)
         .select_from(
@@ -100,10 +154,17 @@ def applicable_permissions(connection: Connection, user_id: UUID) -> list[str]:
                 role_permissions, assignments.c.role_id == role_permissions.c.role_id
             ).join(permissions, permissions.c.id == role_permissions.c.permission_id)
         )
+        .join(roles, roles.c.id == assignments.c.role_id)
+        .join(users, users.c.id == assignments.c.user_id)
         .where(
             assignments.c.user_id == user_id,
             assignments.c.scope_type == "platform",
             assignments.c.scope_id == "*",
+            assignments.c.revoked_at.is_(None),
+            or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= current_time),
+            or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= current_time),
+            roles.c.status == "active",
+            users.c.active.is_(True),
         )
     ).scalars()
     return sorted(set(rows))
@@ -116,6 +177,7 @@ def allowed(connection: Connection, user_id: UUID, permission: str) -> bool:
 def scoped_permissions(
     connection: Connection, user_id: UUID, scope_type: str, scope_id: str
 ) -> list[str]:
+    current_time = func.statement_timestamp()
     rows = connection.execute(
         select(permissions.c.name)
         .select_from(
@@ -123,10 +185,35 @@ def scoped_permissions(
                 role_permissions, assignments.c.role_id == role_permissions.c.role_id
             ).join(permissions, permissions.c.id == role_permissions.c.permission_id)
         )
+        .join(roles, roles.c.id == assignments.c.role_id)
+        .outerjoin(people, people.c.application_user_id == assignments.c.user_id)
+        .outerjoin(users, users.c.id == assignments.c.user_id)
+        .outerjoin(
+            memberships,
+            and_(
+                assignments.c.scope_type == "organization",
+                assignments.c.scope_id == memberships.c.organization_id.cast(String),
+                memberships.c.person_id == people.c.id,
+            ),
+        )
+        .outerjoin(organizations, organizations.c.id == memberships.c.organization_id)
         .where(
             assignments.c.user_id == user_id,
+            assignments.c.revoked_at.is_(None),
+            or_(assignments.c.valid_from.is_(None), assignments.c.valid_from <= current_time),
+            or_(assignments.c.valid_until.is_(None), assignments.c.valid_until >= current_time),
             assignments.c.scope_type == scope_type,
             assignments.c.scope_id.in_([scope_id, "*"]),
+            roles.c.status == "active",
+            (assignments.c.scope_type != "organization")
+            | (
+                (people.c.status == "active")
+                & (users.c.active.is_(True))
+                & (organizations.c.status == "active")
+                & (memberships.c.status == "active")
+                & (memberships.c.starts_on.is_(None) | (memberships.c.starts_on <= current_time))
+                & (memberships.c.ends_on.is_(None) | (memberships.c.ends_on >= current_time))
+            ),
         )
     ).scalars()
     return sorted(set(rows))
@@ -192,7 +279,7 @@ def ensure_role(connection: Connection, role_name: str) -> UUID:
     if role is None:
         role = uuid4()
         connection.execute(insert(roles).values(id=role, name=role_name))
-    for permission_name in ROLE_PERMISSIONS[role_name]:
+    for permission_name in ROLE_PERMISSIONS.get(role_name, ()):
         permission = connection.execute(
             select(permissions.c.id).where(permissions.c.name == permission_name)
         ).scalar_one_or_none()
@@ -214,6 +301,7 @@ def assign_scoped_role(
     scope_type: str,
     scope_id: str,
     now: datetime,
+    granted_by: UUID | None = None,
 ) -> None:
     from uuid import uuid4
 
@@ -227,8 +315,12 @@ def assign_scoped_role(
             scope_type=scope_type,
             scope_id=scope_id,
             created_at=now,
+            granted_by=granted_by,
         )
-        .on_conflict_do_nothing(constraint="uq_application_role_assignment")
+        .on_conflict_do_update(
+            constraint="uq_application_role_assignment",
+            set_={"revoked_at": None, "granted_by": granted_by, "created_at": now},
+        )
     )
 
 
