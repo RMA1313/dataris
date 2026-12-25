@@ -58,6 +58,10 @@ const LazyCustomerPreviewView = IS_PREVIEW_BUILD
   ? lazy(() => import('../../preview/ui/CustomerPreviewView'))
   : null
 
+const LazyNotificationBell = IS_PREVIEW_BUILD
+  ? lazy(() => import('../../features/personal/NotificationBell'))
+  : null
+
 type Theme = 'light' | 'dark' | 'system'
 type WorkspaceOption = { id: string; name: string; status?: string }
 type ProjectOption = { id: string; workspace_id: string; name: string; status?: string }
@@ -664,6 +668,11 @@ export function AppShell() {
             )}
           </div>
           <div className="topbar-actions">
+            {!isCustomerPreview && preview && LazyNotificationBell && (
+              <Suspense fallback={null}>
+                <LazyNotificationBell />
+              </Suspense>
+            )}
             {!isCustomerPreview && (
               <button
                 type="button"

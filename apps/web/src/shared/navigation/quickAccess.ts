@@ -1,4 +1,14 @@
-export type QuickAccessKind = 'project' | 'workspace' | 'asset' | 'source' | 'page'
+export type QuickAccessKind =
+  | 'project'
+  | 'workspace'
+  | 'asset'
+  | 'source'
+  | 'page'
+  | 'team'
+  | 'person'
+  | 'work_item'
+  | 'review'
+  | 'decision'
 
 export interface QuickAccessItem {
   id: string
@@ -15,8 +25,8 @@ interface QuickAccessBucket {
 }
 
 const STORAGE_PREFIX = 'dataris:prefs:quick-access:v1:'
-const MAX_PINNED = 12
-const MAX_RECENT = 10
+const MAX_PINNED = 40
+const MAX_RECENT = 24
 
 function emptyBucket(): QuickAccessBucket {
   return { pinned: [], recent: [] }
@@ -102,6 +112,13 @@ export function recordRecentItem(
   const bucket = readBucket(userId)
   const filtered = bucket.recent.filter((r) => !(r.kind === item.kind && r.id === item.id))
   bucket.recent = [{ ...item, updatedAt: Date.now() }, ...filtered].slice(0, MAX_RECENT)
+  writeBucket(userId, bucket)
+  return bucket
+}
+
+export function removeRecentItem(userId: string, kind: QuickAccessKind, id: string): QuickAccessBucket {
+  const bucket = readBucket(userId)
+  bucket.recent = bucket.recent.filter((r) => !(r.kind === kind && r.id === id))
   writeBucket(userId, bucket)
   return bucket
 }

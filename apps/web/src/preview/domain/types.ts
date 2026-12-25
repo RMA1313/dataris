@@ -5,6 +5,80 @@
  * They are NEVER imported by Connected Mode production code.
  */
 
+import type {
+  CapacityAllocation,
+  DataResponsibility,
+  OrgInvitation,
+  OrgProfile,
+  OrgUnit,
+  PersonProfileExt,
+  PersonSkill,
+  RoleDefinition,
+  ScopedRoleAssignment,
+  SkillDefinition,
+  TeamExtendedMeta,
+  UnavailableTimeBlock,
+  WorkspaceExtendedMeta,
+} from './organizationTypes'
+import type {
+  CollaborationEntry,
+  DecisionRequest,
+  InboxItem,
+  NotificationPreferences,
+  NotificationRecord,
+  TaskWorkflowMeta,
+} from './personalTypes'
+
+import type {
+  ProjectExtendedMeta,
+  ProjectPhase,
+  TaskEntityReference,
+  TaskProjectMeta,
+  WorkPackage,
+} from './projectTypes'
+
+import type {
+  MilestoneExtendedMeta,
+  ProjectBaseline,
+  ProjectDataLink,
+  ProjectDeliverable,
+  ProjectEventRecord,
+  ProjectIssue,
+  ProjectRisk,
+  ProjectTemplate,
+  ScopeChangeProposal,
+  TaskBlockerRecord,
+  TaskDependency,
+} from './planningTypes'
+import type {
+  PublisherExtendedMeta,
+  PublishingPlatform,
+  SourceAccessMethod,
+  SourceCollection,
+  SourceEventRecord,
+  SourceExtendedMeta,
+  SourceSavedView,
+} from './sourceAtlasTypes'
+import type {
+  SavedSourceComparison,
+  SourceAcquisitionPlan,
+  SourceAssessment,
+  SourceDuplicateReview,
+  SourceMonitoringFinding,
+  SourceMonitoringObservation,
+  SourcePublicationExpectation,
+  SourcePublicationRecord,
+  SourceQueueState,
+  SourceRelationship,
+} from './sourceIntelTypes'
+
+export * from './organizationTypes'
+export * from './personalTypes'
+export * from './projectTypes'
+export * from './planningTypes'
+export * from './sourceAtlasTypes'
+export * from './sourceIntelTypes'
+
 export type PersonaId =
   | 'R01' | 'R02' | 'R03' | 'R04' | 'R05' | 'R06'
   | 'R07' | 'R08' | 'R09' | 'R10' | 'R11' | 'R12'
@@ -728,6 +802,58 @@ export interface SimulationWorld {
   messages: ConversationMessage[]
   internalNotes: InternalNote[]
   activityEvents: ActivityEvent[]
+  orgProfile: OrgProfile
+  orgUnits: OrgUnit[]
+  workspaceMeta: WorkspaceExtendedMeta[]
+  teamMeta: TeamExtendedMeta[]
+  personProfiles: PersonProfileExt[]
+  skills: SkillDefinition[]
+  personSkills: PersonSkill[]
+  dataResponsibilities: DataResponsibility[]
+  roleDefinitions: RoleDefinition[]
+  roleAssignments: ScopedRoleAssignment[]
+  invitations: OrgInvitation[]
+  unavailableBlocks: UnavailableTimeBlock[]
+  capacityAllocations: CapacityAllocation[]
+  taskWorkflowMeta: TaskWorkflowMeta[]
+  inboxItems: InboxItem[]
+  decisionRequests: DecisionRequest[]
+  notifications: NotificationRecord[]
+  notificationPreferencesByUser: Record<string, NotificationPreferences>
+  collaborationEntries: CollaborationEntry[]
+  projectMeta: ProjectExtendedMeta[]
+  projectPhases: ProjectPhase[]
+  workPackages: WorkPackage[]
+  taskProjectMeta: TaskProjectMeta[]
+  taskEntityReferences: TaskEntityReference[]
+  taskDependencies: TaskDependency[]
+  milestoneMeta: MilestoneExtendedMeta[]
+  projectTemplates: ProjectTemplate[]
+  projectRisks: ProjectRisk[]
+  projectIssues: ProjectIssue[]
+  taskBlockers: TaskBlockerRecord[]
+  projectDataLinks: ProjectDataLink[]
+  projectBaselines: ProjectBaseline[]
+  projectDeliverables: ProjectDeliverable[]
+  scopeChangeProposals: ScopeChangeProposal[]
+  projectEvents: ProjectEventRecord[]
+  publisherMeta: PublisherExtendedMeta[]
+  publishingPlatforms: PublishingPlatform[]
+  sourceMeta: SourceExtendedMeta[]
+  sourceAccessMethods: SourceAccessMethod[]
+  sourceCollections: SourceCollection[]
+  sourceSavedViews: SourceSavedView[]
+  sourceEvents: SourceEventRecord[]
+  sourceAssessments: SourceAssessment[]
+  sourceComparisons: SavedSourceComparison[]
+  sourceDuplicateReviews: SourceDuplicateReview[]
+  sourceRelationships: SourceRelationship[]
+  sourceMonitoringExpectations: SourcePublicationExpectation[]
+  sourceMonitoringObservations: SourceMonitoringObservation[]
+  sourceMonitoringFindings: SourceMonitoringFinding[]
+  sourcePublications: SourcePublicationRecord[]
+  sourceAcquisitionPlans: SourceAcquisitionPlan[]
+  sourceQueueStates: SourceQueueState[]
 }
 
 export interface SimulationState {

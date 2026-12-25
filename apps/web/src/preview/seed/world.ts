@@ -49,6 +49,12 @@ import type {
   Team,
   Workspace,
 } from '../domain/types'
+import { buildOrganizationSeedExtensions } from './organizationSeed'
+import { buildPersonalSeedExtensions } from './personalSeed'
+import { buildProjectSeedExtensions } from './projectSeed'
+import { buildPlanningSeedExtensions } from './planningSeed'
+import { buildSourceAtlasSeedExtensions } from './sourceAtlasSeed'
+import { buildSourceIntelSeedExtensions } from './sourceIntelSeed'
 
 export const SIMULATION_NOW = '2026-12-20T09:00:00Z'
 
@@ -1413,6 +1419,76 @@ export function createSeedWorld(): SimulationWorld {
     },
   ]
 
+  const orgExt = buildOrganizationSeedExtensions({
+    orgId: ORG_ID,
+    simulationNow: SIMULATION_NOW,
+    workspaces,
+    teams,
+    internalUsers,
+    projects,
+    assets,
+    sources,
+    products,
+    pipelines,
+  })
+
+  const personalExt = buildPersonalSeedExtensions({
+    simulationNow: SIMULATION_NOW,
+    internalUsers,
+    customerContacts,
+    projects,
+    tasks,
+    assets,
+    sources,
+    requests,
+    deliveries,
+    qualityIssues,
+    operations,
+    dataResponsibilities: orgExt.dataResponsibilities,
+  })
+
+  const projectExt = buildProjectSeedExtensions({
+    simulationNow: SIMULATION_NOW,
+    projects,
+    tasks,
+    taskWorkflowMeta: personalExt.taskWorkflowMeta,
+    assets,
+    assetVersions,
+    sources,
+    products,
+    qualityIssues,
+  })
+
+  const planningExt = buildPlanningSeedExtensions({
+    simulationNow: SIMULATION_NOW,
+    projects,
+    milestones,
+    tasks,
+    taskProjectMeta: projectExt.taskProjectMeta,
+    assets,
+    assetVersions,
+    sources,
+    deliveries,
+  })
+
+  const sourceAtlasExt = buildSourceAtlasSeedExtensions({
+    publishers,
+    sources,
+    assets,
+    projects,
+    teams,
+    simulationNow: SIMULATION_NOW,
+  })
+
+  const sourceIntelExt = buildSourceIntelSeedExtensions({
+    sources,
+    sourceMeta: sourceAtlasExt.sourceMeta,
+    sourceAccessMethods: sourceAtlasExt.sourceAccessMethods,
+    assets,
+    projects,
+    simulationNow: SIMULATION_NOW,
+  })
+
   return {
     schemaVersion: 1,
     simulationNow: SIMULATION_NOW,
@@ -1456,6 +1532,58 @@ export function createSeedWorld(): SimulationWorld {
     schedules,
     messages,
     internalNotes,
-    activityEvents,
+    activityEvents: [...activityEvents, ...orgExt.extraActivityEvents, ...personalExt.extraActivityEvents],
+    orgProfile: orgExt.orgProfile,
+    orgUnits: orgExt.orgUnits,
+    workspaceMeta: orgExt.workspaceMeta,
+    teamMeta: orgExt.teamMeta,
+    personProfiles: orgExt.personProfiles,
+    skills: orgExt.skills,
+    personSkills: orgExt.personSkills,
+    dataResponsibilities: orgExt.dataResponsibilities,
+    roleDefinitions: orgExt.roleDefinitions,
+    roleAssignments: orgExt.roleAssignments,
+    invitations: orgExt.invitations,
+    unavailableBlocks: orgExt.unavailableBlocks,
+    capacityAllocations: orgExt.capacityAllocations,
+    taskWorkflowMeta: personalExt.taskWorkflowMeta,
+    inboxItems: personalExt.inboxItems,
+    decisionRequests: personalExt.decisionRequests,
+    notifications: personalExt.notifications,
+    notificationPreferencesByUser: personalExt.notificationPreferencesByUser,
+    collaborationEntries: [...personalExt.collaborationEntries, ...sourceAtlasExt.extraCollaborationEntries],
+    projectMeta: projectExt.projectMeta,
+    projectPhases: projectExt.projectPhases,
+    workPackages: projectExt.workPackages,
+    taskProjectMeta: projectExt.taskProjectMeta,
+    taskEntityReferences: projectExt.taskEntityReferences,
+    taskDependencies: planningExt.taskDependencies,
+    milestoneMeta: planningExt.milestoneMeta,
+    projectTemplates: planningExt.projectTemplates,
+    projectRisks: planningExt.projectRisks,
+    projectIssues: planningExt.projectIssues,
+    taskBlockers: planningExt.taskBlockers,
+    projectDataLinks: planningExt.projectDataLinks,
+    projectBaselines: planningExt.projectBaselines,
+    projectDeliverables: planningExt.projectDeliverables,
+    scopeChangeProposals: planningExt.scopeChangeProposals,
+    projectEvents: planningExt.projectEvents,
+    publisherMeta: sourceAtlasExt.publisherMeta,
+    publishingPlatforms: sourceAtlasExt.publishingPlatforms,
+    sourceMeta: sourceAtlasExt.sourceMeta,
+    sourceAccessMethods: sourceAtlasExt.sourceAccessMethods,
+    sourceCollections: sourceAtlasExt.sourceCollections,
+    sourceSavedViews: sourceAtlasExt.sourceSavedViews,
+    sourceEvents: sourceAtlasExt.sourceEvents,
+    sourceAssessments: sourceIntelExt.sourceAssessments,
+    sourceComparisons: sourceIntelExt.sourceComparisons,
+    sourceDuplicateReviews: sourceIntelExt.sourceDuplicateReviews,
+    sourceRelationships: sourceIntelExt.sourceRelationships,
+    sourceMonitoringExpectations: sourceIntelExt.sourceMonitoringExpectations,
+    sourceMonitoringObservations: sourceIntelExt.sourceMonitoringObservations,
+    sourceMonitoringFindings: sourceIntelExt.sourceMonitoringFindings,
+    sourcePublications: sourceIntelExt.sourcePublications,
+    sourceAcquisitionPlans: sourceIntelExt.sourceAcquisitionPlans,
+    sourceQueueStates: sourceIntelExt.sourceQueueStates,
   }
 }

@@ -1,0 +1,1846 @@
+# DATARIS FRONTEND — FP-06A
+## Enterprise Data Source Atlas, Publishers and Source Intelligence Foundation
+
+Continue active development of the existing Dataris frontend.
+
+FP-00 through FP-05B have been implemented.
+
+You are now entering the specialized data management core of Dataris.
+
+Implement FP-06A directly.
+
+This is a product implementation task.
+
+Do not perform a standalone audit.
+Do not generate another product roadmap.
+Do not produce extensive management documentation.
+Do not stop after planning.
+
+The deliverable is working, polished, interactive software.
+
+Communicate and provide your final report in Persian.
+
+---
+
+## 1. Product mission
+
+Dataris is an operating environment for professional data organizations.
+
+Assume an organization with:
+
+- Dozens of data specialists.
+- Hundreds of terabytes of existing data.
+- Thousands of potential external and internal information sources.
+- Multiple acquisition teams.
+- Multiple simultaneous data development initiatives.
+- Continuous data maintenance responsibilities.
+- Internal data products and external client projects.
+
+The Source Atlas is the organization's institutional knowledge about where information exists, who produces it, what it contains, how it can be accessed and how it can support future data development.
+
+It is not a simple URL registry.
+
+It is not a bookmarks application.
+
+It is not a replacement for the enterprise data asset catalog.
+
+A source must be valuable and useful even before the first byte has been acquired.
+
+The organization must be able to identify, document, classify, research and reuse knowledge about information sources independently of current projects.
+
+---
+
+## 2. Existing architecture and mandatory reuse
+
+Inspect only the existing code necessary for implementation.
+
+Preserve and reuse:
+
+- Existing apps/web architecture.
+- Existing approved StatusPage.tsx.
+- Existing application shell.
+- Existing contextual navigation.
+- Existing workspace and project hierarchy.
+- Existing design tokens.
+- Existing shared InspectorPanel.
+- Existing organization and team model.
+- Existing people and responsibility selectors.
+- Existing access-control patterns.
+- Existing personal workspace.
+- Existing tasks and workflow commands.
+- Existing collaboration threads.
+- Existing notifications.
+- Existing bookmarks and recent items.
+- Existing project data references.
+- Existing project history.
+- Existing calendar utilities.
+- Existing SimulationWorld.
+- Existing 45 source identities.
+- Existing 80 data asset identities.
+- Existing source-related API integrations.
+- Existing preview isolation.
+- Existing authentication, cookies and CSRF.
+- Existing bilingual localization.
+- Existing light and dark themes.
+
+Do not create a second source registry independent of the existing source records.
+
+Extend the existing canonical source representation.
+
+Do not create separate disconnected fixtures for the atlas, projects, personal workspace or source details.
+
+Do not create another mock backend.
+
+Do not modify backend code.
+
+Do not modify the authoritative OpenAPI specification.
+
+Do not introduce a new application framework.
+
+Do not introduce Firebase or Firestore.
+
+Do not introduce heavy third-party dependencies.
+
+Do not create additional worktrees.
+
+Do not commit, push or deploy automatically.
+
+---
+
+## 3. Mandatory domain distinctions
+
+Implement a clear, extensible domain model.
+
+Distinguish at least the following concepts.
+
+### 3.1 Publisher
+
+An organization, institution, company, research group, authority or other party responsible for producing, maintaining or publishing information.
+
+Examples:
+
+- National statistical organization.
+- International organization.
+- Government ministry.
+- Research institution.
+- Commercial data provider.
+- Internal organizational unit.
+- Community-driven initiative.
+
+A publisher is not necessarily a customer.
+
+A publisher may also have an existing organization reference.
+
+Avoid duplicating an existing organization unnecessarily.
+
+Publisher roles and customer relationships must remain independent.
+
+### 3.2 Publishing platform
+
+A portal, service, repository, platform or publication environment through which information is presented or distributed.
+
+One publisher may operate multiple platforms.
+
+One platform may distribute information from multiple publishers.
+
+A source may exist without a dedicated platform.
+
+### 3.3 Data source
+
+A logical, identifiable origin or externally available collection of information that can support data acquisition.
+
+Examples:
+
+- Annual agricultural production statistics.
+- Historical electricity generation statistics.
+- National business register.
+- Daily commodity prices.
+- Satellite imagery collection.
+- Open geographic boundary collection.
+- Public economic report archive.
+- Broadcast audio archive.
+- Research paper repository.
+
+A source must have a stable identity independent of URL changes.
+
+A source does not require an associated project.
+
+A source does not require an existing internal data asset.
+
+A source does not require successful acquisition.
+
+### 3.4 Source offering or collection
+
+Where useful, support subordinate identifiable series, tables, collections, publications or datasets exposed by a source.
+
+Do not require every source to contain subordinate collections.
+
+Simple sources must remain simple.
+
+Do not force all relationships into an artificial hierarchy.
+
+### 3.5 Distribution and access method
+
+A source may provide multiple ways to access information.
+
+Examples:
+
+- File download.
+- Bulk archive.
+- API.
+- Web table.
+- Search portal.
+- Spatial service.
+- Database connection.
+- Manual request.
+- Physical delivery.
+- Internal network location.
+- External storage.
+- Recurring subscription.
+
+A file URL is not the identity of the source.
+
+An access method is not necessarily an acquisition connector.
+
+### 3.6 Internal data asset
+
+An internally managed data resource acquired, produced or maintained by Dataris.
+
+Preserve the distinction between an external source and an internal data asset.
+
+One source may result in many assets.
+
+One asset may originate from multiple sources.
+
+An asset may be reused across multiple projects.
+
+Do not duplicate assets merely to create source relationships.
+
+### 3.7 Acquisition
+
+A separate operational process that obtains data from a source.
+
+Full execution belongs to FP-10.
+
+Do not implement an acquisition runtime in FP-06A.
+
+### 3.8 Relationship integrity
+
+Use stable references and typed relationships.
+
+Support multiple relevant publisher roles where necessary:
+
+- Producer.
+- Publisher.
+- Distributor.
+- Maintainer.
+- Republisher.
+
+Keep original production distinct from redistribution.
+
+Do not manufacture provenance.
+
+Relationships must not grant automatic access.
+
+---
+
+## 4. Visual direction
+
+The Source Atlas must become one of the signature experiences of Dataris.
+
+It should feel like a mature professional research and data discovery environment rather than an administrative CRUD panel.
+
+Use these products as references for selected qualities:
+
+- DataHub: discoverability and metadata navigation.
+- OpenMetadata: structured data context.
+- Google Dataset Search: search-centered exploration.
+- World Bank Data: discoverability of subjects and indicators.
+- Our World in Data: editorial clarity.
+- Are.na: calm collections and relationships.
+- Linear: precision and efficient interaction.
+- Observable: functional data visualization.
+
+Do not copy their interfaces literally.
+
+Maintain the approved identity:
+
+Editorial minimalism with engineering precision.
+
+### Mandatory design principles
+
+- Search-first interaction.
+- High information density without visual noise.
+- Typography-led hierarchy.
+- Distinctive but restrained editorial composition.
+- Clear metadata grouping.
+- Minimal container treatment.
+- Purposeful negative space.
+- Subtle separators.
+- Quiet visual hierarchy.
+- Contextual actions.
+- Fast keyboard operation.
+- Natural Persian microcopy.
+- Strong responsive adaptation.
+- Mature light and dark themes.
+
+Avoid:
+
+- Generic administrative dashboards.
+- A row of large KPI cards.
+- Repeating identical boxed cards.
+- Every metadata field inside its own box.
+- Excessive badge usage.
+- Oversized icons.
+- Decorative gradients.
+- Unnecessary shadows.
+- Artificial intelligence themed illustrations.
+- Fake data visualizations.
+- Generic globe illustrations.
+- Excessive permanent filters.
+- Long introductory explanations.
+- Empty tabs for future features.
+- Technical JSON as the primary user experience.
+
+Use the existing design tokens and local Vazirmatn typography.
+
+Use the exact Persian product name «دیتا ریس».
+
+---
+
+## 5. FP-06.01 — Source Atlas
+
+Build or upgrade the existing source exploration route.
+
+Prefer the existing `/sources` route where compatible.
+
+The source atlas must be globally accessible to authorized users independently of a selected project.
+
+Preserve project-specific source context where applicable.
+
+### 5.1 Main layout
+
+Design a professional research workspace with:
+
+- Compact page title.
+- Prominent search field.
+- Contextual source creation.
+- Saved views.
+- Filter controls.
+- View controls.
+- Actual accessible result counts.
+- Source results.
+- Optional contextual inspector.
+
+Do not overwhelm the user with all available metadata at once.
+
+### 5.2 Primary view: editorial results list
+
+Each result should communicate the most meaningful available details:
+
+- Source title.
+- Original title where useful.
+- Publisher.
+- Brief content description.
+- Relevant subject.
+- Geographic coverage.
+- Temporal coverage.
+- Update frequency.
+- Available access methods.
+- Existing acquisition relationship when known.
+- Meaningful current state.
+
+Use restrained typography and compact metadata.
+
+Avoid turning every source into an identical dashboard card.
+
+Support instant recognition and comparison.
+
+### 5.3 Secondary view: professional table
+
+Implement a dense configurable source table.
+
+Support appropriate columns:
+
+- Source identity.
+- Publisher.
+- Platform.
+- Domain.
+- Source type.
+- Geographic coverage.
+- Temporal coverage.
+- Frequency.
+- Access method.
+- Known formats.
+- Research status.
+- Acquisition status.
+- Responsible person.
+- Last verified date.
+- Last meaningful update.
+- Linked asset count.
+
+Support:
+
+- Column visibility.
+- Density.
+- Sorting.
+- Grouping.
+- Search.
+- Multi-selection.
+- Contextual bulk actions.
+- Personal view preferences.
+- Appropriate pagination or incremental rendering.
+- Sticky headers.
+- Safe row interactions.
+
+Do not expose every column by default.
+
+### 5.4 Organized exploration
+
+Support meaningful grouping and exploration by:
+
+- Subject area.
+- Publisher.
+- Country or geographic region.
+- Information modality.
+- Access method.
+- Update frequency.
+- Research state.
+- Responsible team.
+
+Provide meaningful navigation rather than decorative statistics.
+
+### 5.5 Contextual inspector
+
+Support opening a compact source inspector without leaving the current results.
+
+The inspector should include:
+
+- Source identity.
+- Publisher.
+- Content summary.
+- Coverage.
+- Access methods.
+- Available evidence.
+- Responsible person.
+- Related assets.
+- Related projects when authorized.
+- Bookmark.
+- Open full profile.
+- Edit when authorized.
+
+Preserve user search, filters and scroll context when closing the inspector.
+
+---
+
+## 6. FP-06.02 — Publishers and data providers
+
+Implement a dedicated publisher directory.
+
+Suggested route:
+
+`/publishers`
+
+Adapt to existing navigation conventions.
+
+### Publisher profile
+
+Support:
+
+- Stable identifier.
+- Persian preferred name.
+- Original or international name.
+- Short name.
+- Acronyms.
+- Alternate names.
+- Organization type.
+- Country of establishment.
+- Geographic operating scope.
+- Official website.
+- Description.
+- Subject areas.
+- Public contact information where appropriate.
+- Associated publishing platforms.
+- Associated sources.
+- Responsible internal researcher.
+- Related organizational references.
+- Research notes.
+- Evidence references.
+- Lifecycle state.
+
+Do not require a complete formal organization record before recording a potential publisher.
+
+Support provisional publisher registration.
+
+Allow authorized enrichment later.
+
+### Publisher interactions
+
+Implement:
+
+- Register publisher.
+- Edit publisher.
+- Search publisher.
+- Find by acronym or alternate spelling.
+- Associate an existing source.
+- Register a new associated source.
+- Inspect related platforms.
+- Inspect related source categories.
+- Inspect accessible derived assets.
+- Archive an eligible publisher.
+- Restore an eligible publisher.
+
+Preserve linked source identities.
+
+Do not cascade-delete sources when a publisher is archived.
+
+Do not automatically merge similar publishers.
+
+If possible duplicates are detected, provide a non-destructive warning.
+
+Full duplicate resolution belongs to FP-06B.
+
+### Publisher visual identity
+
+Use restrained original publisher marks where suitable.
+
+Use existing trustworthy logo assets only when locally available and authorized.
+
+Do not depend on remote logo APIs.
+
+Do not fabricate official logos.
+
+Provide deterministic fallback identity marks distinct from workspace marks.
+
+---
+
+## 7. FP-06.03 — Publishing platforms
+
+Implement the ability to manage data portals and publishing platforms independently of individual sources.
+
+Support:
+
+- Platform name.
+- Original name.
+- Platform type.
+- Primary public URL.
+- Associated publishers.
+- Maintainers.
+- Description.
+- Available languages.
+- Subject coverage.
+- Access characteristics.
+- Supported access methods.
+- Related sources.
+- Notes.
+- Last verification information.
+
+Examples of platform types:
+
+- Statistical portal.
+- Open data portal.
+- Research repository.
+- Data marketplace.
+- API platform.
+- Geographic information portal.
+- Document repository.
+- Digital archive.
+- Institutional website.
+- Internal information system.
+
+Allow a single publisher to operate several platforms.
+
+Allow a platform to expose sources belonging to multiple producers.
+
+Support sources without platforms.
+
+Avoid forcing a platform into a single mandatory parent-child structure.
+
+Allow platform creation and association from a source registration flow without losing current form progress.
+
+---
+
+## 8. FP-06.04 — Progressive source registration
+
+Source registration should be exceptionally fast.
+
+Researchers must be able to record newly discovered sources without completing a large metadata form.
+
+Implement two complementary modes.
+
+### 8.1 Quick capture
+
+Available from the source atlas and relevant contextual actions.
+
+Minimum meaningful information:
+
+- A title or a valid supported locator.
+
+Optional quick information:
+
+- URL.
+- Publisher.
+- Subject.
+- Short note.
+- Responsible person.
+- Project reference.
+- Suggested next action.
+
+Allow a source without a public URL.
+
+Allow a source with unknown publisher.
+
+Allow incomplete coverage.
+
+Mark newly captured sources as unassessed unless otherwise supported by valid existing evidence.
+
+Provide appropriate defaults.
+
+Allow keyboard-first submission.
+
+Prevent duplicate submissions.
+
+Do not trigger remote crawling or acquisition.
+
+Do not automatically infer authoritative metadata from a URL.
+
+Where appropriate, use a provisional display label derived from the hostname while clearly distinguishing it from a verified title.
+
+### 8.2 Detailed registration
+
+Use progressive disclosure and logically organized sections.
+
+Suggested sections:
+
+1. Identity.
+2. Publisher and platform.
+3. Content.
+4. Geographic coverage.
+5. Temporal coverage.
+6. Information structure.
+7. Access methods.
+8. Publication and update patterns.
+9. Internal responsibility.
+10. Evidence and notes.
+
+Allow saving partially completed information.
+
+Do not require every metadata field.
+
+Support meaningful validation without unnecessary friction.
+
+Preserve user progress during inline creation of related publishers or platforms.
+
+Support:
+
+- Create.
+- Edit.
+- Cancel.
+- Unsaved changes protection.
+- Duplicate submission prevention.
+- Permission-aware selection.
+- Draft preservation using existing safe patterns.
+- Clear validation.
+- Meaningful failure recovery.
+
+### 8.3 Duplicate hints
+
+Use lightweight existing-information matching such as:
+
+- Normalized title.
+- Alternate title.
+- Publisher.
+- Safely normalized locator.
+- External identifier.
+
+Show potential duplicates before creation.
+
+Do not block valid related sources merely because they share a publisher or domain.
+
+Do not strip meaningful query parameters or assume different resources are identical.
+
+Do not merge records automatically.
+
+---
+
+## 9. FP-06.05 — Comprehensive source profile
+
+Design an exceptional full source profile.
+
+This should be one of the highest-quality pages in the application.
+
+Suggested route:
+
+`/sources/:sourceId`
+
+Preserve existing URL conventions and connected routes.
+
+### 9.1 Profile header
+
+Include:
+
+- Source name.
+- Original name when useful.
+- Publisher.
+- Primary subject.
+- Responsible person.
+- Bookmark.
+- Relevant contextual actions.
+- Meaningful research or lifecycle state.
+
+Avoid an oversized banner.
+
+### 9.2 Information architecture
+
+Use compact contextual navigation.
+
+Suggested sections:
+
+- معرفی
+- محتوا و پوشش
+- روش‌های دسترسی
+- داده‌های مرتبط
+- بررسی‌ها و یادداشت‌ها
+- تاریخچه
+
+Do not create empty permanent tabs.
+
+Use meaningful availability conditions.
+
+### 9.3 Source overview
+
+The reader should quickly understand:
+
+- What information is produced.
+- Who produces it.
+- Who distributes it.
+- What geographic and temporal areas it covers.
+- What the principal units of observation are.
+- What access alternatives exist.
+- Whether the organization has previously acquired it.
+- Which important limitations are already known.
+- Who is responsible for maintaining the source record.
+
+Use an asymmetric editorial layout where appropriate.
+
+Support a primary reading area and a compact contextual metadata area.
+
+Do not represent every field as a card.
+
+### 9.4 Identity and metadata
+
+Support where applicable:
+
+- Preferred title.
+- Original title.
+- Alternate titles.
+- Acronym.
+- External identifiers.
+- Source identifier.
+- Original language.
+- Available languages.
+- Source type.
+- Description.
+- Methodology summary.
+- Known limitations.
+- Publisher role references.
+- Platform references.
+- Relevant topics.
+- Reference documents.
+- Metadata evidence.
+- Created by.
+- Created at.
+- Last updated by.
+- Last updated at.
+- Last verified by.
+- Last verified at.
+
+Raw internal UUIDs must not be primary visible identifiers.
+
+Technical identifiers may be available through appropriate secondary details.
+
+### 9.5 Knowledge and evidence
+
+Reuse the existing CollaborationThread.
+
+Support:
+
+- Research notes.
+- Questions.
+- Internal expert observations.
+- Evidence references.
+- Public methodology links.
+- Existing authorized document references.
+- Follow-up task creation.
+- Authorized mentions.
+- Bookmarks.
+- History.
+
+Do not replace evidence with unsupported assertions.
+
+Keep internal research notes private from external customers.
+
+Do not invent a separate attachment storage system.
+
+---
+
+## 10. FP-06.06 — Content and coverage
+
+This section is important for future requirements matching in FP-08.
+
+Implement structured coverage rather than relying exclusively on textual descriptions.
+
+### 10.1 Subject coverage
+
+Support:
+
+- Hierarchical domain references.
+- Multiple subjects.
+- Keywords.
+- Entity types.
+- Indicators.
+- Variables.
+- Measures.
+- Dimensions.
+- Observation units.
+- Classification systems where known.
+
+Examples:
+
+- Agriculture.
+- Energy.
+- Trade.
+- Industry.
+- Transport.
+- Logistics.
+- Telecommunications.
+- Demographics.
+- Geography.
+- Environment.
+- Economic statistics.
+- Organizations.
+- Documents.
+- Audio.
+- Imagery.
+
+Use reusable typed references.
+
+Do not create an entire enterprise glossary or master-data management system.
+
+The advanced governance model belongs to FP-12.
+
+### 10.2 Information modality
+
+Support existing Dataris modalities:
+
+- Tabular data.
+- Documents.
+- Geospatial data.
+- Audio.
+- Images.
+- Video.
+- Time series.
+- Graph and relationship data.
+- Streaming data.
+- Semi-structured data.
+- Web content.
+
+Preserve the existing treatment of AI-related usage as an additional facet where applicable.
+
+One source may provide multiple modalities.
+
+Do not force every source into a tabular structure.
+
+### 10.3 Geographic coverage
+
+Support:
+
+- Global.
+- Multinational.
+- Region.
+- Country.
+- First-level administrative region.
+- Lower-level administrative region.
+- City.
+- Local area.
+- Custom geographic scope.
+- Unknown.
+- Not applicable.
+
+Support multiple geographic areas.
+
+Distinguish:
+
+- Publisher country.
+- Geographic coverage of the information.
+- Geographic granularity.
+- Location of the original platform.
+
+These are not interchangeable.
+
+Do not interpret a publisher's registered country as its information coverage.
+
+Reuse existing geographic reference information when available.
+
+Do not manufacture authoritative administrative boundaries.
+
+Provide searchable geographic coverage and a clear structured summary.
+
+Implement geographic visualization only when locally available geographic data and existing infrastructure support accurate rendering.
+
+Do not download new basemaps or introduce map infrastructure for this package.
+
+### 10.4 Temporal coverage
+
+Support:
+
+- Earliest period.
+- Latest period.
+- Open-ended coverage.
+- Multiple coverage intervals.
+- Known temporal gaps.
+- Temporal granularity.
+- Frequency.
+- Publication delay when known.
+- Historical depth.
+- Source calendar system.
+- Observation period.
+- Publication date.
+- Retrieval date.
+- Last verification date.
+
+Preserve the distinction between:
+
+- Date the information describes.
+- Date the information was published.
+- Date the organization retrieved it.
+- Date the source metadata was verified.
+
+Do not use a record's last updated timestamp as the data's reference date.
+
+Support appropriate precision:
+
+- Year.
+- Quarter.
+- Month.
+- Day.
+- Timestamp.
+- Irregular period.
+
+Do not silently convert a year-only value into an authoritative January 1 date.
+
+Use normalized comparable values and preserve original source precision.
+
+Reuse the existing Jalali/Gregorian and timezone utilities.
+
+### 10.5 Coverage visualization
+
+Design calm, useful coverage presentations.
+
+Where applicable, support:
+
+- Historical coverage strips.
+- Visible gaps in known periods.
+- Multiple series with different time ranges.
+- Geographic scope hierarchy.
+- Variable lists.
+- Searchable field summaries.
+- Modality-specific summaries.
+
+Do not fabricate completeness percentages.
+
+Distinguish:
+
+- Known coverage.
+- Unknown coverage.
+- Partial coverage.
+- Not applicable.
+
+The absence of documented coverage is not evidence that the source lacks information.
+
+---
+
+## 11. Source structure and information elements
+
+Support optional documentation of the source's known structure.
+
+For tabular sources:
+
+- Table or collection name.
+- Original field name.
+- Persian display name.
+- Description.
+- Known data type.
+- Unit.
+- Optional classification system.
+- Example of a safely displayable synthetic value.
+- Known nullability when documented.
+- Relevant subject or variable.
+
+For documents:
+
+- Publication categories.
+- Document types.
+- Language.
+- Publication frequency.
+- File formats.
+- Available extraction characteristics.
+
+For geospatial sources:
+
+- Spatial representation.
+- Known coordinate reference system.
+- Geometry type.
+- Spatial resolution.
+- Coverage description.
+
+For audio and video:
+
+- Content category.
+- Languages.
+- Known format.
+- Duration information when available.
+- Publication pattern.
+- Known sampling characteristics.
+
+For time series:
+
+- Measure.
+- Unit.
+- Temporal interval.
+- Dimensions.
+- Historical availability.
+
+For graph data:
+
+- Entity types.
+- Relationship types.
+- Known identifiers.
+
+Do not force irrelevant metadata fields onto other source types.
+
+Do not invent structural metadata.
+
+Allow documenting known information without requiring actual data acquisition.
+
+Label source-declared structure separately from internally observed structure.
+
+The complete internal asset profiling experience belongs to FP-07.
+
+---
+
+## 12. FP-06.07 — Access methods and distributions
+
+Implement multiple access methods per source.
+
+### Access method categories
+
+Support:
+
+- Direct file.
+- Bulk file archive.
+- REST API.
+- Other API.
+- Web page.
+- Search portal.
+- Spatial data service.
+- Database.
+- Public repository.
+- Manual request.
+- Subscription.
+- Internal system.
+- Network location reference.
+- Physical transfer.
+- Other.
+
+### Access method metadata
+
+Support where applicable:
+
+- Display name.
+- Method type.
+- Public locator.
+- Public documentation link.
+- File format.
+- Media type.
+- Compression.
+- Known size.
+- Supported filters.
+- Pagination description.
+- Known request limits.
+- Availability pattern.
+- Authentication requirement.
+- Source-specific notes.
+- Preferred access method.
+- Last verified date.
+- Verification evidence.
+
+Support multiple distributions for the same logical information.
+
+For example, one source might provide:
+
+- CSV bulk archive.
+- API-based access.
+- A public web interface.
+- Periodic downloadable releases.
+
+Do not create separate unrelated sources simply because several formats exist.
+
+### Security
+
+Do not collect, display or persist:
+
+- Passwords.
+- Private API keys.
+- Bearer tokens.
+- Session cookies.
+- Database connection credentials.
+- Signed URLs containing temporary secrets.
+- Secret query parameters.
+
+Use existing safe connection references where supported.
+
+Do not automatically perform network requests to user-entered URLs.
+
+Do not introduce arbitrary server-side fetching.
+
+Do not implement a web crawler.
+
+Validate permitted public URL schemes.
+
+Use safe external-link handling.
+
+Treat all external metadata, titles, descriptions and locator values as untrusted input.
+
+Prevent unsafe HTML rendering.
+
+Keep sensitive internal location information restricted to authorized users.
+
+### Interaction
+
+Implement:
+
+- Add access method.
+- Edit access method.
+- Remove eligible access method.
+- Mark preferred method.
+- Open safe public documentation.
+- Copy sanitized public locator.
+- Inspect method details.
+- Inspect associated existing acquisition references.
+
+Do not expose a fake connection test.
+
+Do not provide a fake download success.
+
+Do not claim an access method is operational merely because a URL was entered.
+
+---
+
+## 13. Access and reuse policy — intentionally lightweight
+
+Do not build an extensive licensing or legal compliance engine in FP-06A.
+
+For project and customer-provided information, Dataris may operate under established reuse agreements.
+
+Support simple factual metadata:
+
+- Origin category.
+- Agreement reference when available.
+- Known reuse status.
+- Documented exceptions.
+- Internal restrictions.
+- Public license reference when relevant.
+- Unknown or unassessed status.
+
+Distinguish:
+
+- Ownership.
+- Permission to use.
+- Permission to share.
+- Permission to redistribute.
+
+Do not infer ownership solely from possession or acquisition.
+
+Do not infer public redistribution permission from internal reuse rights.
+
+Do not make legal metadata an unnecessary barrier to initial source registration.
+
+Preserve existing user, organization and client isolation.
+
+---
+
+## 14. FP-06.08 — Search, filtering and collections
+
+The Source Atlas must be useful with thousands of sources.
+
+Build fast, predictable, research-oriented discovery.
+
+### Search
+
+Support searching by:
+
+- Persian source title.
+- Original source title.
+- Alternate titles.
+- Acronyms.
+- Publisher.
+- Platform.
+- Subject.
+- Keywords.
+- Indicators.
+- Variables.
+- Field names.
+- Geographic coverage.
+- Public hostname.
+- Existing source code.
+
+Reuse Persian normalization.
+
+Support:
+
+- Arabic and Persian character normalization.
+- Arabic and Persian digits.
+- Multi-word search.
+- Appropriate whitespace normalization.
+- Mixed Persian and English queries.
+- Bidirectional technical text.
+
+Preserve original canonical text.
+
+Implement deterministic relevance ranking.
+
+Prioritize exact title and identifier matches over weak metadata matches.
+
+Do not claim semantic or AI-powered search.
+
+### Filters
+
+Implement composable filters including:
+
+- Publisher.
+- Platform.
+- Subject.
+- Geographic coverage.
+- Geographic granularity.
+- Temporal range.
+- Publication frequency.
+- Information modality.
+- File format.
+- Access method.
+- Authentication requirement.
+- Existing acquisition.
+- Research status.
+- Responsible person.
+- Responsible team.
+- Last verification period.
+
+Use contextual filters and progressive disclosure.
+
+Do not permanently display an oversized filter panel.
+
+Allow users to:
+
+- Combine filters.
+- Remove individual filters.
+- Clear filters.
+- Save a view.
+- Restore a view.
+- Copy a safe filtered link.
+- Return to the same search after visiting a profile.
+
+Preserve appropriate filters in the URL.
+
+Never include secrets or unauthorized identifiers in shared links.
+
+### Temporal searching
+
+Where data is available, distinguish:
+
+- Sources overlapping a requested period.
+- Sources known to cover the full requested period.
+- Sources with insufficient coverage metadata.
+
+Do not treat unknown temporal information as confirmed full coverage.
+
+### Collections
+
+Implement personal and authorized organizational collections of existing sources.
+
+Examples:
+
+- منابع انرژی ایران
+- منابع تجارت جهانی
+- منابع پایش گندم
+- منابع داده‌های مکانی
+- منابع نیازمند بررسی
+- منابع صوتی فارسی
+
+Support:
+
+- Create collection.
+- Rename.
+- Edit description.
+- Add source.
+- Remove source.
+- Reorder where useful.
+- Bookmark.
+- Inspect authorized members.
+- Archive eligible collection.
+
+Collections contain references, not source copies.
+
+Removing a source from a collection must not delete the source.
+
+Sharing a collection must not automatically grant access to restricted sources.
+
+Keep saved searches distinct from manually curated collections.
+
+---
+
+## 15. Source status model
+
+Implement independent status dimensions.
+
+Do not create one overloaded status field.
+
+### Research status
+
+Examples:
+
+- Newly identified.
+- Under investigation.
+- Documented.
+- Assessed.
+- Rejected for a specific purpose.
+
+### Lifecycle status
+
+Examples:
+
+- Active record.
+- Suspended.
+- Retired.
+- Archived.
+
+### Technical accessibility
+
+Examples:
+
+- Unknown.
+- Observed accessible.
+- Observed degraded.
+- Observed unavailable.
+
+Technical accessibility must be based on actual recorded evidence or explicit simulated evidence.
+
+### Acquisition status
+
+Derive from actual acquisition relationships where possible:
+
+- Never acquired.
+- Acquisition planned.
+- Acquisition in progress.
+- Previously acquired.
+- Last acquisition failed.
+
+Do not infer technical availability from research status.
+
+Do not infer source reliability from the existence of an internal asset.
+
+Do not infer acquisition completion from registration.
+
+Full technical monitoring and reliability evaluation belong to FP-06B.
+
+---
+
+## 16. Integration with organization, projects and personal operations
+
+Use the existing shared product model.
+
+### Organization
+
+Allow assigning:
+
+- Source researcher.
+- Responsible maintainer.
+- Technical evaluator.
+- Acquisition specialist.
+- Responsible team.
+
+Do not create separate people records.
+
+### Projects
+
+Allow authorized users to:
+
+- Associate an existing source with a project.
+- Inspect existing project relationships.
+- Open an eligible related project.
+- Create a source investigation task.
+- Create an acquisition planning task.
+- Reference the source from an existing activity.
+
+Use the existing FP-05A task model.
+
+Do not create a project merely to register a source.
+
+Do not expose unrelated client projects.
+
+### Personal workspace
+
+When a source investigation task is assigned:
+
+- It appears in the assignee's personal workspace.
+- Appropriate inbox attention and notifications are generated.
+- Its deadline appears in the existing calendar.
+- The relationship to the source is preserved.
+
+Use existing task workflow commands and authorization.
+
+### Existing assets
+
+Display authorized known relationships with internal assets.
+
+Show the relationship type and pinned version when available.
+
+Allow navigation to existing working asset details.
+
+Do not create duplicate asset records.
+
+Do not claim that a linked asset proves all source content has been acquired.
+
+### Collaboration
+
+Reuse CollaborationThread.
+
+Support source-bound research notes, questions and mentions.
+
+Keep internal research discussions inaccessible to external client actors.
+
+---
+
+## 17. Realistic demonstration data
+
+Preserve the existing baseline:
+
+- One internal organization.
+- 30 internal members.
+- Six teams.
+- Five client organizations.
+- 12 projects.
+- 80 data assets.
+- 45 source identities.
+- 25 requests.
+- 240 tasks.
+- 18 products.
+
+Enrich the existing 45 sources rather than creating a parallel registry.
+
+Additional typed publisher, platform, distribution and coverage records may be introduced as necessary.
+
+Ensure meaningful realistic variation.
+
+Include examples inspired by domains such as:
+
+- International agricultural statistics.
+- Commodity trade.
+- Electricity generation.
+- Power plants.
+- Industrial facilities.
+- Data center information.
+- Internet infrastructure.
+- Geographic features.
+- Administrative boundaries.
+- Transport and logistics.
+- Corporate registries.
+- Economic documents.
+- Public reports.
+- Persian audio archives.
+- Document image collections.
+- Recurring commodity prices.
+
+Where existing compatible source identities allow, use recognizable public reference examples such as:
+
+- FAOSTAT.
+- UN Comtrade.
+- World Bank Open Data.
+- Eurostat.
+- Global Power Plant Database.
+- OpenStreetMap.
+- PeeringDB.
+- OpenCellID.
+- AGROVOC.
+- CONAB.
+- UNSD classifications.
+
+These are demonstration references, not a request to perform live data acquisition or external research.
+
+Do not invent authoritative factual statistics, credentials, operational endpoints or current live availability.
+
+Clearly distinguish synthetic coverage, simulated verification events and fictional acquisition records from actual external information.
+
+Do not rewrite an existing source identity into an unrelated source merely to satisfy the example list.
+
+### Mandatory scenario diversity
+
+Include:
+
+1. A newly discovered source with only a title.
+2. A source with a URL but no identified publisher.
+3. A publisher with multiple platforms.
+4. A platform containing multiple sources.
+5. A source with several access methods.
+6. A source with multiple geographic coverage areas.
+7. A source with incomplete temporal coverage.
+8. A source with known historical gaps.
+9. A source available only by manual request.
+10. A source requiring authentication.
+11. A source never acquired.
+12. A source associated with multiple existing assets.
+13. Several sources contributing to one asset.
+14. A source referenced by multiple projects.
+15. A source with internal research notes.
+16. A source under active investigation.
+17. A source with an existing quality concern.
+18. A source with different dates for publication, observation and retrieval.
+19. A source with non-tabular information.
+20. A source restricted from external actors.
+
+All relationships must remain coherent after actor switches and preview reset.
+
+---
+
+## 18. Required interactive acceptance scenarios
+
+Implement and verify meaningful behavior for at least the following:
+
+1. Browse all authorized sources without selecting a project.
+2. Switch between editorial list and table.
+3. Search using a Persian source title.
+4. Search using an English acronym.
+5. Search using mixed Persian and English.
+6. Search by documented field or variable.
+7. Combine subject, geography and temporal filters.
+8. Distinguish incomplete coverage from unknown coverage.
+9. Save and restore a filtered view.
+10. Register a title-only source.
+11. Register a source without a public URL.
+12. Register a source with an unknown publisher.
+13. Detect a potential duplicate without automatic merging.
+14. Create a provisional publisher.
+15. Associate multiple platforms with a publisher.
+16. Associate a source with an existing platform.
+17. Add multiple access methods.
+18. Edit a preferred access method.
+19. Reject an unsafe locator.
+20. Reject a locator containing embedded credentials or obvious secrets.
+21. Document multiple temporal coverage intervals.
+22. Document geographic granularity.
+23. Document source-declared information fields.
+24. Preserve temporal precision for year-only information.
+25. Open a source inspector from search results.
+26. Open the full profile and return with the same search context.
+27. Add a research note.
+28. Mention an authorized specialist.
+29. Create an investigation task.
+30. Verify the task in the specialist's personal workspace.
+31. Associate a source with an existing project.
+32. Inspect existing linked data assets.
+33. Add one source to multiple collections without duplication.
+34. Remove a collection relationship without deleting the source.
+35. Archive an eligible publisher without deleting its sources.
+36. Switch to a read-only user and prevent mutations.
+37. Switch between external client actors and verify isolation.
+38. Verify search counts do not disclose inaccessible records.
+39. Verify historical source references survive relevant edits.
+40. Reset the preview world consistently.
+
+Use existing actors and permissions.
+
+Do not broaden permissions merely to create a successful demo.
+
+---
+
+## 19. Engineering and performance
+
+Use strict TypeScript and existing implementation patterns.
+
+Keep domain logic independent of presentation.
+
+Separate:
+
+- Typed models.
+- Source selectors.
+- Search indexes.
+- Normalization.
+- Coverage calculations.
+- Commands.
+- Runtime providers.
+- Visual components.
+- Preview-only fixtures.
+
+Avoid:
+
+- Monolithic page files.
+- Repeated filtering of the complete world on every render.
+- Repeated nested publisher and asset lookups.
+- Per-render search index construction.
+- Redundant source copies.
+- Unbounded result rendering.
+- Loading the entire new module in the main entry bundle.
+- Global CSS growth from feature-specific components.
+
+Use appropriately scoped lazy-loaded styles.
+
+Use reusable components for:
+
+- Publisher identity.
+- Source identity.
+- Access methods.
+- Coverage intervals.
+- Source relationships.
+- Source search.
+- Metadata groups.
+- Entity references.
+
+Design the search and filtering architecture to scale beyond the 45 baseline sources.
+
+Use deterministic generated test fixtures outside the runtime seed for meaningful large-list testing.
+
+Do not inflate the main preview world solely for benchmarks.
+
+Preserve the previous production baseline:
+
+Main JavaScript: 846.28 kB.
+
+Main CSS: 142.64 kB.
+
+Report actual bundle changes.
+
+Do not sacrifice correctness to achieve artificially favorable bundle measurements.
+
+---
+
+## 20. Connected Mode and security
+
+Inspect and preserve existing real source APIs.
+
+Use only capabilities actually supported by:
+
+`docs/frontend-handoff/openapi.json`
+
+Do not invent endpoint names, request fields, permissions or response structures.
+
+Do not modify the authoritative contract.
+
+Where existing real source functionality is available, preserve or improve access through compatible provider boundaries.
+
+Do not replace working real integrations with unavailable placeholders.
+
+Keep unsupported functionality honestly unavailable.
+
+Do not silently redirect Connected Mode into preview handlers.
+
+Do not allow preview fixtures or mock implementations into the Connected production runtime.
+
+Preserve:
+
+- Authentication.
+- Authorization.
+- CSRF.
+- Existing safe URL utilities.
+- Query scope isolation.
+- Cache invalidation.
+- Actor isolation.
+- Client isolation.
+
+Ensure inaccessible source metadata cannot leak through:
+
+- Search results.
+- Facet counts.
+- Autocomplete.
+- Collections.
+- Recent items.
+- Bookmarks.
+- Publisher profiles.
+- Source relationships.
+- Project links.
+- Notifications.
+- Research notes.
+- Browser navigation history.
+
+Do not claim production security solely from preview filtering.
+
+---
+
+## 21. Responsive and accessibility requirements
+
+Support:
+
+- 320px.
+- 390px.
+- 768px.
+- 1024px.
+- 1440px.
+- 1920px.
+
+Desktop:
+
+- Professional source discovery workspace.
+- Optional persistent contextual inspector.
+- Efficient dense table.
+- Rich source profiles.
+- Keyboard-first navigation.
+
+Tablet:
+
+- Adaptive table visibility.
+- Appropriate filter presentation.
+- Contextual inspector overlay.
+
+Mobile:
+
+- Search-first experience.
+- Readable metadata.
+- Practical filtering.
+- Full-screen source details where appropriate.
+- No squeezed desktop table.
+- No unintended horizontal application overflow.
+
+Ensure:
+
+- Correct Persian RTL.
+- Correct English LTR.
+- Logical CSS properties.
+- Bidirectional isolation for URLs and technical names.
+- Keyboard access.
+- Focus restoration.
+- Accessible filters.
+- Reduced-motion support.
+- Dark/light consistency.
+- Appropriate contrast.
+- Meaningful empty, loading, error and unavailable states.
+
+---
+
+## 22. Automated verification
+
+Add meaningful tests covering:
+
+- Publisher and platform relationships.
+- Independent source registration.
+- Source identity stability.
+- Multiple distributions.
+- Source-to-asset relationships.
+- Source-to-project relationships.
+- Existing task integration.
+- Persian and English normalization.
+- Search relevance.
+- Composable filters.
+- Temporal precision.
+- Multiple coverage intervals.
+- Geographic scope.
+- Unknown coverage handling.
+- Safe locator validation.
+- Secret-bearing locator rejection.
+- Duplicate hints.
+- Collections.
+- Saved views.
+- Source archival.
+- Publisher archival.
+- Permission guards.
+- Read-only behavior.
+- Client isolation.
+- Restricted search counts.
+- Preview reset.
+- Existing project and personal workspace regression.
+- Connected runtime isolation.
+- Large-list search behavior.
+
+Include deterministic expected-result tests.
+
+Do not rely only on component rendering or snapshots.
+
+Run:
+
+- Typecheck.
+- Lint.
+- Full existing frontend test suite.
+- Production build.
+- Existing security checks.
+- Localization checks.
+- Preview leakage checks.
+
+Perform browser verification when available.
+
+Do not claim browser interaction or visual acceptance based solely on unit tests.
+
+Fix implementation defects discovered within this package before reporting completion.
+
+---
+
+## 23. Scope boundaries
+
+Do not begin FP-06B.
+
+Do not implement:
+
+- Full source reliability scoring.
+- Automated source monitoring.
+- Real network probes.
+- External crawling.
+- Actual file acquisition.
+- Credential management.
+- Automated connector execution.
+- Advanced source comparison.
+- Full duplicate merging.
+- Enterprise asset catalog replacement.
+- Requirement matching engine.
+- Automated data gap calculation.
+- Complete data governance engine.
+- Advanced enterprise licensing management.
+- AI-powered source recommendations.
+
+These capabilities belong to subsequent packages.
+
+Do not create empty placeholder pages for them.
+
+Do not create unrelated product management documentation.
+
+---
+
+## 24. Final delivery
+
+Provide a concise Persian engineering completion report including:
+
+1. Implemented capabilities.
+2. Routes and primary components.
+3. Source, publisher, platform and distribution model.
+4. Changes to existing shared source identities.
+5. Search and filtering behavior.
+6. Temporal and geographic coverage semantics.
+7. Project and personal workspace integration.
+8. Internal and external visibility behavior.
+9. Actual Connected Mode functionality.
+10. Preview-only functionality.
+11. Automated test results.
+12. Main JavaScript and CSS bundle differences.
+13. Remaining limitations.
+14. Practical demonstration guide.
+
+The demonstration guide must include actual actor names, source titles, publisher names, routes, search terms and expected outcomes.
+
+Explicitly distinguish:
+
+- Implemented.
+- Automatically tested.
+- Browser verified.
+- Connected backend verified.
+- Not verified.
+
+Do not mark unimplemented capabilities complete.
+
+Do not return an implementation plan instead of working software.
+
+Implement FP-06A now and stop before FP-06B.

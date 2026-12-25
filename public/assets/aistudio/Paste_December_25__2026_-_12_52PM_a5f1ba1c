@@ -1,0 +1,1410 @@
+# DATARIS FRONTEND — FP-06B
+## Source Assessment, Comparison, Relationships, Monitoring and Acquisition Planning
+
+Continue implementation of the existing Dataris frontend.
+
+FP-06A has been completed.
+
+Implement FP-06B directly in apps/web.
+
+This is an active product development task.
+
+Do not perform a separate audit.
+Do not produce a standalone planning document.
+Do not redesign unrelated product modules.
+Do not stop after describing implementation ideas.
+
+Communicate and provide the final engineering report in Persian.
+
+## 1. Product objective
+
+Transform the existing Source Atlas from a searchable source directory into a professional source research, evaluation and decision-making environment.
+
+A professional data organization must be able to:
+
+- Evaluate potential sources before acquisition.
+- Compare multiple sources for a specific purpose.
+- Understand differences in coverage.
+- Identify original producers and republishers.
+- Recognize potential duplicates.
+- Record complementary and alternative sources.
+- Monitor known publication and accessibility conditions.
+- Understand the potential impact of source changes.
+- Prioritize future acquisition.
+- Assign source-related research and preparation work.
+- Preserve institutional knowledge and decision history.
+
+This is not a generic monitoring dashboard.
+
+This is not a generic project management extension.
+
+The source remains the central entity of this package.
+
+## 2. Mandatory architectural continuity
+
+Preserve and extend the implementation delivered in FP-06A.
+
+Reuse:
+
+- SourceAtlasPage.
+- SourceProfilePage.
+- PublishersDirectoryPage.
+- SourceRegistrationDialog.
+- SourceIdentityMarks.
+- Existing Source Atlas search and filtering.
+- Existing source-atlas-api provider boundaries.
+- Existing source metadata.
+- Existing publisher metadata.
+- Existing publishing platforms.
+- Existing source access methods.
+- Existing source collections.
+- Existing saved views.
+- Existing source events.
+- Existing simulation world.
+- Existing task and project commands.
+- Existing personal workspace.
+- Existing organizational responsibilities.
+- Existing calendar.
+- Existing notification infrastructure.
+- Existing collaboration threads.
+- Existing permission and visibility selectors.
+
+Preserve all 45 source identities.
+
+Do not create a second source registry.
+
+Do not create independent copies of source records for comparison or monitoring.
+
+Keep typed relationships between entities.
+
+Avoid an uncontrolled proliferation of loosely synchronized sidecar structures.
+
+Implement cohesive domain modules, selectors and commands.
+
+Derive state from authoritative records wherever possible.
+
+Do not maintain redundant mutable summaries.
+
+The new UI components must remain independent of preview fixture types wherever practical.
+
+Use presentation models and provider boundaries that can later consume real APIs.
+
+Do not rewrite the existing working Connected Mode source listing.
+
+Do not modify backend files or the authoritative OpenAPI specification.
+
+## 3. Integrated FP-06A corrections
+
+Address the following during development.
+
+### 3.1 Temporal coverage correctness
+
+Inspect and correct coverage calculations.
+
+A documented earliest year and latest year do not prove continuous coverage.
+
+Support multiple disjoint intervals and known gaps.
+
+Example:
+
+Documented coverage:
+
+1990–2000
+2005–2025
+
+Requested period:
+
+1995–2010
+
+Result must not be full coverage.
+
+A known gap must prevent a false full-coverage result.
+
+Preserve year, quarter, month, day and timestamp precision.
+
+Do not confuse unknown coverage with confirmed absence.
+
+Implement deterministic unit tests covering:
+
+- Fully contained intervals.
+- Partial overlap.
+- Disjoint intervals.
+- Explicit gaps.
+- Adjacent compatible intervals.
+- Unknown boundaries.
+- Open-ended periods.
+- Different temporal precision.
+- Multiple intervals collectively covering a requested range.
+
+### 3.2 Source scalability
+
+Extend the synthetic test coverage beyond 500 sources.
+
+Use deterministic test-only generated fixtures for:
+
+- 1,000 sources.
+- 10,000 sources.
+- 50,000 sources where the environment permits.
+
+Measure actual search and filter behavior.
+
+Avoid repeated full-world transformations during rendering.
+
+Do not create 50,000 runtime preview records.
+
+Do not claim production scalability based solely on client-side benchmarks.
+
+### 3.3 Shared architectural boundaries
+
+Keep reusable components independent from the preview transport.
+
+Use the current shared domain model.
+
+Separate:
+
+- Assessment calculation.
+- Comparison preparation.
+- Relationship traversal.
+- Monitoring observations.
+- Publication expectations.
+- Acquisition planning.
+- Authorization.
+- UI presentation.
+
+Do not hardcode business logic in components.
+
+### 3.4 Regression protection
+
+Preserve working source registration, publisher association, safe access methods, collections, saved views, notes, task creation and project references.
+
+## 4. FP-06.09 — Evidence-based source assessment
+
+Implement a structured assessment mechanism.
+
+Do not implement an arbitrary universal source score.
+
+A source can be suitable for one purpose and unsuitable for another.
+
+An assessment must support a specific evaluation context.
+
+### Assessment record
+
+Support:
+
+- Stable assessment identity.
+- Source reference.
+- Optional offering or access method reference.
+- Assessment purpose.
+- Optional project reference.
+- Optional existing requirement reference.
+- Evaluator.
+- Evaluation date.
+- Assessment state.
+- Evidence.
+- Findings.
+- Limitations.
+- Recommendation.
+- Next review date.
+- Related follow-up tasks.
+- Historic assessment reference where applicable.
+
+Keep the assessment scope explicit.
+
+Support draft and finalized assessments.
+
+Finalized assessments must retain historical content.
+
+A new assessment does not overwrite the previous finalized assessment.
+
+Corrections must preserve a traceable history.
+
+### Assessment dimension A — Credibility and origin
+
+Include appropriate criteria:
+
+- Primary producer identification.
+- Original versus republished information.
+- Methodology documentation.
+- Source transparency.
+- Traceability of published information.
+- Known collection methodology.
+- Evidence of relevant organizational authority.
+- Known limitations in source methodology.
+
+Do not use publisher popularity as proof of data correctness.
+
+### Assessment dimension B — Content suitability
+
+Include:
+
+- Subject relevance.
+- Entity coverage.
+- Variable availability.
+- Geographic coverage.
+- Geographic granularity.
+- Temporal coverage.
+- Temporal granularity.
+- Historical depth.
+- Required identifiers.
+- Required units and classifications.
+
+Do not advertise a complete requirement matching engine.
+
+FP-08 will provide the full requirements and gap model.
+
+Use existing references and documented assessment criteria.
+
+### Assessment dimension C — Acquisition usability
+
+Include:
+
+- Available access methods.
+- Machine readability.
+- Schema availability.
+- Authentication requirements.
+- Extraction complexity.
+- Availability of bulk downloads.
+- Possibility of incremental acquisition.
+- Automation feasibility.
+- Known request limits.
+- Estimated acquisition effort.
+- Documented access restrictions.
+
+Distinguish estimated feasibility from verified successful acquisition.
+
+### Assessment dimension D — Reliability and maintainability
+
+Include:
+
+- Publication regularity.
+- Known update frequency.
+- Observed publication delays.
+- Freshness.
+- Historical availability.
+- Known accessibility observations.
+- Schema stability.
+- Data continuity.
+- Known maintenance risks.
+
+### Assessment outcomes
+
+Use meaningful categorical outcomes:
+
+- Meets the criterion.
+- Partially meets the criterion.
+- Does not meet the criterion.
+- Insufficient evidence.
+- Not applicable.
+
+Support appropriate evidence per criterion.
+
+Allow mandatory criteria.
+
+A failed mandatory criterion cannot be compensated by unrelated successful criteria.
+
+An unknown mandatory criterion must remain unresolved.
+
+Do not automatically classify a source as approved based on a simple average.
+
+Allow professional assessment conclusions:
+
+- Suitable for stated purpose.
+- Suitable with limitations.
+- Requires further investigation.
+- Unsuitable for stated purpose.
+
+A rejection for one use case must not globally invalidate the source.
+
+Clearly distinguish:
+
+- Source assessment.
+- Assessment of an acquired data asset.
+- Data quality execution.
+- Requirement satisfaction.
+- Commercial acceptance.
+
+### Assessment UI
+
+Implement:
+
+- New assessment.
+- Draft editing.
+- Evidence attachment by authorized existing reference.
+- Finalization.
+- Assessment history.
+- Comparison with previous assessment.
+- Follow-up task creation.
+- Review reminders.
+- Assessment-specific internal discussion.
+
+Keep the experience concise.
+
+Use progressive sections rather than one enormous form.
+
+## 5. FP-06.10 — Professional source comparison workspace
+
+Implement a dedicated comparison experience.
+
+Suggested route:
+
+`/sources/compare`
+
+Adapt existing routing conventions and prevent conflicts with `/sources/:sourceId`.
+
+Allow selecting two to five authorized sources.
+
+Support entry from:
+
+- Editorial source results.
+- Source table selection.
+- Source profiles.
+- Collections.
+- Relevant saved views.
+
+### Comparison structure
+
+Provide a professional side-by-side comparison matrix.
+
+Sources are columns.
+
+Criteria are rows.
+
+Support grouped, collapsible comparison sections.
+
+Include:
+
+#### Identity and origin
+
+- Source name.
+- Original name.
+- Publisher.
+- Original producer.
+- Publishing platform.
+- Publication role.
+- Known methodology.
+
+#### Subject and content
+
+- Subject areas.
+- Entity types.
+- Indicators.
+- Variables.
+- Data modalities.
+- Observation units.
+- Classification systems.
+
+#### Geographic coverage
+
+- Covered regions.
+- Geographic granularity.
+- Spatial resolution where applicable.
+- Known exclusions.
+
+#### Temporal coverage
+
+- Earliest available period.
+- Latest available period.
+- Historical depth.
+- Known gaps.
+- Observation frequency.
+- Publication frequency.
+- Known publication delay.
+
+#### Access and technical characteristics
+
+- Access methods.
+- Available formats.
+- Machine readability.
+- Authentication requirement.
+- Extraction complexity.
+- Automation feasibility.
+- Available documentation.
+
+#### Organizational utilization
+
+- Previously acquired status.
+- Related accessible assets.
+- Related accessible projects.
+- Responsible researcher.
+- Latest relevant assessment.
+- Known limitations.
+- Planned acquisition.
+
+Use meaningful data rather than empty placeholders.
+
+### Comparison interaction
+
+Implement:
+
+- Add source.
+- Remove source.
+- Replace source.
+- Reorder compared sources.
+- Pin a reference source.
+- Collapse and expand comparison sections.
+- Hide identical values.
+- Show differences only.
+- Filter criteria.
+- Retain relevant comparison state.
+- Save an authorized comparison.
+- Return to the original search context.
+
+Never silently interpret missing information as inferior performance.
+
+Do not automatically highlight an arbitrary winner.
+
+Do not display misleading green or red treatment where values are not objectively comparable.
+
+### Coverage visualization
+
+Implement useful compact visual comparisons where supported:
+
+- Aligned temporal coverage strips.
+- Explicit gaps.
+- Common and distinct geographic scope.
+- Common and distinct variables.
+- Documented access method differences.
+
+Use a shared normalized temporal scale.
+
+Show unknown intervals explicitly.
+
+Do not draw uninterrupted bars across known gaps.
+
+Provide accessible textual equivalents.
+
+### Variable comparison
+
+Support a comparison matrix for known source variables.
+
+Examples:
+
+- Facility name.
+- Geographic coordinates.
+- Installed capacity.
+- Operating company.
+- Fuel type.
+- Commissioning year.
+
+Use documented shared identifiers or explicit mappings when available.
+
+Do not claim semantic equivalence solely because two field names are similar.
+
+Distinguish:
+
+- Confirmed equivalent.
+- Potentially related.
+- Present.
+- Missing based on verified evidence.
+- Unknown.
+
+### Comparison conclusion
+
+Allow an authorized user to save a contextual conclusion.
+
+Support:
+
+- Select one preferred source.
+- Select several complementary sources.
+- Select a preferred source and fallback.
+- Request further investigation.
+- Defer selection.
+- Reject candidates for the stated purpose.
+
+Record reasoning, author, date and assessment context.
+
+A saved comparison is not an acquisition execution.
+
+Preserve the comparison evidence snapshot independently from later source metadata edits.
+
+For mobile, implement a usable focused or two-source comparison pattern.
+
+Do not squeeze five desktop columns onto a narrow screen.
+
+## 6. FP-06.11 — Duplicate and overlap investigation
+
+Implement explainable candidate discovery.
+
+Extend FP-06A duplicate hints into a professional review workflow.
+
+Potential matching evidence may include:
+
+- Normalized titles.
+- Alternate titles.
+- External identifiers.
+- Publisher references.
+- Original producer references.
+- Platform references.
+- Safely normalized access locators.
+- Documented collection names.
+- Known indicators.
+- Geographic overlap.
+- Temporal overlap.
+- Existing source relationships.
+
+Do not declare two sources identical solely because they share:
+
+- A hostname.
+- A publisher.
+- A country.
+- A subject.
+- A similar title.
+
+Display the specific reasons for each proposed candidate.
+
+Do not present unsupported artificial intelligence claims.
+
+Do not calculate a misleading similarity percentage without a formally defined and tested interpretation.
+
+Support review outcomes:
+
+- Confirmed duplicate.
+- Potential duplicate.
+- Related but distinct.
+- Different publication edition.
+- Different geographic scope.
+- Different temporal scope.
+- Republished information.
+- Complementary source.
+- Not related.
+- Insufficient evidence.
+
+Support non-destructive duplicate designation.
+
+Allow marking a canonical source reference.
+
+Preserve:
+
+- Original source identity.
+- Historical registrations.
+- Existing acquisition records.
+- Existing source-to-asset provenance.
+- Historical project relationships.
+- Previous assessments.
+- Audit references.
+
+Do not physically merge or delete source records.
+
+Prevent circular canonical references.
+
+Prevent chains of unresolved canonical redirects.
+
+Allow authorized correction of an erroneous duplicate designation with history.
+
+Full destructive merging is outside this package.
+
+### Scalability
+
+Avoid unrestricted pairwise comparison across the entire registry.
+
+Use appropriate candidate blocking and indexes.
+
+Do not implement an O(n²) comparison of all 50,000 sources.
+
+Keep candidate generation deterministic and explainable.
+
+## 7. FP-06.12 — Source relationships and alternatives
+
+Implement typed source-to-source relationships.
+
+Support the semantic distinctions:
+
+- Original information source.
+- Republishes.
+- Derived from.
+- Alternative to.
+- Complementary to.
+- Overlaps with.
+- Duplicate of.
+- Supersedes.
+- Historical predecessor.
+- Different access representation where semantically justified.
+
+Define relationship directionality.
+
+Distinguish symmetric from directed relationships.
+
+Maintain a single canonical representation for each equivalent relationship.
+
+Support:
+
+- Relationship type.
+- Source and target.
+- Purpose or applicable scope.
+- Evidence.
+- Author.
+- Recorded date.
+- Verification status.
+- Optional validity period.
+- Optional explanatory note.
+
+Protect against:
+
+- Self-references.
+- Duplicate equivalent relationships.
+- Cycles in provenance and supersession relationships.
+- Unauthorized cross-boundary references.
+- Ambiguous canonical duplicate relationships.
+
+Do not globally forbid cycles in relationship types where cycles are semantically valid.
+
+### Source relationship exploration
+
+Provide:
+
+- An accessible relationship list.
+- A focused visual relationship view.
+- A source-centered network.
+- Filtering by relationship type.
+- Incoming and outgoing relationships.
+- Inspection of neighboring sources.
+- Navigation to authorized related entities.
+
+Prefer a clear, restrained graph rather than an unreadable network.
+
+Use a bounded neighborhood.
+
+Support keyboard-accessible alternatives.
+
+Do not introduce a heavy graph visualization dependency.
+
+### Origin independence
+
+Where multiple sources have documented shared origin, make that relationship visible.
+
+Do not count different republishers as independent confirmation.
+
+Do not infer independence from the absence of a recorded relationship.
+
+Label undocumented origin as unknown.
+
+### Fallback sources
+
+Allow explicit designation of fallback candidates for a stated purpose.
+
+Capture:
+
+- Why the fallback is relevant.
+- Known missing fields.
+- Geographic limitations.
+- Temporal limitations.
+- Known access differences.
+- Whether it is a complete or partial alternative.
+- Whether the substitution has been verified.
+
+Do not automatically substitute sources in existing pipelines.
+
+Do not silently redirect acquisition.
+
+## 8. FP-06.13 — Source monitoring and freshness
+
+Implement a source monitoring workspace.
+
+Suggested placement:
+
+A compact Source Atlas view or contextual section, rather than a new top-level product module.
+
+### Independent monitoring dimensions
+
+Distinguish:
+
+1. Technical accessibility.
+2. Expected publication.
+3. Observed latest release.
+4. Freshness for a stated purpose.
+5. Existing acquisition status.
+6. Structural stability.
+7. Assessment review status.
+
+Do not collapse these into a universal health badge.
+
+A source can be accessible but stale.
+
+A source can be inaccessible while its previously acquired asset remains usable.
+
+A source may publish regularly but have an intentionally delayed observation period.
+
+### Monitoring observation model
+
+Support:
+
+- Source reference.
+- Optional access method.
+- Observation type.
+- Observation timestamp.
+- Observer or simulated system identity.
+- Observation result.
+- Evidence.
+- Relevant publication reference.
+- Existing acquisition run reference when available.
+- Notes.
+- Follow-up status.
+
+Use the existing deterministic simulation time.
+
+Support explicit simulated monitoring observations in Preview Mode.
+
+Never issue real requests to arbitrary external URLs.
+
+Never present simulated monitoring as verified external network activity.
+
+### Accessibility states
+
+Provide meaningful evidence-backed states such as:
+
+- Unknown.
+- Previously observed accessible.
+- Observed degraded.
+- Observed inaccessible.
+- Observation outdated.
+- Not applicable.
+
+A single successful observation is not permanent proof of accessibility.
+
+Allow observations per access method.
+
+One failed distribution must not automatically classify every distribution as unavailable.
+
+### Publication expectations
+
+Support appropriate publication patterns:
+
+- Daily.
+- Weekly.
+- Monthly.
+- Quarterly.
+- Annual.
+- Irregular.
+- Event-driven.
+- Unknown.
+- Discontinued.
+
+Support known publication delay and grace period where documented.
+
+Distinguish:
+
+- Expected observation period.
+- Expected publication date.
+- Actual publication date.
+- Detection date.
+- Acquisition date.
+
+Do not infer a future guaranteed release when the pattern is unknown.
+
+Do not report an irregular source as overdue without a valid expectation.
+
+### Monitoring queue
+
+Support operational filters for:
+
+- Newly detected publication.
+- Expected publication overdue.
+- Inaccessible access method.
+- Several recent failures.
+- Known schema change.
+- Upcoming assessment review.
+- Missing responsible person.
+- Source not reviewed recently.
+- Newly identified source requiring investigation.
+
+Use compact actionable rows with relevant evidence.
+
+Support:
+
+- Assign investigation.
+- Open source.
+- Record observation.
+- Acknowledge finding.
+- Add internal note.
+- Create follow-up task.
+- Resolve finding with reason.
+- Reopen where justified.
+
+Acknowledging a finding is not equivalent to resolving its underlying problem.
+
+Avoid duplicate notifications for the same unresolved condition.
+
+## 9. FP-06.14 — Publication history and structural changes
+
+Implement version-aware external publication history.
+
+Keep source publication versions distinct from internal asset versions.
+
+Support:
+
+- Source publication reference.
+- External release identifier.
+- Observation period.
+- Publication date.
+- Discovery date.
+- Retrieval date where applicable.
+- Version label.
+- Relevant distribution.
+- Known file or schema metadata.
+- Evidence.
+- Associated acquisition references.
+- Supersession or correction relationships.
+
+Do not overwrite historical publications when a corrected release is recorded.
+
+Support multiple releases describing the same observation period.
+
+### Release comparison
+
+Allow comparing two documented external publication records.
+
+Show:
+
+- Newly covered periods.
+- Missing periods.
+- Added documented fields.
+- Removed documented fields.
+- Changed declared types.
+- Changed documented units.
+- Changed classifications.
+- Relevant access method changes.
+
+Distinguish:
+
+- Declared structure.
+- Internally observed structure.
+- Unknown difference.
+- Confirmed difference.
+
+A field rename is not automatically equivalent to deletion plus creation unless evidence supports that interpretation.
+
+### Potential impact analysis
+
+Use actual authorized existing relationships to display:
+
+- Related assets.
+- Existing projects.
+- Source-linked tasks.
+- Existing documented processing relationships.
+- Relevant planned acquisitions.
+- Source-dependent outputs when explicitly linked.
+
+Distinguish:
+
+- Confirmed dependency.
+- Potential impact.
+- Unknown impact.
+
+Do not claim an actual processing failure merely because a source schema changed.
+
+Do not fabricate column-level lineage or affected records.
+
+Do not expose inaccessible assets or customers.
+
+Allow creating an impact investigation task with the changed publication references.
+
+## 10. FP-06.15 — Acquisition preparation and planning
+
+Implement source acquisition planning without actual acquisition execution.
+
+The plan represents organizational intent and preparation.
+
+It is not a completed acquisition operation.
+
+### Acquisition intent
+
+Support:
+
+- Source.
+- Optional source offering.
+- Preferred access method.
+- Requested information.
+- Geographic coverage.
+- Temporal coverage.
+- Required variables.
+- Expected output modality.
+- Purpose.
+- Optional project.
+- Optional existing requirement reference.
+- Priority.
+- Responsible team.
+- Responsible specialist.
+- Target date.
+- Expected effort.
+- Known dependencies.
+- Preliminary feasibility.
+- Known restrictions.
+- Notes.
+- Assessment reference.
+- Comparison decision reference.
+
+Support one-time and recurring intent.
+
+Use existing calendar utilities.
+
+Do not implement an independent scheduler.
+
+### Planning states
+
+Use clear states appropriate to the existing model:
+
+- Draft.
+- Needs investigation.
+- Ready for review.
+- Approved for acquisition.
+- Scheduled as an intention.
+- Deferred.
+- Cancelled.
+- Handed off to an existing supported acquisition workflow.
+
+Do not represent planned work as running acquisition.
+
+Do not represent approval as successful retrieval.
+
+Do not invent backend operations.
+
+### Integrate with project and personal work
+
+Reuse:
+
+- Existing organizational teams.
+- Existing task model.
+- Existing optional work packages.
+- Existing assignment guards.
+- Existing calendar.
+- Existing task workflow.
+- Existing collaboration.
+- Existing notifications.
+
+Allow:
+
+- Create a source investigation task.
+- Create a technical feasibility task.
+- Create an acquisition preparation task.
+- Associate an existing task.
+- Associate an existing project.
+- Assign to an eligible team member.
+- Record a planned review.
+- Open a related personal work item.
+
+Prevent accidental duplicate task creation when commands are repeated.
+
+Do not create a new project automatically.
+
+Do not require every acquisition intent to originate from a client request.
+
+Support organization-driven data development.
+
+### Readiness conditions
+
+A plan may require:
+
+- Identified source.
+- Selected access method.
+- Responsible person.
+- Required scope.
+- Resolved mandatory feasibility conditions.
+- Appropriate prior assessment when required.
+
+Expose unresolved conditions clearly.
+
+Do not require irrelevant information for manual acquisition methods.
+
+Keep the readiness logic compatible with FP-10.
+
+## 11. FP-06.16 — Source review and prioritization queue
+
+Implement an operational source-development queue.
+
+This should be usable by the data development manager and source research team every working day.
+
+Support views such as:
+
+- Newly discovered.
+- Awaiting investigation.
+- Waiting for assessment.
+- Waiting for technical evaluation.
+- Ready for acquisition planning.
+- Overdue review.
+- Known dependency risk.
+- Monitoring issue.
+- Deferred.
+
+Use existing roles, teams, responsibilities and source records.
+
+### Prioritization inputs
+
+Support documented factors including:
+
+- Organizational priority.
+- Existing project demand.
+- Number of authorized related requests.
+- Reuse potential where evidenced.
+- Coverage of documented information needs.
+- Acquisition feasibility.
+- Expected effort.
+- Known deadline.
+- Availability of alternatives.
+- Existing asset freshness concerns.
+- Source disappearance risk when evidenced.
+
+Do not create a speculative financial valuation model.
+
+Do not manufacture demand counts.
+
+Do not assign arbitrary universal scores.
+
+Allow explicit priority selection with reasoning.
+
+Show why an item is currently in the queue.
+
+Support:
+
+- Filtering.
+- Grouping.
+- Sorting.
+- Saved operational views.
+- Assignment.
+- Deferral with reason.
+- Next review date.
+- Authorized bulk operations.
+- Per-item success and failure results.
+
+Do not expose restricted demand or client information through aggregated counts.
+
+## 12. Information architecture and visual experience
+
+Preserve the existing top-level navigation.
+
+Do not create excessive permanent sidebar entries.
+
+Organize the source experience around compact contextual destinations.
+
+Suggested internal structure:
+
+- اطلس منابع
+- بررسی و ارزیابی
+- مقایسه
+- پایش
+- برنامه گردآوری
+- مجموعه‌ها
+
+Publishers and platforms remain available through existing appropriate navigation.
+
+For an individual source, integrate new functionality into the established profile without creating an uncontrolled number of tabs.
+
+Use contextual subviews and progressive disclosure.
+
+### Design quality
+
+Maintain the approved identity:
+
+Editorial minimalism with engineering precision.
+
+Prioritize:
+
+- Professional research-oriented information density.
+- Strong typography.
+- Logical hierarchy.
+- Useful whitespace.
+- Quiet metadata.
+- Purposeful interaction.
+- Functional diagrams.
+- Precise comparison tables.
+- Useful aligned timelines.
+- Subtle state transitions.
+- Accessible interaction.
+
+Avoid:
+
+- Generic administrative dashboards.
+- Repetitive KPI cards.
+- Artificial intelligence themed decoration.
+- Excessive badges.
+- Decorative status gauges.
+- Fake percentages.
+- Oversized banners.
+- Unnecessary borders.
+- Repeated boxed metadata fields.
+- Decorative charts without analytical meaning.
+- Excessive introductory copy.
+
+Do not change the approved homepage.
+
+Use natural Persian terminology.
+
+Maintain complete English parity.
+
+Use existing typography, themes, design tokens and logical CSS.
+
+## 13. Realistic simulation scenarios
+
+Preserve all baseline identities and shared relationships.
+
+Enrich the existing 45 sources with coherent simulated research information.
+
+Do not introduce a disconnected demonstration world.
+
+Provide realistic scenarios including:
+
+1. An original producer and two republishers.
+2. Two sources with shared original provenance.
+3. Two sources with similar names but distinct coverage.
+4. A confirmed duplicate with preserved history.
+5. A source useful for historical analysis but unsuitable for daily monitoring.
+6. A technically accessible source with outdated published data.
+7. A temporarily inaccessible source with usable existing assets.
+8. An accessible API and failed file distribution for the same source.
+9. A source with multiple discontinuous historical intervals.
+10. A newly detected publication.
+11. An expected publication overdue after a documented grace period.
+12. An irregular source with no automatic overdue classification.
+13. A corrected release for an existing observation period.
+14. A documented field removal.
+15. A documented unit change.
+16. A potential field rename requiring investigation.
+17. A partially suitable alternative source.
+18. A complementary source with additional variables.
+19. An acquisition plan awaiting feasibility investigation.
+20. A manager-approved acquisition intention.
+21. An internal acquisition initiative without a customer.
+22. A project-related acquisition preparation task.
+23. An overdue source assessment.
+24. A source with insufficient evidence for a mandatory criterion.
+25. A restricted source invisible to external customer actors.
+
+Use existing projects and existing assets where relationships are coherent.
+
+Use the existing simulation clock.
+
+Keep real public source names distinct from fictional scenario assertions.
+
+Clearly identify simulated observations as demonstration data.
+
+Do not invent real-world failures, outages or accusations about actual publishers.
+
+## 14. Security and authorization
+
+Apply authorization before:
+
+- Searching.
+- Generating comparison candidates.
+- Calculating similarity.
+- Aggregating monitoring counts.
+- Building relationship graphs.
+- Resolving dependencies.
+- Rendering comparison snapshots.
+- Resolving task references.
+- Creating notifications.
+
+Prevent restricted metadata leakage through:
+
+- Comparison URLs.
+- Saved comparisons.
+- Similarity explanations.
+- Related source counts.
+- Graph edges.
+- Hidden neighboring nodes.
+- Assessment history.
+- Review queues.
+- Notifications.
+- Search suggestions.
+- Cached data.
+- Browser navigation after actor switching.
+
+When a previously authorized source becomes inaccessible, re-evaluate access before rendering stored comparisons and historical references.
+
+Do not preserve unauthorized sensitive content in a client-visible historical snapshot.
+
+Read-only users must not be able to mutate state through direct preview commands.
+
+External clients must remain isolated.
+
+Do not perform arbitrary outbound requests.
+
+Do not introduce credential collection.
+
+Preserve centralized CSRF handling.
+
+## 15. Engineering performance
+
+Use strict TypeScript.
+
+Prefer small reusable feature modules.
+
+Use appropriately scoped lazy loading.
+
+Keep all major new views out of the main production bundle where possible.
+
+Keep feature-specific styles outside the global stylesheet.
+
+Avoid:
+
+- Quadratic source-pair analysis.
+- Repeated relationship graph reconstruction.
+- Repeated full registry filtering on every keystroke.
+- Duplicate source models.
+- Large synchronous UI operations.
+- Unbounded graph traversal.
+- Unbounded table rendering.
+- Giant React components.
+
+Provide deterministic selectors for:
+
+- Assessment outcomes.
+- Temporal coverage.
+- Comparison matrices.
+- Duplicate candidates.
+- Relationship resolution.
+- Monitoring findings.
+- Publication expectations.
+- Acquisition readiness.
+- Authorized impact references.
+
+Use existing query invalidation and scope isolation mechanisms.
+
+Existing baseline:
+
+- Main JS: 848.59 kB.
+- Main CSS: 142.83 kB.
+- 164 successful tests.
+
+Measure actual changes.
+
+## 16. Required acceptance scenarios
+
+Implement and verify meaningful behavior for the following:
+
+1. Create a draft source assessment.
+2. Finalize an assessment with evidence.
+3. Preserve a previous finalized assessment.
+4. Reject unsupported mandatory approval.
+5. Distinguish purpose-specific suitability.
+6. Compare two sources.
+7. Compare five authorized sources.
+8. Hide identical comparison values.
+9. Preserve unknown comparison values.
+10. Display discontinuous temporal coverage correctly.
+11. Prevent false full coverage across a known gap.
+12. Compare documented variables.
+13. Save a multi-source selection decision.
+14. Preserve historic comparison evidence.
+15. Detect a potential duplicate with explainable evidence.
+16. Reject false duplicate candidates.
+17. Designate an eligible canonical source.
+18. Prevent circular canonical relationships.
+19. Prevent self-relationships.
+20. Preserve symmetric relationship semantics.
+21. Prevent invalid provenance cycles.
+22. Identify documented shared original provenance.
+23. Register a partial fallback source.
+24. Prevent automatic source substitution.
+25. Record a simulated accessibility observation.
+26. Preserve independent access method states.
+27. Detect a delayed expected publication.
+28. Avoid false overdue status for irregular publications.
+29. Distinguish publication date from retrieval date.
+30. Record a corrected external release.
+31. Compare documented schema changes.
+32. Inspect authorized potential downstream impacts.
+33. Create a source change investigation task.
+34. Acknowledge a finding without resolving it.
+35. Resolve a finding with evidence.
+36. Avoid duplicate notifications for unchanged findings.
+37. Create an independent organizational acquisition plan.
+38. Create a project-related acquisition plan.
+39. Prevent approval with unresolved mandatory conditions.
+40. Assign an acquisition preparation task.
+41. Verify its appearance in personal work and calendar.
+42. Prevent duplicate task creation.
+43. Defer a source review with a reason.
+44. Perform authorized bulk queue assignments.
+45. Return per-item bulk rejection details.
+46. Prevent read-only mutations.
+47. Prevent restricted source discovery through comparison.
+48. Prevent external customer access to research information.
+49. Re-evaluate visibility after actor switching.
+50. Reset the complete simulation consistently.
+
+Use deterministic automated tests for business rules.
+
+Do not rely only on rendering tests.
+
+Report which scenarios have direct automated coverage and which remain unverified.
+
+## 17. Verification
+
+Run the existing:
+
+- Typecheck.
+- Lint.
+- Full frontend test suite.
+- Connected production build.
+- Preview build.
+- Localization checks.
+- Preview leakage checks.
+- Applicable security checks.
+
+Verify actual large-list search behavior using the test-only fixtures.
+
+Run browser-based verification where available.
+
+Do not claim successful visual QA from unit tests.
+
+Fix related implementation defects before reporting completion.
+
+Do not perform unrelated repository-wide cleanup.
+
+## 18. Explicit exclusions
+
+Do not implement:
+
+- Full enterprise asset catalog redesign.
+- Full requirements matching.
+- Full data gap engine.
+- Real network monitoring.
+- Real acquisition.
+- Real crawling.
+- Real credential storage.
+- Airflow integration.
+- Automated schema extraction from external websites.
+- Full data transformation.
+- Automated source substitution.
+- Production backend changes.
+- Destructive duplicate merging.
+- AI-powered scoring or recommendations.
+- Full enterprise glossary management.
+
+Do not start FP-07.
+
+Do not create standalone documentation tasks.
+
+## 19. Final delivery
+
+Provide a concise Persian engineering report covering:
+
+1. Actual implemented capabilities.
+2. New and modified routes.
+3. New and modified domain modules.
+4. Purpose-specific assessment semantics.
+5. Comparison behavior.
+6. Duplicate detection and relationship guarantees.
+7. Monitoring and publication semantics.
+8. Acquisition planning integration.
+9. FP-06A corrections.
+10. Authorization and external actor isolation.
+11. Actual automated coverage.
+12. Large-list benchmark results.
+13. Production bundle differences.
+14. Preview versus Connected functionality.
+15. Remaining limitations.
+16. Practical demonstration guide.
+
+Provide actual source IDs, project IDs, actor names and reproducible demonstration paths.
+
+Distinguish precisely:
+
+- Implemented.
+- Automatically verified.
+- Browser verified.
+- Connected backend verified.
+- Not verified.
+
+Do not claim completion for unimplemented behavior.
+
+Implement FP-06B now and stop before FP-07.

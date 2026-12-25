@@ -1,0 +1,1601 @@
+# DATARIS FRONTEND — FP-05B
+## Advanced Data Project Planning, Scheduling, Resource Management and Project Control
+
+Continue active development of the existing Dataris frontend.
+
+FP-00 through FP-05A have been implemented.
+
+Implement FP-05B directly.
+
+This is a product development task, not a documentation, architecture assessment or management reporting task.
+
+Do not repeat previous audits.
+Do not produce a new roadmap.
+Do not stop after planning.
+Do not create a separate application.
+
+The primary deliverable is working, polished, interactive software.
+
+Communicate and provide your final report in Persian.
+
+---
+
+## 1. Product objective
+
+Complete the project management experience of Dataris by adding professional planning, scheduling, resource allocation, dependency management, project control and data-specific delivery readiness.
+
+Dataris is a professional operational environment for data organizations.
+
+It must support:
+
+- Internal data development projects.
+- External client projects.
+- Continuous data maintenance.
+- Research and experimentation.
+- Recurring data services.
+- Multi-team data production.
+- Improvement of existing organizational assets.
+- Development of reusable data products.
+
+The system must answer practical management questions:
+
+- What work is delayed?
+- What is blocking execution?
+- Which activities depend on a delayed input?
+- Which specialist is overloaded?
+- Which team has capacity?
+- Which deliverable is at risk?
+- What changed compared with the approved plan?
+- What data assets already exist?
+- What output is ready to deliver?
+- What has actually been accepted?
+- What is the consequence of changing the schedule?
+
+Do not create another generic project management dashboard.
+
+---
+
+## 2. Existing implementation
+
+The following capabilities already exist and must be reused:
+
+FP-03:
+
+- Organization.
+- People.
+- Teams.
+- Membership.
+- Skills.
+- Responsibilities.
+- Capacity.
+- Working calendars.
+- Delegation and access management.
+
+FP-04:
+
+- Personal workspace.
+- Personal task workflows.
+- Unified inbox.
+- Calendar.
+- Decisions.
+- Notifications.
+- CollaborationThread.
+- WorkItemInspector.
+- Bookmarks.
+- Jalali and Gregorian utilities.
+
+FP-05A:
+
+- Project portfolio.
+- Project creation and editing.
+- Project workspace.
+- Project overview.
+- Project members.
+- Task list.
+- Work breakdown structure.
+- Kanban.
+- TaskProjectMeta.
+- ProjectPhase.
+- WorkPackage.
+- TaskCriterion.
+- TaskEntityReference.
+- Project task commands.
+- Shared task identity.
+- Project activity history.
+
+Use the existing SimulationWorld.
+
+Preserve the existing canonical representation:
+
+tasks + taskWorkflowMeta + taskProjectMeta.
+
+Do not create independent copies of tasks, members, calendars, permissions, notifications, discussions or asset records.
+
+All new behavior must extend existing typed models, selectors and commands.
+
+---
+
+## 3. Mandatory targeted corrections from FP-05A
+
+Implement these corrections as part of normal development.
+
+### 3.1 Optional project hierarchy
+
+The previous implementation automatically created default phases and work packages when creating a project.
+
+Correct this behavior.
+
+A project may be created:
+
+- Completely empty.
+- With direct tasks only.
+- With phases.
+- With work packages.
+- From an explicitly selected template.
+
+Do not automatically create unnecessary phases or work packages.
+
+The user must explicitly choose a template when a predefined structure is desired.
+
+Support structurally valid projects without phases or packages.
+
+Preserve existing data and references.
+
+### 3.2 Realistic variation in project seeds
+
+The previous seed generated three phases and four work packages for every project.
+
+Replace this uniformity with realistic variation.
+
+Preserve the existing baseline entity counts.
+
+Include:
+
+- A small project with direct tasks.
+- A project with phases but no work packages.
+- A large hierarchical project.
+- A continuous maintenance project without an artificial final date.
+- A project with recurring commitments.
+- A project awaiting important external information.
+- A completed project.
+- A project requiring corrections.
+- A project with substantial reusable data assets.
+- A project in early planning.
+
+Do not randomly generate inconsistent structures.
+
+Preserve existing task and project identities wherever possible.
+
+### 3.3 Preview and Connected architecture
+
+The previous implementation directs Connected Mode to legacy supported project pages.
+
+Preserve all existing real integrations.
+
+For new FP-05B components, separate:
+
+- Presentation.
+- Domain selectors.
+- Business commands.
+- Data providers.
+- Runtime capability availability.
+
+Do not embed preview business logic directly inside visual components.
+
+Use provider-independent components wherever practical.
+
+Allow the future backend implementation to replace preview providers without requiring complete page rewrites.
+
+Where the existing Connected Mode architecture cannot support shared presentation without significant unrelated refactoring, preserve the current working route and isolate the new implementation behind clear provider boundaries.
+
+Do not fabricate unsupported backend behavior.
+
+### 3.4 CSS and bundle discipline
+
+Previous production build:
+
+- Main JavaScript: 846.28 kB.
+- Main CSS: 142.34 kB.
+
+Reuse shared typography, spacing, layout, controls and interaction patterns.
+
+Avoid uncontrolled global stylesheet growth.
+
+Prefer appropriately scoped and lazy-loaded feature styles.
+
+Avoid duplicating CSS already implemented in project lists, inspectors, personal calendars and organization capacity planning.
+
+Do not introduce a heavy project-management, Gantt, graph or charting framework.
+
+Use existing dependencies and native browser capabilities.
+
+---
+
+## 4. Visual direction
+
+Maintain the approved identity:
+
+Editorial minimalism with engineering precision.
+
+Use mature reference products for specific qualities:
+
+- Linear: task interaction and visual restraint.
+- Asana Timeline: project scheduling.
+- Float: resource allocation.
+- Microsoft Project: scheduling semantics, not its visual complexity.
+- Observable: purposeful data visualization.
+- Things: calm presentation.
+- Apple Calendar: temporal clarity.
+
+Do not copy these products literally.
+
+The interface must feel like one coherent Dataris product.
+
+Prioritize:
+
+- Professional typography.
+- Dense but readable information.
+- Clear visual hierarchy.
+- Subtle separators.
+- Purposeful whitespace.
+- Minimal persistent controls.
+- Contextual interaction.
+- Precise alignment.
+- Natural Persian microcopy.
+- Strong responsive behavior.
+- Smooth but restrained motion.
+
+Avoid:
+
+- Generic dashboard card grids.
+- Decorative gradients.
+- Oversized KPI cards.
+- Unnecessary colored containers.
+- Excessively rounded elements.
+- Decorative illustrations.
+- Badges around every label.
+- Nested cards within cards.
+- Repeated page descriptions.
+- Excessive horizontal navigation.
+- Empty tabs for unsupported future functionality.
+
+Use the existing local Vazirmatn typography and established light/dark themes.
+
+Use the exact Persian product name «دیتا ریس».
+
+---
+
+## 5. Project information architecture
+
+Do not turn the existing project workspace into a navigation bar containing fifteen permanent tabs.
+
+Organize the growing project functionality through a compact, contextual information architecture.
+
+A suggested structure is:
+
+- نمای کلی
+- فعالیت‌ها
+- برنامه‌ریزی
+- داده‌ها
+- خروجی‌ها
+- اعضا
+- بیشتر
+
+Within activities:
+
+- فهرست
+- تخته
+- ساختار کار
+
+Within planning:
+
+- خط زمانی
+- تقویم
+- وابستگی‌ها
+- ظرفیت
+
+Within additional project controls:
+
+- ریسک‌ها و مسائل
+- تغییرات
+- تاریخچه
+- تنظیمات
+
+Adapt this structure to the existing shell and actual implementation.
+
+Preserve existing URLs, deep links, browser history and meaningful navigation behavior.
+
+Use view controls rather than unnecessary separate application routes.
+
+Do not introduce distracting stacked toolbars.
+
+---
+
+## 6. FP-05.08 — Interactive project timeline and Gantt
+
+Implement a professional interactive scheduling experience.
+
+This is a primary product surface.
+
+Do not create a decorative timeline image or static SVG without working interactions.
+
+### 6.1 Layout
+
+Desktop layout:
+
+- Resizable task hierarchy area.
+- Synchronized timeline area.
+- Sticky timeline header.
+- Sticky task identity where practical.
+- Synchronized vertical scrolling.
+- Independent horizontal timeline navigation.
+- Expandable phases and work packages.
+- Current date indicator.
+- Nonworking-day shading.
+- Optional baseline comparison.
+- Optional dependency display.
+- Milestones.
+- Selected task highlighting.
+
+Support:
+
+- Day scale.
+- Week scale.
+- Month scale.
+- Quarter scale where practical.
+- Zoom in.
+- Zoom out.
+- Today.
+- Fit project.
+- Scroll to selected activity.
+- Collapse and expand groups.
+- Show or hide completed work.
+- Filter by team, assignee, status and work package.
+- Timeline search.
+- Configurable display options.
+
+### 6.2 Scheduling behavior
+
+Support:
+
+- Planned start.
+- Planned finish.
+- Duration in working days.
+- Explicit deadlines.
+- Actual start.
+- Actual finish.
+- Forecast dates where sufficient information exists.
+- Unscheduled activities.
+- Milestones.
+- Continuous activities where supported.
+
+Distinguish:
+
+- Effort.
+- Elapsed duration.
+- Working duration.
+- Deadline.
+- Scheduled finish.
+- Actual completion.
+
+These are not interchangeable.
+
+An eight-hour activity does not automatically imply a one-day duration.
+
+An activity may exist without a planned date.
+
+An ongoing project may exist without a fixed end date.
+
+Display unscheduled activities in an appropriate accessible area instead of dropping them from the project.
+
+### 6.3 Interactive changes
+
+Where authorized, implement:
+
+- Move a task bar.
+- Resize a task's scheduled interval.
+- Change start and end dates.
+- Move through keyboard-accessible alternatives.
+- Open the existing task inspector.
+- Edit dates through a date input.
+- Preview impacts before applying multi-task changes.
+- Cancel proposed changes.
+- Restore previous state after rejected mutations.
+
+Prevent invalid dates and permission violations.
+
+Do not silently move dependent activities.
+
+When a proposed change affects other scheduled work, provide a concise impact preview and allow explicit confirmation.
+
+A schedule edit must not change actual completion history.
+
+Do not allow actual processing execution timestamps to be manually rewritten through the timeline.
+
+### 6.4 Persian and English timeline
+
+Support:
+
+- Persian Jalali dates.
+- Gregorian dates.
+- Correct locale-specific month and year boundaries.
+- Organization working days.
+- Existing calendar exceptions.
+- Date-only semantics.
+- Existing timezone preferences.
+
+Use one consistent chronological coordinate system.
+
+Implement mirrored RTL/LTR rendering without corrupting chronological ordering or dependency calculations.
+
+Test date conversion around Nowruz, leap years and month boundaries.
+
+Do not introduce another date conversion library or duplicate the FP-04 calendar implementation.
+
+---
+
+## 7. Project calendar
+
+Extend the existing FP-04 calendar into a project-specific projection.
+
+Support:
+
+- Month.
+- Week.
+- Agenda.
+- Day when supported by the existing implementation.
+
+Display:
+
+- Activity dates.
+- Reviews.
+- Milestones.
+- Planned commitments.
+- Delivery targets.
+- Project-specific events.
+- Relevant availability exceptions where authorized.
+
+Support project and team filtering.
+
+Allow authorized rescheduling through the same shared commands used by the timeline.
+
+A date changed in the project calendar must immediately update:
+
+- Task details.
+- Project activity list.
+- Timeline.
+- Personal calendar.
+- Relevant notifications.
+- Project history.
+
+Do not create duplicate events representing the same underlying commitment.
+
+---
+
+## 8. FP-05.09 — Dependencies and milestones
+
+### 8.1 Dependency model
+
+Implement a reusable typed dependency model.
+
+Support:
+
+- Finish-to-start.
+- Start-to-start.
+- Finish-to-finish.
+- Start-to-finish where the scheduling implementation correctly supports it.
+- Configurable signed working-day lag where supported.
+
+Prioritize correct finish-to-start behavior over superficial support for advanced types.
+
+Do not expose unsupported constraint types as functional.
+
+Allow:
+
+- Create dependency.
+- Edit dependency.
+- Remove dependency.
+- Inspect predecessor and successor activities.
+- Navigate to a related activity.
+- View constraint violations.
+- Inspect scheduling impact.
+
+Prevent:
+
+- Self-dependencies.
+- Dependency cycles.
+- Duplicate equivalent edges.
+- Invalid cross-project links.
+- Unauthorized relationship editing.
+- References that disclose inaccessible projects.
+
+Keep hierarchical parent-child relationships separate from scheduling dependencies.
+
+Summary rows must not accidentally create double-counted scheduling constraints.
+
+### 8.2 Dependency visualization
+
+Provide two complementary representations:
+
+- Dependency connectors within the timeline.
+- A focused, optional dependency graph or relationship explorer.
+
+The graph should prioritize comprehension over decoration.
+
+Support:
+
+- Directed links.
+- Selected activity focus.
+- Immediate predecessors.
+- Immediate successors.
+- Highlighted blocking chain.
+- Search.
+- Zoom and pan when useful.
+- Accessible relationship list.
+
+Avoid an unreadable graph containing every project entity simultaneously.
+
+Use progressive disclosure.
+
+### 8.3 Scheduling calculations
+
+Implement deterministic scheduling utilities.
+
+Support where mathematically valid:
+
+- Earliest start.
+- Earliest finish.
+- Latest start.
+- Latest finish.
+- Total float.
+- Critical activities.
+- Critical path.
+- Schedule conflict detection.
+
+Use a documented internal scheduling convention for inclusive/exclusive boundaries.
+
+Respect the project working calendar.
+
+Test all supported dependency types and lag behavior.
+
+Use topological ordering for dependency calculations.
+
+Do not compute a critical path when required durations, calendars or constraints are missing or inconsistent.
+
+Expose the reason why computation is unavailable.
+
+Do not label all overdue tasks as critical-path tasks.
+
+Do not claim resource-constrained scheduling optimization.
+
+If calculations assume unlimited resources, make that assumption clear in the interface.
+
+### 8.4 Milestones
+
+Support:
+
+- Create milestone.
+- Edit milestone.
+- Assign an accountable person.
+- Set planned date.
+- Reference required activities.
+- Reference an expected output.
+- Record completion evidence.
+- Identify milestone risk.
+- Display actual completion date.
+
+Milestones are zero-duration scheduling events.
+
+A milestone must not be marked achieved merely because its date has passed.
+
+Required conditions must be satisfied.
+
+Keep milestone achievement distinct from formal client acceptance.
+
+---
+
+## 9. FP-05.10 — Resource planning and workload
+
+Integrate the existing FP-03 capacity model.
+
+Do not implement an independent capacity engine.
+
+### 9.1 Project resource view
+
+Create a refined resource scheduling experience.
+
+Provide:
+
+- People and teams.
+- Working capacity.
+- Existing commitments.
+- Current project allocation.
+- Other authorized project commitments.
+- Available capacity.
+- Over-allocation.
+- Planned absence.
+- Unestimated work.
+- Unassigned work.
+- Responsibilities requiring review.
+
+Support:
+
+- Daily view where appropriate.
+- Weekly view.
+- Two-week view.
+- Monthly view.
+- Team filtering.
+- Skill filtering.
+- Project filtering.
+- Person inspection.
+
+Use a timeline-oriented presentation rather than repetitive KPI cards.
+
+### 9.2 Capacity semantics
+
+Use existing organization calendars.
+
+Available working capacity must reflect applicable working hours and unavailability.
+
+Remaining capacity must reflect authorized allocation without double counting.
+
+Preserve negative remaining capacity to expose over-allocation.
+
+Do not:
+
+- Treat unknown effort as zero.
+- Treat project membership as full-time assignment.
+- Count the same allocation multiple times through multiple team memberships.
+- Count both parent estimates and child estimates as independent work.
+- Count an aggregate project reservation and its decomposed task allocations twice.
+- Expose unauthorized project names through capacity details.
+
+Where other-project availability is sensitive, show only authorized availability information.
+
+### 9.3 Allocation interactions
+
+Where authorized:
+
+- Assign a specialist.
+- Adjust planned allocation.
+- Reassign work.
+- Change an estimate.
+- Inspect conflicting assignments.
+- Evaluate the impact of a reassignment.
+- Identify specialists with suitable skills.
+
+Show the difference between:
+
+- Assignment.
+- Estimated effort.
+- Scheduled effort.
+- Actual recorded effort.
+- Availability.
+
+Do not create a payroll or attendance management system.
+
+Do not invent actual working hours.
+
+Do not automatically resolve conflicts without explicit confirmation.
+
+---
+
+## 10. FP-05.11 — Risks, issues and blockers
+
+Implement a practical project exception management experience.
+
+Distinguish:
+
+Risk: a potential future event.
+
+Issue: an existing problem.
+
+Blocker: a condition preventing specific work from progressing.
+
+Decision: a matter requiring an authorized determination.
+
+Dependency: a prerequisite relationship.
+
+Do not collapse these into a generic task type.
+
+### Risks
+
+Support:
+
+- Title.
+- Description.
+- Owner.
+- Probability classification.
+- Impact classification.
+- Affected activities.
+- Affected data assets.
+- Affected commitment.
+- Mitigation.
+- Contingency.
+- Target review date.
+- Status.
+- History.
+
+Provide a compact risk register.
+
+An optional probability-impact matrix may be implemented when meaningful.
+
+Use ordinal classifications rather than fabricated financial loss or false precision.
+
+### Issues
+
+Support:
+
+- Record issue.
+- Assign owner.
+- Set severity.
+- Relate to a project entity.
+- Add corrective action.
+- Attach existing evidence.
+- Resolve.
+- Reopen.
+- Preserve history.
+
+### Blockers
+
+Reuse the existing FP-04 blocker mechanism.
+
+Extend it to associate a blocker with:
+
+- Missing input data.
+- Delayed source.
+- Missing access.
+- Upstream activity.
+- External response.
+- Quality issue.
+- Processing failure.
+- Resource shortage.
+- Other meaningful cause.
+
+Support multiple unresolved blockers where needed.
+
+Resolving one blocker must not clear unrelated blockers.
+
+A risk becoming an issue must preserve its original reference and history.
+
+The project overview must surface meaningful exceptions without overwhelming the user.
+
+---
+
+## 11. FP-05.12 — Project data relationships
+
+Create a project-specific data area using existing accessible entities.
+
+Do not implement the complete FP-06 source atlas or FP-07 enterprise catalog.
+
+This view must answer:
+
+- What data does this project use?
+- What assets does this project create?
+- Which existing data is reused?
+- Which versions are pinned?
+- Which sources support the project?
+- What data outputs have been produced?
+- Which data dependencies are unresolved?
+
+### Relationship types
+
+Support where existing models allow:
+
+- Existing input asset.
+- Pinned dataset version.
+- Reference data.
+- External source.
+- Project-generated output.
+- Processing dependency.
+- Quality evidence.
+- Deliverable input.
+- Reused organizational asset.
+
+### Core requirements
+
+Allow authorized users to:
+
+- Search accessible existing assets.
+- Associate an asset with the project.
+- Select a specific version.
+- Inspect relationship type.
+- See related project activities.
+- Remove a relationship without deleting the underlying asset.
+- Inspect authorized usage context.
+
+The same asset may participate in multiple projects.
+
+A project relationship does not imply ownership.
+
+A project relationship does not automatically grant data access.
+
+A new asset version must not silently update a pinned reference.
+
+Do not duplicate data files merely because an asset is reused.
+
+Do not disclose other clients or restricted project names.
+
+Keep project relationships, processing lineage and contractual delivery relationships distinct.
+
+### Visual representation
+
+Provide an information-rich list with an optional relationship-oriented view.
+
+Use actual data relationships.
+
+Do not populate the interface with invented graphs or unsupported lineage claims.
+
+---
+
+## 12. FP-05.13 — Baselines, progress and schedule control
+
+This is a critical product capability.
+
+Dataris must never reduce project status to a manually entered percentage.
+
+### 12.1 Project baselines
+
+Support:
+
+- Draft project plan.
+- Creation of an approved or authorized baseline.
+- Baseline identifier and version.
+- Baseline timestamp.
+- Responsible actor.
+- Baseline scope.
+- Baseline task references.
+- Baseline schedule.
+- Baseline milestone dates.
+- Explicit activity weights where applicable.
+- Baseline commitment references.
+- Reason for replacement.
+
+An accepted baseline must be immutable.
+
+A revised plan creates a new baseline version or an explicit draft change.
+
+Preserve previous versions.
+
+Do not silently rewrite history when current tasks change.
+
+A task created after a baseline must be identified as a scope addition until incorporated into an approved revision.
+
+Cancelled or removed tasks must not disappear from historical calculations.
+
+### 12.2 Execution progress
+
+Implement a deterministic weighted earned-progress model.
+
+For an eligible baseline:
+
+Execution progress = earned eligible baseline weight / total eligible baseline weight.
+
+A task earns its weight only when its required completion conditions are satisfied.
+
+Use explicit baseline weights or a consistent explicitly selected weighting method.
+
+Supported methods may include:
+
+- Approved task weights.
+- Approved effort-based weights.
+- Explicit equal weighting.
+
+Do not silently switch between weighting methods.
+
+Do not:
+
+- Count parent and child work twice.
+- Treat started tasks as automatically half complete.
+- Give credit for unresolved mandatory review.
+- Give credit for failed processing.
+- Exclude unestimated or unweighted mandatory scope silently.
+- Manufacture a total percentage when the denominator is incomplete.
+
+If only part of the baseline can be measured, clearly show measurement coverage.
+
+Example:
+
+"پیشرفت بخش قابل محاسبه: ۶۰٪"
+
+"وزن ۳ فعالیت هنوز تعیین نشده است."
+
+Do not display this as complete overall project progress.
+
+### 12.3 Independent progress dimensions
+
+Build a reusable project measurement model with independent dimensions:
+
+1. Execution progress.
+2. Information requirement coverage.
+3. Output readiness.
+4. Formal acceptance.
+5. Schedule variance.
+
+These dimensions must remain independent.
+
+Do not calculate a synthetic overall score.
+
+Requirement coverage must use actual valid requirement relationships when available.
+
+Full requirement modeling belongs to FP-08.
+
+When requirement data is insufficient, show a truthful unavailable or unassessed state.
+
+Output readiness must use explicit evidence and required readiness conditions.
+
+Formal acceptance must use actual authorized acceptance records.
+
+The full formal acceptance lifecycle belongs to FP-14.
+
+Do not infer client acceptance from a completed task or successful processing job.
+
+Internal projects without external acceptance must show not applicable rather than zero percent.
+
+### 12.4 Reuse measurement
+
+Where reliable evidence exists, distinguish:
+
+- Requirement coverage at the project baseline.
+- Current requirement coverage.
+- Coverage added by project execution.
+
+Do not confuse reuse with current completeness.
+
+Do not infer a reuse percentage from the number of associated assets.
+
+Avoid inventing missing requirement mappings.
+
+### 12.5 Schedule variance
+
+Provide meaningful comparison between:
+
+- Baseline start and finish.
+- Current scheduled start and finish.
+- Actual dates.
+- Approved deadline.
+- Forecast finish where computable.
+
+Use working-day differences where applicable.
+
+Distinguish:
+
+- Behind schedule.
+- Overdue.
+- Ahead of schedule.
+- At risk.
+- Unscheduled.
+- Unable to forecast.
+
+Do not fabricate completion forecasts from insufficient activity data.
+
+### 12.6 Visual experience
+
+Use a calm and precise project control surface.
+
+Show:
+
+- Independent measures.
+- Measurement denominators.
+- Missing information.
+- Significant exceptions.
+- Baseline comparison.
+- Relevant trend history only where actual snapshots exist.
+- Drill-down into the underlying contributing activities.
+
+Avoid large generic gauges, decorative donut charts and meaningless overall project health scores.
+
+---
+
+## 13. FP-05.14 — Deliverables and commitments
+
+Implement project-level deliverable planning.
+
+This is not yet the complete product publishing and client acceptance platform.
+
+Distinguish:
+
+- Project deliverable.
+- Data asset.
+- Data product.
+- Product release.
+- Physical delivery package.
+- Formal acceptance decision.
+
+A project deliverable expresses a planned or agreed output.
+
+It may reference one or more accessible data entities.
+
+### Deliverable model
+
+Support:
+
+- Title.
+- Description.
+- Responsible person.
+- Planned date.
+- Recipient or internal beneficiary.
+- Related activities.
+- Required asset references.
+- Required version references.
+- Required quality conditions.
+- Required documentation.
+- Required evidence.
+- Current readiness.
+- Relevant project milestone.
+- History.
+
+### Readiness rules
+
+Readiness conditions may include:
+
+- Required work completed.
+- Required input available.
+- Output version registered.
+- Mandatory quality conditions satisfied.
+- Required documentation available.
+- Required review completed.
+
+Preserve unknown and unassessed conditions.
+
+A missing mandatory condition must prevent confirmed readiness.
+
+Do not average mandatory failures into a passing readiness score.
+
+Do not treat ready as delivered.
+
+Do not treat delivered as accepted.
+
+Do not create fake delivery receipts or client approval decisions.
+
+Where existing preview acceptance records exist, reference them without duplicating their authoritative state.
+
+### Interaction
+
+Allow:
+
+- Create planned deliverable.
+- Edit planned information.
+- Associate existing output.
+- Pin a version.
+- Inspect incomplete conditions.
+- Navigate to blocking work.
+- Record supported readiness evidence.
+- Create a related corrective task where appropriate.
+
+---
+
+## 14. FP-05.15 — Project history, changes and decisions
+
+Extend the existing project history and shared collaboration framework.
+
+Maintain meaningful history for:
+
+- Schedule changes.
+- Assignment changes.
+- Baseline creation.
+- Baseline revision.
+- New scope.
+- Removed scope.
+- Deliverable changes.
+- Risk changes.
+- Blocker changes.
+- Dependency changes.
+- Milestone changes.
+- Project state transitions.
+- Critical decisions.
+
+Each meaningful event should preserve:
+
+- Actor.
+- Timestamp.
+- Affected entity.
+- Event type.
+- Previous value where appropriate.
+- New value where appropriate.
+- Reason where required.
+- Related decision reference.
+
+Do not expose raw technical JSON as the primary user experience.
+
+Provide a readable activity timeline with filters.
+
+### Scope changes
+
+Support a lightweight project change proposal:
+
+- Proposed change.
+- Reason.
+- Affected activities.
+- Schedule impact.
+- Estimated effort impact when known.
+- Affected commitments.
+- Decision status.
+- Decision history.
+
+Use existing decision requests and authorization patterns.
+
+Separate a proposed change from an approved change.
+
+Do not apply a proposed scope revision before its required authorization.
+
+Do not imply external contractual approval unless a valid authorized external approval exists.
+
+Preserve internal versus external communication boundaries.
+
+---
+
+## 15. FP-05.16 — Project templates and lifecycle
+
+### Project templates
+
+Implement reusable project templates appropriate for real data organizations.
+
+Provide meaningful templates such as:
+
+- پروژه خالی
+- توسعه مجموعه‌داده
+- گردآوری و استانداردسازی
+- به‌روزرسانی دوره‌ای داده
+- ارزیابی کیفیت داده
+- تولید محصول داده‌ای
+- توسعه پیکره صوتی
+- توسعه داده‌های مکانی
+- پژوهش و امکان‌سنجی
+
+Templates may contain:
+
+- Optional phases.
+- Optional work packages.
+- Suggested task definitions.
+- Task types.
+- Suggested acceptance criteria.
+- Relative schedule offsets.
+- Suggested milestones.
+- Required role descriptions.
+
+Templates must not duplicate:
+
+- Historical completion states.
+- Previous user assignments without authorization.
+- Client information.
+- Historical comments.
+- Existing approvals.
+- Private attachments.
+- Restricted asset relationships.
+- Previous execution identifiers.
+
+Support creating a project from a selected template.
+
+Support saving an eligible project structure as a reusable personal or organizational template where authorized.
+
+Preview the generated structure before confirming creation.
+
+The empty project option must remain available.
+
+### Project lifecycle
+
+Use the existing project lifecycle model.
+
+Support legitimate transitions such as:
+
+- Draft.
+- Planning.
+- Active.
+- Paused.
+- Completed.
+- Cancelled.
+- Archived.
+
+Do not overwrite existing backend semantics.
+
+Validate lifecycle changes.
+
+A project with unfinished mandatory work or unresolved required commitments must not be silently declared complete.
+
+Allow authorized decisions to handle exceptions only when explicitly represented and recorded.
+
+### Archiving
+
+Before archiving, inspect:
+
+- Active work.
+- Pending reviews.
+- Pending decisions.
+- Outstanding commitments.
+- Linked schedules.
+- Existing data references.
+- Reusable outputs.
+- Relevant dependencies.
+
+Archive the project context without deleting shared data assets.
+
+Preserve history.
+
+Prevent accidental deletion of organizational capital.
+
+Provide restoration where supported.
+
+Do not reactivate old permissions, schedules or assignments automatically on restoration.
+
+---
+
+## 16. Required integrated demonstration scenarios
+
+Use the existing shared preview world.
+
+Maintain the baseline:
+
+- One internal organization.
+- 30 internal members.
+- Six teams.
+- Five client organizations.
+- 12 projects.
+- 80 data assets.
+- 45 sources.
+- 25 requests.
+- 240 tasks.
+- 18 products.
+
+Extend the seed relationships coherently.
+
+Create meaningful demonstration scenarios inside existing projects.
+
+### Scenario A — Industrial centers
+
+Use the existing industrial centers project.
+
+Demonstrate:
+
+- Baseline schedule.
+- Related data inputs.
+- A missing source input.
+- A delayed upstream activity.
+- Affected downstream tasks.
+- A milestone at risk.
+- A specialist with competing commitments.
+- A proposed schedule correction.
+- An independent delivery readiness status.
+
+### Scenario B — Power plant database
+
+Demonstrate:
+
+- Completed internal work.
+- Existing registered asset references.
+- Reusable output.
+- Preserved historical baseline.
+- No fabricated external acceptance.
+- Use of a pinned existing data version.
+
+### Scenario C — Persian audio corpus
+
+Demonstrate:
+
+- Ongoing data acquisition.
+- Repeated processing activities.
+- Unknown effort for part of the work.
+- Different teams.
+- Resource conflict.
+- Quality-related correction.
+- Planning without an artificial project completion percentage.
+
+### Scenario D — Continuous maintenance
+
+Demonstrate:
+
+- Ongoing maintenance.
+- Recurring commitments.
+- A scheduled update.
+- A temporarily unavailable source.
+- A downstream output at risk.
+- Explicit distinction between a maintenance cycle and project completion.
+
+### Scenario E — Shared data asset
+
+Demonstrate one accessible organizational asset referenced by multiple projects.
+
+Show:
+
+- Independent project relationships.
+- Pinned version references.
+- No physical duplication.
+- No cross-client information leakage.
+
+Preserve existing identities and actor relationships.
+
+Do not create disconnected scenarios for each individual page.
+
+---
+
+## 17. Required interactive acceptance scenarios
+
+Implement and verify meaningful behavior for at least the following:
+
+1. Create a completely empty project.
+2. Create a project using a selected template.
+3. Add a direct task without a phase or work package.
+4. Schedule an unscheduled activity.
+5. Move a timeline activity.
+6. Resize an activity.
+7. Verify personal calendar synchronization.
+8. Change timeline scale.
+9. Switch between Jalali and Gregorian views.
+10. Add a valid dependency.
+11. Reject a circular dependency.
+12. Detect a scheduling conflict.
+13. Inspect downstream impact.
+14. Confirm a proposed multi-task rescheduling.
+15. Cancel a proposed rescheduling without mutation.
+16. Create and inspect a milestone.
+17. Prevent premature milestone completion.
+18. Identify critical activities in a complete supported schedule.
+19. Avoid unsupported critical-path claims in incomplete schedules.
+20. Detect staff over-allocation.
+21. Reassign work and verify capacity recalculation.
+22. Preserve unknown effort.
+23. Prevent double-counting parent and child effort.
+24. Register a project risk.
+25. Convert a risk into a related issue.
+26. Add and resolve a blocker.
+27. Preserve additional unresolved blockers.
+28. Link an existing data asset.
+29. Pin a specific data version.
+30. Remove a project relationship without deleting the asset.
+31. Create a baseline.
+32. Change the current schedule without changing baseline history.
+33. Add scope after baseline creation.
+34. Calculate weighted execution progress correctly.
+35. Prevent unjustified total percentages.
+36. Distinguish readiness from acceptance.
+37. Prevent readiness with failed mandatory criteria.
+38. Propose a scope change.
+39. Record an authorized decision.
+40. Inspect readable change history.
+41. Prevent unauthorized changes.
+42. Archive a project without deleting shared data assets.
+43. Restore an eligible archived project safely.
+44. Verify cross-user synchronization with FP-04.
+45. Verify client isolation.
+46. Reset the shared preview world consistently.
+
+Use actual existing preview actors and their established permissions.
+
+Do not grant extra permissions to simplify testing.
+
+---
+
+## 18. Engineering requirements
+
+Use:
+
+- Strict TypeScript.
+- Existing shared state and preview mechanisms.
+- Typed domain commands.
+- Pure testable scheduling calculations.
+- Clear separation of visual components and scheduling logic.
+- Existing permission guards.
+- Existing date and timezone utilities.
+- Existing project navigation infrastructure.
+- Reusable components.
+- Logical CSS properties.
+- Feature-level lazy loading.
+- Stable entity identifiers.
+- Efficient indexes and derived selectors.
+- Deterministic preview clock.
+
+Avoid:
+
+- Monolithic implementation files.
+- Duplicated scheduling state.
+- Repeated date conversion code.
+- Independent task copies.
+- Per-render random values.
+- Repeated expensive graph traversals.
+- Full-world calculations on each pointer movement.
+- Excessive SVG element creation.
+- Heavy global event handlers.
+- Unnecessary third-party frameworks.
+- Global styles for feature-specific presentation.
+
+For interactive timelines, keep drag previews lightweight and apply validated domain commands on confirmed changes.
+
+Ensure correct cleanup of pointer, keyboard, resize and scroll listeners.
+
+Design timeline and work-list rendering to remain practical for projects with hundreds of activities.
+
+---
+
+## 19. Security and Connected Mode
+
+Preserve:
+
+- Authentication.
+- Session handling.
+- CSRF.
+- Existing backend endpoints.
+- Authoritative OpenAPI.
+- Existing permission boundaries.
+- Preview isolation.
+
+Do not:
+
+- Modify backend files.
+- Invent production endpoints.
+- Modify official API contracts.
+- Introduce fake Connected Mode success.
+- Expose preview actors in Connected Mode.
+- Expose other clients' data.
+- Reveal restricted project identity through capacity, dependencies, search, notifications or history.
+- Grant automatic data access through project links.
+- Introduce unsafe HTML rendering.
+- Treat user-generated content as trusted.
+
+All preview-only business functionality must remain isolated.
+
+Do not remove existing connected functionality.
+
+Use truthful capability-aware availability states.
+
+---
+
+## 20. Responsive and accessibility requirements
+
+Support:
+
+320, 390, 768, 1024, 1440 and 1920 pixel layouts.
+
+Desktop:
+
+- Professional planning and scheduling experience.
+- Resizable and synchronized timeline surfaces.
+- Clear project controls.
+- Inspector coexistence.
+
+Tablet:
+
+- Adaptive timeline controls.
+- Appropriate hierarchy width.
+- Reduced but functional scheduling detail.
+
+Mobile:
+
+- Task-first agenda.
+- Practical milestone list.
+- Accessible date editing.
+- Simplified scheduling view.
+- Dedicated detail surfaces where necessary.
+
+Do not squeeze an entire desktop Gantt into a narrow mobile viewport.
+
+Allow intentional scrolling within timeline surfaces.
+
+Prevent accidental application-level horizontal overflow.
+
+Provide:
+
+- RTL and LTR correctness.
+- Keyboard navigation.
+- Accessible alternatives to dragging.
+- Screen-reader labels.
+- Focus restoration.
+- Reduced-motion support.
+- Dark/light visual consistency.
+- Non-color indicators.
+- Proper contrast.
+
+---
+
+## 21. Verification
+
+Add meaningful automated tests for:
+
+- Optional project hierarchy.
+- Template instantiation.
+- Calendar calculations.
+- Working-day calculations.
+- Dependency graph validation.
+- Cycle rejection.
+- Scheduling constraints.
+- Critical-path calculations where supported.
+- Schedule impact preview.
+- Authorized schedule edits.
+- Milestone readiness.
+- Resource allocation.
+- Capacity calculation.
+- Unknown effort handling.
+- Double-counting prevention.
+- Risk and issue lifecycle.
+- Multiple blocker handling.
+- Project data references.
+- Pinned versions.
+- Baseline immutability.
+- Weighted progress.
+- Missing denominator handling.
+- Scope revision behavior.
+- Deliverable readiness.
+- Project archive protection.
+- Cross-user state synchronization.
+- Permission enforcement.
+- Client isolation.
+- Preview reset.
+- Existing FP-03, FP-04 and FP-05A regression behavior.
+
+Include deterministic numerical tests with independently specified expected results.
+
+Do not rely only on snapshot tests or assertions that a component renders.
+
+Run:
+
+- Existing typecheck.
+- Lint.
+- Full frontend test suite.
+- Production build.
+- Existing security checks.
+- Localization checks.
+- Preview leakage checks.
+
+Perform browser verification when available.
+
+Do not claim live browser verification if the environment does not support it.
+
+Fix defects discovered within this package before reporting completion.
+
+---
+
+## 22. Scope boundaries
+
+Do not begin FP-06.
+
+Do not implement the entire:
+
+- Source atlas.
+- Enterprise data catalog.
+- Requirement management system.
+- Coverage matching system.
+- Acquisition engine.
+- Processing runtime.
+- Data governance engine.
+- Product publishing platform.
+- Formal delivery and contractual acceptance platform.
+- Customer portal.
+- Financial accounting system.
+- Human resources management system.
+
+These will be addressed in their assigned future packages.
+
+Implement only the project-level integration and reusable domain foundations genuinely required by FP-05B.
+
+Do not create empty placeholder pages.
+
+Do not create unnecessary management documentation.
+
+---
+
+## 23. Final delivery
+
+Provide a concise Persian engineering completion report including:
+
+1. Implemented capabilities.
+2. The four targeted FP-05A corrections.
+3. Actual routes and primary components.
+4. Scheduling semantics and supported dependency types.
+5. Critical-path calculation scope and limitations.
+6. Integration with FP-03 capacity.
+7. Integration with FP-04 personal operations.
+8. Integration with FP-05A shared tasks.
+9. Baseline and progress calculation behavior.
+10. Project deliverable and readiness behavior.
+11. Preview-only versus Connected Mode functionality.
+12. Automated test results.
+13. Main JavaScript and CSS bundle differences.
+14. Remaining defects and limitations.
+15. Practical demonstration guide using actual actor names, project titles, routes and expected results.
+
+Explicitly distinguish implemented, automatically tested and browser-verified behavior.
+
+Do not mark unimplemented capabilities complete.
+
+Do not stop at an implementation plan.
+
+Implement FP-05B now and stop before FP-06.

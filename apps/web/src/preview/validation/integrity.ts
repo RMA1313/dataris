@@ -307,6 +307,282 @@ export function validateSimulationWorld(world: SimulationWorld): IntegrityReport
     }
   }
 
+  // FP-03 organization integrity checks
+  assertUniqueIds('orgUnits', world.orgUnits, errors)
+  assertUniqueIds('skills', world.skills, errors)
+  assertUniqueIds('personSkills', world.personSkills, errors)
+  assertUniqueIds('dataResponsibilities', world.dataResponsibilities, errors)
+  assertUniqueIds('roleDefinitions', world.roleDefinitions, errors)
+  assertUniqueIds('roleAssignments', world.roleAssignments, errors)
+  assertUniqueIds('invitations', world.invitations, errors)
+  assertUniqueIds('unavailableBlocks', world.unavailableBlocks, errors)
+  assertUniqueIds('capacityAllocations', world.capacityAllocations, errors)
+
+  const teamIds = new Set(world.teams.map((t) => t.id))
+  const skillIds = new Set(world.skills.map((s) => s.id))
+  const roleIds = new Set(world.roleDefinitions.map((r) => r.id))
+  const productIds = new Set(world.products.map((p) => p.id))
+  const pipelineIds = new Set(world.pipelines.map((p) => p.id))
+  const unitIds = new Set(world.orgUnits.map((u) => u.id))
+
+  // Org unit hierarchy cycle check
+  const unitById = new Map(world.orgUnits.map((u) => [u.id, u]))
+  for (const unit of world.orgUnits) {
+    if (unit.parentUnitId && !unitIds.has(unit.parentUnitId)) {
+      errors.push(`Broken parentUnitId ${unit.parentUnitId} on orgUnit ${unit.id}`)
+    }
+    const seen = new Set<string>()
+    let cur: string | null = unit.id
+    while (cur) {
+      if (seen.has(cur)) {
+        errors.push(`Cycle detected in orgUnits hierarchy involving ${unit.id}`)
+        break
+      }
+      seen.add(cur)
+      cur = unitById.get(cur)?.parentUnitId ?? null
+    }
+  }
+
+  // Person reporting cycle check
+  const profileByUserId = new Map(world.personProfiles.map((p) => [p.userId, p]))
+  for (const prof of world.personProfiles) {
+    if (!userIds.has(prof.userId)) {
+      errors.push(`Broken userId ${prof.userId} on personProfile`)
+    }
+    if (prof.reportsToUserId && !userIds.has(prof.reportsToUserId)) {
+      errors.push(`Broken reportsToUserId ${prof.reportsToUserId} on personProfile ${prof.userId}`)
+    }
+    const seen = new Set<string>()
+    let cur: string | null = prof.userId
+    while (cur) {
+      if (seen.has(cur)) {
+        errors.push(`Reporting line cycle detected involving ${prof.userId}`)
+        break
+      }
+      seen.add(cur)
+      cur = profileByUserId.get(cur)?.reportsToUserId ?? null
+    }
+  }
+
+  // PersonSkill refs
+  for (const ps of world.personSkills) {
+    if (!userIds.has(ps.userId)) errors.push(`Broken userId ${ps.userId} on personSkill ${ps.id}`)
+    if (!skillIds.has(ps.skillId)) errors.push(`Broken skillId ${ps.skillId} on personSkill ${ps.id}`)
+  }
+
+  // DataResponsibility refs
+  for (const resp of world.dataResponsibilities) {
+    if (resp.assigneeKind === 'user' && !userIds.has(resp.assigneeId)) {
+      errors.push(`Broken assignee userId ${resp.assigneeId} on responsibility ${resp.id}`)
+    }
+    if (resp.assigneeKind === 'team' && !teamIds.has(resp.assigneeId)) {
+      errors.push(`Broken assignee teamId ${resp.assigneeId} on responsibility ${resp.id}`)
+    }
+    if (resp.entityKind === 'asset' && !assetIds.has(resp.entityId)) {
+      errors.push(`Broken asset entityId ${resp.entityId} on responsibility ${resp.id}`)
+    } else if (resp.entityKind === 'source' && !sourceIds.has(resp.entityId)) {
+      errors.push(`Broken source entityId ${resp.entityId} on responsibility ${resp.id}`)
+    } else if (resp.entityKind === 'product' && !productIds.has(resp.entityId)) {
+      errors.push(`Broken product entityId ${resp.entityId} on responsibility ${resp.id}`)
+    } else if (resp.entityKind === 'pipeline' && !pipelineIds.has(resp.entityId)) {
+      errors.push(`Broken pipeline entityId ${resp.entityId} on responsibility ${resp.id}`)
+    }
+  }
+
+  // ScopedRoleAssignment refs
+  for (const ra of world.roleAssignments) {
+    if (!userIds.has(ra.userId)) errors.push(`Broken userId ${ra.userId} on roleAssignment ${ra.id}`)
+    if (!roleIds.has(ra.roleId)) errors.push(`Broken roleId ${ra.roleId} on roleAssignment ${ra.id}`)
+  }
+
+  // FP-04 personal workspace integrity checks
+  assertUniqueIds('inboxItems', world.inboxItems, errors)
+  assertUniqueIds('decisionRequests', world.decisionRequests, errors)
+  assertUniqueIds('notifications', world.notifications, errors)
+  assertUniqueIds('collaborationEntries', world.collaborationEntries, errors)
+  if (world.taskWorkflowMeta.length !== world.tasks.length) {
+    errors.push(`taskWorkflowMeta count mismatch: expected ${world.tasks.length}, got ${world.taskWorkflowMeta.length}`)
+  }
+  const decisionIds = new Set(world.decisionRequests.map((d) => d.id))
+  for (const inb of world.inboxItems) {
+    if (inb.decisionId && !decisionIds.has(inb.decisionId)) {
+      errors.push(`Broken decisionId ${inb.decisionId} on inboxItem ${inb.id}`)
+    }
+  }
+  for (const col of world.collaborationEntries) {
+    if (col.audience === 'external' && col.kind === 'internal_note') {
+      errors.push(`Security invariant violated: internal_note ${col.id} marked external`)
+    }
+  }
+
+  // FP-05A project management & WBS integrity checks
+  assertUniqueIds('projectPhases', world.projectPhases, errors)
+  assertUniqueIds('workPackages', world.workPackages, errors)
+  assertUniqueIds('taskEntityReferences', world.taskEntityReferences, errors)
+  if (world.projectMeta.length !== world.projects.length) {
+    errors.push(`projectMeta count mismatch: expected ${world.projects.length}, got ${world.projectMeta.length}`)
+  }
+  if (world.taskProjectMeta.length !== world.tasks.length) {
+    errors.push(`taskProjectMeta count mismatch: expected ${world.tasks.length}, got ${world.taskProjectMeta.length}`)
+  }
+  const phaseMap = new Map(world.projectPhases.map((p) => [p.id, p]))
+  const wpMap = new Map(world.workPackages.map((w) => [w.id, w]))
+  const tpmByTask = new Map(world.taskProjectMeta.map((m) => [m.taskId, m]))
+  const taskById = new Map(world.tasks.map((t) => [t.id, t]))
+
+  for (const wp of world.workPackages) {
+    if (!projectIds.has(wp.projectId)) errors.push(`Broken projectId ${wp.projectId} on workPackage ${wp.id}`)
+    if (wp.phaseId && !phaseMap.has(wp.phaseId)) {
+      errors.push(`Broken phaseId ${wp.phaseId} on workPackage ${wp.id}`)
+    }
+  }
+  for (const meta of world.taskProjectMeta) {
+    const task = taskById.get(meta.taskId)
+    if (!task) {
+      errors.push(`Orphan taskProjectMeta for missing task ${meta.taskId}`)
+      continue
+    }
+    if (meta.phaseId) {
+      const ph = phaseMap.get(meta.phaseId)
+      if (!ph || ph.projectId !== task.projectId) {
+        errors.push(`Invalid phaseId ${meta.phaseId} on task ${meta.taskId}`)
+      }
+    }
+    if (meta.workPackageId) {
+      const wp = wpMap.get(meta.workPackageId)
+      if (!wp || wp.projectId !== task.projectId) {
+        errors.push(`Invalid workPackageId ${meta.workPackageId} on task ${meta.taskId}`)
+      }
+    }
+    if (meta.parentTaskId) {
+      if (meta.parentTaskId === meta.taskId) {
+        errors.push(`Self-parenting detected on task ${meta.taskId}`)
+      }
+      const parentTask = taskById.get(meta.parentTaskId)
+      if (!parentTask || parentTask.projectId !== task.projectId) {
+        errors.push(`Invalid parentTaskId ${meta.parentTaskId} on task ${meta.taskId}`)
+      }
+      // Subtask cycle check
+      const seen = new Set<string>([meta.taskId])
+      let cur: string | null = meta.parentTaskId
+      while (cur) {
+        if (seen.has(cur)) {
+          errors.push(`Subtask hierarchy cycle detected involving ${meta.taskId}`)
+          break
+        }
+        seen.add(cur)
+        cur = tpmByTask.get(cur)?.parentTaskId ?? null
+      }
+    }
+  }
+  for (const ref of world.taskEntityReferences) {
+    if (!taskIds.has(ref.taskId)) errors.push(`Broken taskId ${ref.taskId} on taskEntityReference ${ref.id}`)
+  }
+
+  // FP-05B planning integrity checks
+  const depEdgeKeys = new Set<string>()
+  const depAdj = new Map<string, string[]>()
+  for (const dep of world.taskDependencies) {
+    if (dep.predecessorTaskId === dep.successorTaskId) {
+      errors.push(`Self-dependency ${dep.id} on ${dep.predecessorTaskId}`)
+    }
+    const pred = taskById.get(dep.predecessorTaskId)
+    const succ = taskById.get(dep.successorTaskId)
+    if (!pred || !succ) {
+      errors.push(`Broken task reference on dependency ${dep.id}`)
+      continue
+    }
+    if (pred.projectId !== dep.projectId || succ.projectId !== dep.projectId) {
+      errors.push(`Cross-project dependency ${dep.id}`)
+    }
+    const edgeKey = `${dep.predecessorTaskId}|${dep.successorTaskId}|${dep.type}`
+    if (depEdgeKeys.has(edgeKey)) {
+      errors.push(`Duplicate dependency edge ${edgeKey}`)
+    }
+    depEdgeKeys.add(edgeKey)
+    const list = depAdj.get(dep.predecessorTaskId) ?? []
+    list.push(dep.successorTaskId)
+    depAdj.set(dep.predecessorTaskId, list)
+  }
+  const color = new Map<string, number>()
+  const hasCycle = (node: string): boolean => {
+    color.set(node, 1)
+    for (const next of depAdj.get(node) ?? []) {
+      const c = color.get(next) ?? 0
+      if (c === 1) return true
+      if (c === 0 && hasCycle(next)) return true
+    }
+    color.set(node, 2)
+    return false
+  }
+  for (const node of depAdj.keys()) {
+    if ((color.get(node) ?? 0) === 0 && hasCycle(node)) {
+      errors.push(`Dependency cycle detected involving ${node}`)
+      break
+    }
+  }
+  assertUniqueIds('projectTemplates', world.projectTemplates, errors)
+  assertUniqueIds('projectRisks', world.projectRisks, errors)
+  assertUniqueIds('projectIssues', world.projectIssues, errors)
+  assertUniqueIds('taskBlockers', world.taskBlockers, errors)
+  assertUniqueIds('projectBaselines', world.projectBaselines, errors)
+  assertUniqueIds('projectDeliverables', world.projectDeliverables, errors)
+  assertUniqueIds('scopeChangeProposals', world.scopeChangeProposals, errors)
+
+  // FP-06A Source Atlas integrity checks
+  assertUniqueIds('publishingPlatforms', world.publishingPlatforms, errors)
+  assertUniqueIds('sourceAccessMethods', world.sourceAccessMethods, errors)
+  assertUniqueIds('sourceCollections', world.sourceCollections, errors)
+  assertUniqueIds('sourceSavedViews', world.sourceSavedViews, errors)
+  const pubIdSet = new Set(world.publishers.map((p) => p.id))
+  const platIdSet = new Set(world.publishingPlatforms.map((pl) => pl.id))
+  for (const pl of world.publishingPlatforms) {
+    for (const pid of pl.publisherIds) {
+      if (!pubIdSet.has(pid)) errors.push(`Platform ${pl.id} references missing publisher ${pid}`)
+    }
+  }
+  for (const sm of world.sourceMeta) {
+    if (!sourceIds.has(sm.sourceId)) errors.push(`sourceMeta references missing source ${sm.sourceId}`)
+    for (const plId of sm.platformIds) {
+      if (!platIdSet.has(plId)) errors.push(`sourceMeta ${sm.sourceId} references missing platform ${plId}`)
+    }
+  }
+  for (const am of world.sourceAccessMethods) {
+    if (!sourceIds.has(am.sourceId)) errors.push(`sourceAccessMethod ${am.id} references missing source ${am.sourceId}`)
+  }
+  for (const col of world.sourceCollections) {
+    for (const sid of col.sourceIds) {
+      if (!sourceIds.has(sid)) errors.push(`sourceCollection ${col.id} references missing source ${sid}`)
+    }
+  }
+
+  // FP-06B Source Intelligence integrity checks
+  assertUniqueIds('sourceAssessments', world.sourceAssessments, errors)
+  assertUniqueIds('sourceComparisons', world.sourceComparisons, errors)
+  assertUniqueIds('sourceDuplicateReviews', world.sourceDuplicateReviews, errors)
+  assertUniqueIds('sourceRelationships', world.sourceRelationships, errors)
+  assertUniqueIds('sourceMonitoringObservations', world.sourceMonitoringObservations, errors)
+  assertUniqueIds('sourceMonitoringFindings', world.sourceMonitoringFindings, errors)
+  assertUniqueIds('sourcePublications', world.sourcePublications, errors)
+  assertUniqueIds('sourceAcquisitionPlans', world.sourceAcquisitionPlans, errors)
+  for (const a of world.sourceAssessments) {
+    if (!sourceIds.has(a.sourceId)) errors.push(`sourceAssessment ${a.id} references missing source ${a.sourceId}`)
+  }
+  for (const r of world.sourceRelationships) {
+    if (!sourceIds.has(r.sourceId) || !sourceIds.has(r.targetSourceId)) {
+      errors.push(`sourceRelationship ${r.id} references missing source`)
+    }
+    if (r.sourceId === r.targetSourceId) {
+      errors.push(`sourceRelationship ${r.id} has self-reference ${r.sourceId}`)
+    }
+  }
+  for (const p of world.sourcePublications) {
+    if (!sourceIds.has(p.sourceId)) errors.push(`sourcePublication ${p.id} references missing source ${p.sourceId}`)
+  }
+  for (const ap of world.sourceAcquisitionPlans) {
+    if (!sourceIds.has(ap.sourceId)) errors.push(`sourceAcquisitionPlan ${ap.id} references missing source ${ap.sourceId}`)
+  }
+
   return {
     valid: errors.length === 0,
     errors,

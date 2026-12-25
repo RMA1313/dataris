@@ -1,6 +1,10 @@
 import type { LucideIcon } from 'lucide-react'
 import {
   Activity,
+  Bookmark,
+  Building2,
+  CalendarDays,
+  CheckSquare,
   Compass,
   Database,
   Download,
@@ -107,15 +111,60 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     labelKey: 'navigation.myWork',
     section: 'personal',
     to: '/my-work',
+    icon: CheckSquare,
+    allowedAudiences: ['internal'],
+    supportedModes: ['connected', 'preview'],
+    availability: 'preview_only',
+    searchAliases: ['my work', 'tasks', 'daily', 'کارتابل من', 'فعالیت های من', 'روزانه'],
+    matchPatterns: ['/my-work'],
+    shortcut: 'G M',
+    layoutFamily: 'dense',
+    profileOrder: { E01: 2, E02: 2, E03: 2, E04: 1, E05: 1, E06: 2 },
+  },
+  {
+    id: 'inbox',
+    labelKey: 'navigation.inbox',
+    section: 'personal',
+    to: '/inbox',
     icon: Inbox,
     allowedAudiences: ['internal'],
     supportedModes: ['connected', 'preview'],
     availability: 'preview_only',
-    searchAliases: ['inbox', 'my work', 'tasks', 'کارتابل', 'کارتابل من', 'فعالیت های من'],
-    matchPatterns: ['/my-work'],
-    shortcut: 'G M',
+    searchAliases: ['inbox', 'decisions', 'approvals', 'کارتابل', 'پیام ها', 'تصمیم ها'],
+    matchPatterns: ['/inbox', '/decisions'],
+    shortcut: 'G I',
     layoutFamily: 'dense',
-    profileOrder: { E01: 2, E02: 2, E03: 2, E04: 1, E05: 1, E06: 3 },
+    profileOrder: { E01: 3, E02: 3, E03: 3, E04: 3, E05: 3, E06: 3 },
+  },
+  {
+    id: 'calendar',
+    labelKey: 'navigation.calendar',
+    section: 'personal',
+    to: '/calendar',
+    icon: CalendarDays,
+    allowedAudiences: ['internal'],
+    supportedModes: ['connected', 'preview'],
+    availability: 'preview_only',
+    searchAliases: ['calendar', 'schedule', 'jalali', 'تقویم', 'سررسیدها'],
+    matchPatterns: ['/calendar'],
+    shortcut: 'G C',
+    layoutFamily: 'timeline',
+    profileOrder: { E01: 4, E02: 4, E03: 4, E04: 4, E05: 4, E06: 4 },
+  },
+  {
+    id: 'bookmarks',
+    labelKey: 'navigation.bookmarks',
+    section: 'personal',
+    to: '/bookmarks',
+    icon: Bookmark,
+    allowedAudiences: ['internal'],
+    supportedModes: ['connected', 'preview'],
+    availability: 'preview_only',
+    searchAliases: ['bookmarks', 'saved', 'recent', 'نشان ها', 'نشان‌شده‌ها', 'اخیر'],
+    matchPatterns: ['/bookmarks'],
+    shortcut: 'G B',
+    layoutFamily: 'editorial',
+    profileOrder: { E01: 5, E02: 5, E03: 5, E04: 5, E05: 5, E06: 5 },
   },
   // Global domains (independent of forced workspace/project selection!)
   {
@@ -174,10 +223,25 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     supportedModes: ['connected', 'preview'],
     availability: 'preview_only',
     searchAliases: ['sources', 'atlas', 'publishers', 'اطلس منابع', 'منابع', 'منابع داده'],
-    matchPatterns: ['/sources'],
+    matchPatterns: ['/sources', '/sources/*'],
     shortcut: 'G S',
     layoutFamily: 'dense',
     profileOrder: { E01: 4, E02: 2, E03: 5, E04: 4, E05: 5, E06: 7 },
+  },
+  {
+    id: 'publishers',
+    labelKey: 'navigation.publishers',
+    section: 'workspace',
+    parentId: 'sources-global',
+    to: '/publishers',
+    icon: Building2,
+    allowedAudiences: ['internal'],
+    supportedModes: ['connected', 'preview'],
+    availability: 'preview_only',
+    searchAliases: ['publishers', 'platforms', 'organizations', 'ناشران', 'بسترهای انتشار', 'سازمان‌ها'],
+    matchPatterns: ['/publishers'],
+    layoutFamily: 'editorial',
+    profileOrder: { E01: 5, E02: 5, E03: 6, E04: 6, E05: 7, E06: 8 },
   },
   // Project-context lifecycle items
   {
@@ -326,18 +390,6 @@ export const NAV_DESTINATIONS: NavDestination[] = [
     profileOrder: { E01: 1, E02: 1, E03: 1, E04: 1, E05: 1, E06: 1 },
   },
   // Future roadmap destinations registered centrally but NOT rendered in sidebar until implemented
-  {
-    id: 'future-calendar',
-    labelKey: 'navigation.calendar',
-    section: 'personal',
-    icon: FolderKanban,
-    allowedAudiences: ['internal'],
-    supportedModes: ['connected', 'preview'],
-    availability: 'not_implemented',
-    searchAliases: ['calendar', 'تقویم'],
-    matchPatterns: [],
-    layoutFamily: 'timeline',
-  },
   {
     id: 'future-business',
     labelKey: 'navigation.business',
@@ -554,6 +606,21 @@ export function resolveBreadcrumbs(params: {
   if (pathname === '/my-work') {
     return [{ label: t('navigation.home'), to: '/overview' }, { label: t('navigation.myWork') }]
   }
+  if (pathname === '/inbox') {
+    return [{ label: t('navigation.home'), to: '/overview' }, { label: t('navigation.inbox') }]
+  }
+  if (pathname === '/decisions') {
+    return [{ label: t('navigation.inbox'), to: '/inbox' }, { label: t('navigation.decisions') }]
+  }
+  if (pathname === '/calendar') {
+    return [{ label: t('navigation.home'), to: '/overview' }, { label: t('navigation.calendar') }]
+  }
+  if (pathname === '/bookmarks') {
+    return [{ label: t('navigation.home'), to: '/overview' }, { label: t('navigation.bookmarks') }]
+  }
+  if (pathname === '/notifications') {
+    return [{ label: t('navigation.home'), to: '/overview' }, { label: t('navigation.notifications') }]
+  }
   if (pathname === '/projects') {
     return [{ label: t('navigation.projects') }]
   }
@@ -562,6 +629,18 @@ export function resolveBreadcrumbs(params: {
   }
   if (pathname === '/sources') {
     return [{ label: t('navigation.sourceAtlas') }]
+  }
+  if (pathname.startsWith('/sources/')) {
+    return [
+      { label: t('navigation.sourceAtlas'), to: '/sources' },
+      { label: entityName && !isTechnicalId(entityName) ? entityName : t('navigation.sourceAtlas') },
+    ]
+  }
+  if (pathname === '/publishers') {
+    return [
+      { label: t('navigation.sourceAtlas'), to: '/sources' },
+      { label: t('navigation.publishers') },
+    ]
   }
   if (pathname === '/admin') {
     return [{ label: t('navigation.administration') }]
@@ -627,7 +706,16 @@ export function matchLayoutFamily(pathname: string): LayoutFamily {
     if (/\/projects\/[^/]+/.test(pathname)) return 'detail'
     return 'editorial'
   }
-  if (pathname === '/catalog' || pathname === '/sources' || pathname === '/projects' || pathname === '/my-work') {
+  if (pathname === '/calendar') return 'timeline'
+  if (pathname === '/bookmarks' || pathname === '/notifications' || pathname === '/publishers') return 'editorial'
+  if (
+    pathname === '/catalog' ||
+    pathname === '/sources' ||
+    pathname === '/projects' ||
+    pathname === '/my-work' ||
+    pathname === '/inbox' ||
+    pathname === '/decisions'
+  ) {
     return 'dense'
   }
   return 'detail'

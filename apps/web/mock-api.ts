@@ -2,6 +2,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import { PreviewSimulationEngine } from './src/preview/engine.ts'
 import type { ScenarioKey } from './src/preview/domain/types.ts'
+import { handlePersonalPreviewRequest } from './mock-api-personal.ts'
+import { handleProjectPreviewRequest } from './mock-api-projects.ts'
+import { handleSourceAtlasPreviewRequest } from './mock-api-sources.ts'
 
 interface MockWorkspace {
   id: string
@@ -553,6 +556,36 @@ export function createMockApiHandler() {
         }),
         total: mine.length,
       })
+      return
+    }
+    if (
+      pathname.startsWith('/api/v1/_preview/personal') &&
+      (await handlePersonalPreviewRequest(pathname, method, url, req, res, sim, {
+        sendJson,
+        readBody,
+        errorEnvelope,
+      }))
+    ) {
+      return
+    }
+    if (
+      pathname.startsWith('/api/v1/_preview/projects-v2') &&
+      (await handleProjectPreviewRequest(pathname, method, url, req, res, sim, {
+        sendJson,
+        readBody,
+        errorEnvelope,
+      }))
+    ) {
+      return
+    }
+    if (
+      pathname.startsWith('/api/v1/_preview/sources-v2') &&
+      (await handleSourceAtlasPreviewRequest(pathname, method, url, req, res, sim, {
+        sendJson,
+        readBody,
+        errorEnvelope,
+      }))
+    ) {
       return
     }
 

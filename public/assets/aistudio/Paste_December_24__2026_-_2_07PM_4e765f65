@@ -1,0 +1,1489 @@
+# DATARIS FRONTEND — FP-05A
+## Data Project Management, Work Breakdown, Tasks, Lists and Kanban
+
+Continue active development of the existing Dataris frontend.
+
+FP-00 through FP-04 have been implemented.
+
+Your task is to design and implement FP-05A as a polished, functional, deeply integrated project management experience specifically designed for professional data organizations.
+
+This is an implementation task.
+
+Do not perform a general audit.
+Do not produce a new roadmap.
+Do not create extensive management documentation.
+Do not stop after planning.
+
+The deliverable is working software.
+
+---
+
+## 1. Product philosophy
+
+Dataris is not a generic project management application.
+
+Dataris is a professional operating environment for organizations that discover, acquire, maintain, transform, validate and deliver data.
+
+Projects coordinate the creation, improvement and delivery of data assets and data products.
+
+The organization can operate independently of external clients.
+
+Data assets may exist before a project, participate in multiple projects and remain valuable after project completion.
+
+Project management must respect these principles.
+
+Do not turn Dataris into a generic Jira, Trello or ClickUp clone.
+
+Use the interaction quality of mature project management tools while preserving Dataris's domain-specific capabilities and visual identity.
+
+---
+
+## 2. Existing implementation constraints
+
+Preserve and extend:
+
+- Existing apps/web architecture.
+- Existing approved StatusPage.tsx.
+- Existing workspace gallery.
+- Existing WorkspaceMark identity.
+- Existing application shell.
+- Existing navigation registry.
+- Existing design tokens.
+- Existing shared InspectorPanel.
+- Existing preview engine and SimulationWorld.
+- Existing organizational model.
+- Existing permission system.
+- Existing personal workspace.
+- Existing work item inspector.
+- Existing personal task workflows.
+- Existing collaboration threads.
+- Existing calendar.
+- Existing inbox.
+- Existing notifications.
+- Existing decision requests.
+- Existing bookmarks and recent items.
+- Existing real backend integrations.
+- Existing authentication, cookies and CSRF.
+- Existing Persian and English localization.
+- Existing Jalali and Gregorian calendar support.
+- Existing light and dark themes.
+
+Do not:
+
+- Modify backend code.
+- Modify the authoritative OpenAPI specification.
+- Introduce another state-management architecture.
+- Introduce Firebase or Firestore.
+- Create a separate mock backend.
+- Create disconnected page-level fixtures.
+- Introduce new heavy dependencies.
+- Replace existing application infrastructure.
+- Modify unrelated pages.
+- Create additional worktrees.
+- Commit, push or deploy automatically.
+
+Use the existing project structure and coding conventions.
+
+---
+
+## 3. Critical architectural requirement
+
+The existing FP-04 implementation already contains:
+
+- 240 tasks.
+- taskWorkflowMeta.
+- inboxItems.
+- decisionRequests.
+- notifications.
+- collaborationEntries.
+- Personal task selectors.
+- Personal task commands.
+- WorkItemInspector.
+- Existing actors and organizational membership.
+
+These are not disposable demonstration fixtures.
+
+They are the existing shared product simulation.
+
+FP-05A must extend this existing model.
+
+There must be exactly one authoritative representation of each logical task within the shared world.
+
+Do not create:
+
+- A second independent project task collection.
+- A separate Kanban task model.
+- A duplicated personal task model.
+- Independent task statuses per page.
+- A separate project notification system.
+- A duplicated comment system.
+- A second permission engine.
+
+The same task must appear consistently in:
+
+- Project overview.
+- Project activity list.
+- Project work breakdown.
+- Project Kanban.
+- Personal workspace.
+- Inbox when an action is required.
+- Calendar when it has a temporal commitment.
+- Notifications when an applicable event occurs.
+- Search results.
+- Bookmarks.
+- Related entity references.
+- Activity history.
+
+All changes must flow through shared typed business commands.
+
+Views must derive their state from shared selectors.
+
+---
+
+## 4. Visual design direction
+
+Continue the approved Dataris identity:
+
+Editorial minimalism with engineering precision.
+
+Use these products as references for specific qualities:
+
+- Linear: fast, precise issue management and hierarchy.
+- Asana: approachable project organization.
+- Things: calm presentation of personal work.
+- Notion: contextual information structure.
+- GitHub Projects: flexible engineering tables.
+- Are.na: restrained editorial composition.
+
+Do not copy their interfaces literally.
+
+The interface must feel original, mature and appropriate for a serious data organization.
+
+### Mandatory visual principles
+
+- Typography-led hierarchy.
+- Purposeful whitespace.
+- Restrained dividers.
+- Consistent alignment.
+- Subtle state indicators.
+- Minimal visual decoration.
+- Intentional information density.
+- Contextual controls.
+- Smooth but restrained interaction.
+- Strong visual continuity between views.
+- Natural Persian microcopy.
+- No excessive container nesting.
+
+### Avoid
+
+- Dashboard templates.
+- Large colored KPI cards.
+- Repeating glassmorphism.
+- Decorative gradients.
+- Unnecessary illustrations.
+- Over-rounded controls.
+- Badges around every text value.
+- Large empty hero sections.
+- Repeated page explanations.
+- Unnecessary icons.
+- Excessive toolbars.
+- Multiple stacked navigation bars.
+- Permanently visible actions on every row.
+- Empty placeholder sections for future modules.
+- Generic AI-generated interface aesthetics.
+
+Do not make every page visually identical.
+
+A project overview, a dense work list and a Kanban board require different compositions.
+
+---
+
+## 5. FP-05.01 — Organization-wide project portfolio
+
+Upgrade the existing /projects experience into a professional project portfolio.
+
+Preserve existing connected project functionality.
+
+Use the existing route where compatible.
+
+### Primary project types
+
+Support project classification for:
+
+- Internal data development.
+- External client project.
+- Continuous data maintenance.
+- Research and experimentation.
+- Recurring data service.
+- Internal operational improvement.
+
+An external client is not mandatory.
+
+A project may support multiple data objectives.
+
+Distinguish project type from project lifecycle state.
+
+### Project information
+
+Support:
+
+- Project name.
+- Human-readable project code.
+- Description.
+- Purpose.
+- Project type.
+- Workspace.
+- Project manager.
+- Responsible team.
+- Participating teams.
+- Client reference when applicable.
+- Start date.
+- Target date.
+- Priority.
+- Lifecycle state.
+- Related data domains.
+- Relevant existing asset references.
+- Important pending issues.
+- Last meaningful activity.
+
+Never expose raw UUIDs as primary user-facing labels.
+
+### Portfolio views
+
+Implement:
+
+1. Professional list/table view.
+2. Refined project gallery.
+3. Grouped portfolio view.
+
+The default should prioritize practical project comparison.
+
+Allow grouping by:
+
+- Workspace.
+- Project manager.
+- Team.
+- Project type.
+- Lifecycle state.
+- Data domain.
+- Client where authorized.
+
+Support:
+
+- Persian-normalized search.
+- Multi-word search.
+- Filtering.
+- Sorting.
+- Column visibility.
+- Density.
+- Personal saved views where consistent with existing patterns.
+- URL-preserved filters.
+- Clear-all filters.
+- Recently accessed projects.
+- Bookmarked projects.
+- Active versus archived projects.
+- Appropriate pagination or incremental rendering.
+
+The existing 12 projects must remain the baseline dataset.
+
+Do not produce misleading numerical portfolio indicators.
+
+Any meaningful portfolio summary must be derived from actual accessible project data.
+
+---
+
+## 6. FP-05.02 — Project creation and editing
+
+Implement a polished project creation experience.
+
+Do not create an oversized enterprise form.
+
+Use progressive disclosure.
+
+A user should be able to create a simple internal project quickly and optionally configure advanced details.
+
+### Minimum required information
+
+- Project name.
+- Workspace.
+- Project type.
+
+Require additional fields only when justified by actual business rules.
+
+Allow optional:
+
+- Purpose.
+- Description.
+- Manager.
+- Participating teams.
+- Client.
+- Priority.
+- Start date.
+- Target date.
+- Related data domains.
+- Initial members.
+- Existing asset references.
+
+Provide intelligent defaults based on current context without making unauthorized assumptions.
+
+Support:
+
+- Create.
+- Edit.
+- Cancel.
+- Validation.
+- Unsaved changes protection.
+- Duplicate submission prevention.
+- Permission-aware workspace selection.
+- Authorized member selection.
+- Correct date validation.
+- Clear error messages.
+
+Do not automatically expose workspace members to an external client.
+
+Do not automatically create a new dataset when creating a project.
+
+Do not require a requirement, source, product or external organization before the project may exist.
+
+A newly created project must appear consistently in all applicable project, workspace and personal views.
+
+Use real existing project creation and editing APIs in Connected Mode only where the authoritative contract already supports them.
+
+Unsupported extended fields must never be silently discarded.
+
+---
+
+## 7. FP-05.03 — Project workspace and overview
+
+Implement an exceptional project-specific workspace.
+
+This is one of the most important interfaces in Dataris.
+
+The user must understand a project within seconds.
+
+### Project header
+
+Include:
+
+- Project name.
+- Short project code.
+- Workspace context.
+- Lifecycle state.
+- Manager.
+- Relevant participants.
+- Important contextual actions.
+
+Avoid an oversized project header.
+
+### Project navigation
+
+Build a compact contextual navigation system.
+
+Use the existing shell and context bar.
+
+Provide working views for:
+
+- نمای کلی
+- فعالیت‌ها
+- تخته
+- ساختار کار
+- اعضا
+- تاریخچه
+- تنظیمات where supported
+
+Reuse existing project-specific pages and existing supported data routes.
+
+Do not display permanent disabled tabs for future packages.
+
+Future views for scheduling, commitments, requirements, data assets and quality will be integrated in their corresponding packages.
+
+### Project overview composition
+
+Use an editorial, asymmetric layout.
+
+The primary area should explain the actual state of the project.
+
+Include:
+
+- Project objective.
+- Current work.
+- Critical blockers.
+- Upcoming commitments.
+- Work awaiting review.
+- Important recent changes.
+- Recent activity.
+- Team responsibilities.
+- Existing data-related references where available.
+
+Use compact, meaningful views of actual information.
+
+Do not create independent cards for every metric.
+
+### Project status
+
+Show independently:
+
+- Execution status.
+- Schedule status.
+- Blocking issues.
+- Review status.
+- Available output status.
+
+Do not combine these into a fabricated overall success score.
+
+The advanced measurement framework belongs to FP-05B.
+
+For FP-05A, display transparent counts and known states only.
+
+Example:
+
+"۱۲ فعالیت از ۲۸ فعالیت تکمیل شده‌اند"
+
+Do not present this as contractual project completion percentage.
+
+### Context continuity
+
+When navigating from project to task and back:
+
+- Preserve selected view.
+- Preserve filters.
+- Preserve search.
+- Preserve scroll position where practical.
+- Preserve selected grouping.
+- Preserve meaningful browser navigation history.
+
+---
+
+## 8. FP-05.04 — Work breakdown structure
+
+Implement a flexible work breakdown structure designed for real data projects.
+
+Support the hierarchy:
+
+Project
+→ Optional phase
+→ Optional work package
+→ Task
+→ Subtask
+
+Phases and work packages must not be mandatory.
+
+A small project may contain tasks directly.
+
+A larger project may use phases and work packages.
+
+Support:
+
+- Create phase.
+- Rename phase.
+- Configure phase description.
+- Create work package.
+- Rename work package.
+- Add task.
+- Add subtask.
+- Reorder siblings.
+- Move between eligible groups.
+- Expand and collapse.
+- Search.
+- Focus an item.
+- Show contextual actions.
+- Open item inspector.
+- Archive or remove an eligible empty structure.
+- Reassign children before removing populated groups.
+
+Prevent:
+
+- Circular hierarchy.
+- Invalid parent types.
+- Self-parenting.
+- Moving an item to an unauthorized project.
+- Accidental cascade deletion.
+- Silent loss of child items.
+- Unbounded recursive nesting.
+
+Preserve stable identifiers.
+
+Use stable ordering that does not require unnecessary updates to every task.
+
+### Visual experience
+
+Provide a refined outline/tree-table interface.
+
+Use:
+
+- Subtle indentation.
+- Expandable hierarchy.
+- Inline titles.
+- Keyboard navigation.
+- Lightweight indicators.
+- Actual child counts.
+- Responsible person.
+- Deadline.
+- Status.
+
+Avoid rendering a large diagram of disconnected cards.
+
+The work breakdown structure must remain readable for projects with hundreds of activities.
+
+Provide an accessible alternative to pointer-based reordering.
+
+---
+
+## 9. FP-05.05 — Task domain and complete task lifecycle
+
+Implement the project task management domain by extending the existing FP-04 task implementation.
+
+### Task identity
+
+Support:
+
+- Stable internal identifier.
+- Human-readable task code.
+- Title.
+- Description.
+- Project.
+- Optional phase.
+- Optional work package.
+- Optional parent task.
+- Task type.
+- Priority.
+- Responsible individual.
+- Collaborators.
+- Reviewer.
+- Assigned team.
+- Planned start.
+- Due date.
+- Estimated effort when known.
+- Acceptance criteria.
+- Evidence.
+- Related business entities.
+- Current workflow state.
+- Blocker state.
+- Creation and update history.
+
+Do not require every field during quick creation.
+
+### Data-specific task types
+
+Support meaningful classifications such as:
+
+- شناسایی منبع
+- ارزیابی منبع
+- گردآوری داده
+- دریافت داده
+- بررسی ساختار داده
+- پاک‌سازی داده
+- استانداردسازی
+- تطبیق داده
+- ادغام داده
+- استخراج اطلاعات
+- بررسی کیفیت
+- اصلاح داده
+- تکمیل فراداده
+- مستندسازی
+- آماده‌سازی محصول
+- بازبینی
+- تحویل
+- فعالیت عمومی
+
+Task type must not automatically imply a particular workflow unless supported by the actual business rules.
+
+### Core lifecycle
+
+Support meaningful states consistent with the existing task model:
+
+- Backlog.
+- Ready.
+- In progress.
+- Awaiting review.
+- Correction required.
+- Completed.
+- Cancelled.
+
+Represent blocking separately when appropriate.
+
+A blocked task may already have an underlying workflow state.
+
+Do not destroy the previous workflow state when a blocker is introduced.
+
+Do not replace previous FP-04 business semantics without an explicit compatibility mapping.
+
+Maintain one canonical state model.
+
+### Required transitions
+
+- Create.
+- Assign.
+- Reassign.
+- Edit.
+- Prioritize.
+- Start.
+- Submit for review.
+- Request correction.
+- Resubmit.
+- Approve.
+- Complete when eligible.
+- Reopen when authorized.
+- Cancel with appropriate reason.
+- Archive where supported.
+- Add blocker.
+- Resolve blocker.
+- Add evidence.
+- Add acceptance criteria.
+- Update a criterion.
+- Discuss.
+- Mention.
+- Bookmark.
+
+### Business invariants
+
+- A completed task must not be reopened without authorization.
+- A cancelled task must not silently return to active work.
+- A reviewer-required task cannot bypass review.
+- Required acceptance criteria must be satisfied.
+- Required evidence must exist.
+- A dependent operation cannot be falsely completed manually.
+- A processing job must not be marked successful through task editing.
+- A quality issue must not be silently resolved by closing a task.
+- A task cannot bypass access restrictions through reassignment.
+- Reassignment must update relevant personal projections.
+- Assignment history must be preserved.
+- Blocked tasks must retain blocker details.
+- A parent task cannot be completed while mandatory subtasks remain incomplete.
+- Unknown effort must remain unknown, not zero.
+- Existing domain-specific FP-04 guards must remain enforced.
+
+Validate transitions in shared commands, not only through button visibility.
+
+---
+
+## 10. Task creation experience
+
+Create two complementary experiences.
+
+### Quick creation
+
+Allow rapid creation from:
+
+- Project activity list.
+- Kanban column.
+- Work breakdown structure.
+- Relevant project context.
+
+Provide a lightweight inline experience with:
+
+- Title.
+- Contextual project.
+- Optional assignee.
+- Optional deadline.
+- Optional priority.
+
+Support keyboard-first creation.
+
+A quick-created task should be immediately usable.
+
+### Detailed creation
+
+Provide the full task definition through the existing inspector pattern or an appropriate focused creation surface.
+
+Include advanced fields using progressive disclosure.
+
+Do not make the user navigate through a long wizard for every task.
+
+Support duplicate submission prevention, form validation and unsaved change protection.
+
+After creation, preserve user context and immediately show the new task in relevant applicable views.
+
+---
+
+## 11. Task detail experience
+
+Extend the existing WorkItemInspector into a professional task detail experience.
+
+Do not build an unrelated second inspector.
+
+Provide:
+
+- Human-readable task identity.
+- Editable title.
+- Description.
+- Workflow state.
+- Priority.
+- Responsible person.
+- Reviewer.
+- Team.
+- Deadline.
+- Estimated effort.
+- Acceptance criteria.
+- Evidence.
+- Subtasks.
+- Relevant relationships.
+- Blockers.
+- Related source.
+- Related dataset.
+- Related data version when available.
+- Contextual discussion.
+- Activity history.
+
+Use a strong reading hierarchy.
+
+Avoid turning the inspector into a long collection of boxed form controls.
+
+Prefer inline editing where appropriate.
+
+Support:
+
+- Open from project list.
+- Open from Kanban.
+- Open from work breakdown.
+- Open from personal workspace.
+- Open from inbox.
+- Open through a safe deep link.
+- Copy internal link.
+- Navigate to previous or next visible task.
+- Expand into a full task page where useful.
+- Close with Escape.
+- Restore focus and original list context.
+
+Reuse the existing CollaborationThread and decision infrastructure.
+
+Do not invent an attachment upload mechanism.
+
+Use existing authorized artifact references and evidence mechanisms.
+
+---
+
+## 12. FP-05.06 — Professional list view
+
+Build a highly refined project activity list.
+
+The goal is the interaction quality of a mature professional work management system.
+
+### Columns
+
+Support appropriate configurable columns:
+
+- Task code.
+- Title.
+- Status.
+- Priority.
+- Assignee.
+- Reviewer.
+- Team.
+- Task type.
+- Due date.
+- Estimate.
+- Parent or work package.
+- Blocker.
+- Last update.
+- Relevant linked entity.
+
+Avoid showing every column by default.
+
+### Interactions
+
+Implement:
+
+- Multi-word search.
+- Persian normalization.
+- Filtering.
+- Multiple simultaneous filters.
+- Sort.
+- Grouping.
+- Collapsible groups.
+- Column visibility.
+- Column resizing where appropriate.
+- Comfortable and compact density.
+- Inline editing.
+- Quick creation.
+- Multi-selection.
+- Contextual bulk actions.
+- Keyboard navigation.
+- Item inspector.
+- Clear filters.
+- Reset view.
+- Shareable safe filtered URLs.
+- Personal view preferences.
+
+### Grouping
+
+Support:
+
+- Status.
+- Responsible person.
+- Reviewer.
+- Team.
+- Phase.
+- Work package.
+- Priority.
+- Task type.
+- Due date range.
+
+### Bulk operations
+
+Where authorized, support:
+
+- Assign.
+- Change priority.
+- Change due date.
+- Move to a phase.
+- Move to a work package.
+- Change eligible workflow state.
+- Archive eligible tasks.
+
+Provide a preflight validation summary.
+
+Never silently apply unauthorized actions.
+
+Never bypass acceptance criteria, reviewer requirements or business workflow restrictions through bulk operations.
+
+When an operation cannot be atomic, explicitly report succeeded and rejected items.
+
+Do not silently treat an entire selection as successful.
+
+### Empty states
+
+Differentiate:
+
+- New project without tasks.
+- No matching filters.
+- No accessible tasks.
+- Loading.
+- Retrieval failure.
+- Unsupported Connected Mode capability.
+
+---
+
+## 13. FP-05.07 — Interactive Kanban board
+
+Implement a visually exceptional, fully interactive Kanban board.
+
+This is a major interaction surface.
+
+Do not implement a static board containing decorative cards.
+
+### Board design
+
+Use:
+
+- Quiet column surfaces.
+- Restrained column headings.
+- Accurate task counts.
+- Subtle status markers.
+- Compact task cards.
+- Strong typographic hierarchy.
+- Minimal borders.
+- Contextual card actions.
+- Appropriate column spacing.
+- Meaningful empty-column presentation.
+
+Avoid:
+
+- Large colorful columns.
+- Repeating identical decorative cards.
+- Excessive badges.
+- Large avatar collections.
+- Irrelevant progress bars.
+- Artificial Kanban decoration.
+
+Each card should show only the most useful information:
+
+- Task code.
+- Task title.
+- Responsible person.
+- Relevant due date.
+- Meaningful priority.
+- Blocker indicator.
+- Review indicator.
+- Relevant data entity reference where useful.
+
+### Board behavior
+
+Implement:
+
+- Drag and drop between eligible workflow columns.
+- Reordering within columns.
+- Smooth insertion indicators.
+- Clear drop targets.
+- Appropriate drag overlay.
+- Horizontal board navigation.
+- Controlled edge auto-scroll.
+- Pointer and touch support where feasible.
+- Keyboard-based movement.
+- Accessible alternative move menu.
+- Quick creation within a column.
+- Card inspector.
+- Multi-filter support.
+- Accurate column counts.
+- Collapsible columns.
+- Persistent user view preferences where appropriate.
+
+Use existing libraries if already available.
+
+Do not add a heavy new drag-and-drop dependency without approval.
+
+### Workflow enforcement
+
+A drag operation must invoke the same shared domain command used by all other task views.
+
+Dragging into a column must not bypass business rules.
+
+Examples:
+
+- Moving to review may require acceptance criteria or supporting evidence.
+- Moving to correction may require a reason.
+- Moving to completion may require an authorized reviewer.
+- Moving a blocked task must respect blocker rules.
+- Read-only users cannot mutate board state.
+- An invalid drop must preserve the previous authoritative state.
+- Failed mutations must roll back optimistic UI changes.
+
+Provide concise and helpful feedback.
+
+Do not expose raw technical exceptions to the user.
+
+### Alternative board grouping
+
+Where sensible, support grouping or swimlanes by:
+
+- Assignee.
+- Phase.
+- Team.
+- Work package.
+
+Maintain canonical task identity across all views.
+
+Do not duplicate a task merely because it appears under several related classifications.
+
+---
+
+## 14. Project membership and team integration
+
+Integrate the project with FP-03 organizational capabilities.
+
+Allow authorized users to:
+
+- View project members.
+- View participating teams.
+- Identify the project manager.
+- Identify task responsibilities.
+- Add eligible members.
+- Remove eligible members.
+- Change supported project roles.
+- Assign work to authorized project members.
+
+Respect existing organization, workspace and project membership semantics.
+
+Do not confuse:
+
+- Organizational position.
+- Team membership.
+- Workspace membership.
+- Project membership.
+- Project role.
+- Task responsibility.
+- Data asset responsibility.
+
+Removing a member with unresolved active responsibilities must surface those responsibilities.
+
+Do not silently orphan tasks, reviews or pending decisions.
+
+Use existing reassignment and responsibility transition mechanisms where available.
+
+Do not implement the complete workload scheduling engine yet.
+
+Advanced capacity planning belongs to FP-05B.
+
+---
+
+## 15. Basic project-to-data relationships
+
+Establish the minimal reusable relationship model needed for a data-centric project.
+
+Where existing entities and permissions allow, enable an activity to reference:
+
+- Source.
+- Publisher.
+- Data asset.
+- Dataset.
+- Existing dataset version.
+- Existing processing operation.
+- Existing quality finding.
+- Existing product.
+- Requirement reference where available.
+
+Use typed relationship semantics where supported:
+
+- Input.
+- Output.
+- Reference.
+- Evidence.
+- Dependency.
+
+Preserve the distinction between an asset and a version.
+
+Selecting a specific version must not silently change when a newer version is introduced.
+
+Do not duplicate physical files when adding an existing reference.
+
+Do not grant automatic data access by creating a task relationship.
+
+Do not reveal inaccessible entity names or metadata.
+
+Do not create a replacement data catalog, source atlas or requirements module.
+
+Those belong to FP-06 through FP-08.
+
+---
+
+## 16. Integrate with FP-04 personal operations
+
+Implement real cross-view behavior in Preview Mode.
+
+### Assignment
+
+When a project manager assigns a task:
+
+- The task appears in the assignee's personal workspace.
+- Relevant inbox attention is created.
+- An authorized notification is generated.
+- The task appears in the calendar when it has a deadline.
+- The project history records the assignment.
+
+### Reassignment
+
+When responsibility changes:
+
+- The previous assignee's active-work projection updates.
+- The new assignee receives the appropriate work.
+- Historical activity is preserved.
+- Existing stale notifications do not grant continuing access.
+
+### Review
+
+When work is submitted:
+
+- The reviewer receives an actionable review request.
+- The original task remains visible with the correct state.
+- The reviewer can approve or request correction.
+- The assignee receives the outcome.
+- The task lifecycle updates consistently.
+
+### Collaboration
+
+A discussion on a task must appear in all authorized views of that same task.
+
+Mentions must use the existing notification infrastructure.
+
+Internal discussions remain internal.
+
+### Calendar
+
+A deadline changed in the project view must update the existing personal calendar.
+
+A permitted deadline change in the calendar must update the project view.
+
+Use the existing Jalali/Gregorian and timezone utilities.
+
+Never create an additional calendar implementation.
+
+---
+
+## 17. Correct the existing personal navigation ambiguity
+
+As part of this implementation, make the distinction between personal work and inbox explicit.
+
+Use natural Persian terminology:
+
+- کارهای من: activities and responsibilities the user performs.
+- کارتابل: incoming referrals, questions, reviews, approvals and requests requiring attention.
+
+Avoid showing two conceptually different areas with the same «کارتابل» label.
+
+Preserve existing URLs where possible.
+
+Make this a targeted microcopy and navigation correction, not a redesign of FP-04.
+
+---
+
+## 18. Existing preview data and demonstration quality
+
+Preserve the existing baseline:
+
+- One internal organization.
+- 30 internal members.
+- Six teams.
+- Five client organizations.
+- 12 projects.
+- 80 data assets.
+- 45 sources.
+- 25 requests.
+- 240 tasks.
+- 18 products.
+
+Extend the existing seed relationships without generating a disconnected universe.
+
+Ensure the existing projects exhibit meaningful differences.
+
+Use the existing named projects where available, including:
+
+- اطلس مراکز صنعتی کشور
+- بانک اطلاعاتی نیروگاه‌ها
+- پایش زنجیره تأمین گندم
+- شناسایی مراکز داده
+- بانک اطلاعاتی شرکت‌ها
+- پایش قیمت کالاها
+- توسعه پیکره صوتی فارسی
+- اطلس مراکز لجستیکی
+- استخراج اطلاعات اسناد اقتصادی
+- نقشه مراکز خدمات شهری
+- بانک تصاویر اسناد
+- گراف روابط شرکت‌ها
+
+Each project must feel like a different real data initiative.
+
+Avoid repeated generic task titles.
+
+### Example: industrial atlas
+
+Use meaningful activities such as:
+
+- شناسایی فهرست‌های مرجع واحدهای صنعتی
+- بررسی پوشش جغرافیایی منابع
+- تطبیق شناسه واحدهای صنعتی
+- استانداردسازی نشانی‌ها
+- بررسی مختصات نامعتبر
+- شناسایی رکوردهای تکراری
+- ارزیابی پوشش سه استان
+- آماده‌سازی نسخه قابل تحویل
+
+### Example: Persian audio corpus
+
+Use meaningful activities such as:
+
+- شناسایی منابع صوتی جدید
+- بررسی کیفیت فایل‌های صوتی
+- استخراج فراداده برنامه‌ها
+- شناسایی فایل‌های صوتی تکراری
+- ارزیابی مدت‌زمان قابل استفاده
+- بررسی کیفیت نمونه‌های منتخب
+
+### Example: power plant database
+
+Use meaningful activities such as:
+
+- تطبیق نام نیروگاه‌ها
+- یکسان‌سازی واحد ظرفیت نامی
+- بررسی موقعیت جغرافیایی
+- تطبیق اطلاعات بهره‌بردار
+- بررسی اختلاف ظرفیت منابع
+- اعتبارسنجی نسخه نهایی
+
+Use realistic existing data relationships and deterministic timestamps.
+
+Do not falsify actual external data acquisition.
+
+Do not generate random data during rendering.
+
+Make at least three projects sufficiently detailed for a convincing end-to-end demonstration.
+
+Preserve existing scenarios and actor references where possible.
+
+New user-created records may increase the baseline counts during interaction.
+
+Preview reset must restore the original consistent world.
+
+---
+
+## 19. Required interactive acceptance scenarios
+
+Implement and verify meaningful behavior for at least the following scenarios:
+
+1. Create a new internal project without an external client.
+2. Create an eligible external project.
+3. Edit project details.
+4. Open an existing project from the workspace gallery.
+5. Filter projects by manager and team.
+6. Create an activity directly under a project.
+7. Create a phase and work package.
+8. Move an existing activity into that work package.
+9. Create a subtask.
+10. Prevent a circular parent relationship.
+11. Assign an activity to a specialist.
+12. Confirm it appears in the specialist's personal workspace.
+13. Confirm the corresponding inbox item and notification.
+14. Change the task deadline and verify the personal calendar.
+15. Start the task through the personal workspace.
+16. Verify the project list and Kanban state.
+17. Move an eligible task between Kanban columns.
+18. Reject an unauthorized Kanban transition.
+19. Report and resolve a blocker.
+20. Submit work for review.
+21. Request correction as the reviewer.
+22. Resubmit and approve the activity.
+23. Prevent premature parent completion.
+24. Reference an existing dataset version.
+25. Preserve that specific version reference.
+26. Add an authorized contextual discussion.
+27. Reassign an active task.
+28. Prevent an unauthorized bulk action.
+29. Prevent member removal from silently orphaning work.
+30. Switch between internal and client actors without state leakage.
+31. Confirm read-only users cannot mutate project state.
+32. Confirm personal inbox archiving does not complete project work.
+33. Confirm bookmarks and safe deep-link behavior.
+34. Confirm filtering and selection survive appropriate navigation.
+35. Reset the preview world and verify restored consistency.
+
+Use existing actors including, where their actual permissions permit:
+
+- usr-05 — پویا جعفری
+- usr-12 — مازیار خسروی
+- usr-22 — مهدی توکلی
+- usr-27 — هانیه یوسفی
+- Existing external client actors.
+
+Do not grant broader permissions merely to simplify a demonstration.
+
+---
+
+## 20. Connected Mode
+
+Maintain complete separation between the existing real backend and the preview simulation.
+
+Use authoritative supported project APIs for existing real functionality.
+
+Do not invent endpoints.
+
+Do not modify authoritative OpenAPI.
+
+Do not silently redirect unsupported calls into the preview engine.
+
+Do not fake successful mutations.
+
+Do not send unsupported fields to the backend.
+
+Do not remove existing connected project functionality merely because the preview implementation is richer.
+
+Provide appropriate capability-based availability.
+
+When an existing real API supports only a subset of a form, expose only supported editable fields or clearly explain the limitation before submission.
+
+Unsupported capabilities must remain honestly unavailable.
+
+No preview fixtures, actors, preview routes or preview-only implementations may leak into production builds.
+
+---
+
+## 21. Performance and engineering requirements
+
+The previous FP-04 production build reported:
+
+- Main JavaScript: 845.94 kB.
+- Main CSS: 128.84 kB.
+
+Avoid uncontrolled bundle growth.
+
+The CSS increased materially in the previous package.
+
+Apply the following constraints as part of implementation:
+
+- Lazy-load new project surfaces.
+- Split list, board, work breakdown and project detail boundaries appropriately.
+- Reuse shared project components.
+- Reuse existing typography, spacing and visual primitives.
+- Avoid duplicating inspector styles.
+- Avoid duplicating task status styles.
+- Avoid duplicating the collaboration implementation.
+- Avoid importing preview modules into connected runtime paths.
+- Avoid adding large design-system dependencies.
+- Avoid monolithic page files.
+- Avoid expensive full-world selection on every keystroke.
+- Avoid repeated nested filtering across all tasks and users.
+- Use derived indexes or memoization where warranted.
+- Keep large lists and boards practical for hundreds of activities.
+- Avoid rendering unnecessary hidden panels.
+- Clean up event listeners and drag interaction state.
+
+Target no material unexplained growth in the main entry bundle.
+
+Report the actual production bundle differences after implementation.
+
+Do not perform unrelated global refactoring solely to reduce bundle measurements.
+
+---
+
+## 22. Responsive experience and accessibility
+
+Support:
+
+- 320px.
+- 390px.
+- 768px.
+- 1024px.
+- 1440px.
+- 1920px.
+
+Desktop:
+
+- High-quality dense project tables.
+- Clear hierarchy.
+- Comfortable inspector coexistence.
+- Efficient keyboard-driven interaction.
+
+Tablet:
+
+- Appropriate column reduction.
+- Adaptive inspector presentation.
+- Usable board navigation.
+
+Mobile:
+
+- Task-first presentation.
+- No desktop table squeezed into a phone screen.
+- Dedicated task detail when necessary.
+- Accessible move actions.
+- Practical filtering.
+- No unintended page-level horizontal overflow.
+
+Horizontal movement inside the Kanban board is allowed and expected.
+
+Ensure:
+
+- Correct Persian RTL.
+- Correct English LTR.
+- Logical CSS properties.
+- Bidirectional isolation for technical identifiers.
+- Dark and light consistency.
+- Proper focus restoration.
+- Accessible tree interactions.
+- Accessible drag-and-drop alternatives.
+- Keyboard operation.
+- Clear non-color status indicators.
+- Reduced-motion support.
+
+Keep the existing local Vazirmatn typography.
+
+Use the exact Persian product name «دیتا ریس».
+
+---
+
+## 23. Automated verification
+
+Add meaningful tests covering actual domain behavior.
+
+Required coverage includes:
+
+- Project creation and editing.
+- Workspace authorization.
+- Visibility isolation.
+- Shared task identity.
+- Work breakdown hierarchy.
+- Invalid parent relationships.
+- Task creation.
+- Task assignment.
+- Task reassignment.
+- Workflow transitions.
+- Acceptance criteria enforcement.
+- Review enforcement.
+- Mandatory subtask enforcement.
+- Blocker lifecycle.
+- Kanban transition authorization.
+- Move ordering.
+- Bulk-action validation.
+- Project membership protection.
+- Existing asset version references.
+- Personal workspace synchronization.
+- Inbox synchronization.
+- Calendar synchronization.
+- Notification independence.
+- Client isolation.
+- Read-only behavior.
+- Preview reset.
+- Connected Mode separation.
+- Existing FP-04 regression behavior.
+
+Run existing:
+
+- Typecheck.
+- Lint.
+- Relevant automated tests.
+- Full existing frontend test suite.
+- Production build.
+- Existing localization checks.
+- Existing runtime-mode security checks.
+- Preview leakage checks.
+
+Use browser verification if available.
+
+If browser verification is unavailable, state that explicitly.
+
+Do not claim visual acceptance based solely on unit tests.
+
+Fix implementation defects discovered within this package before reporting completion.
+
+---
+
+## 24. Delivery boundaries
+
+Do not start FP-05B.
+
+Do not implement the complete:
+
+- Gantt scheduling engine.
+- Advanced dependency scheduling.
+- Critical path calculations.
+- Project-level capacity forecasting.
+- Risk management engine.
+- Weighted progress measurement.
+- Contractual delivery management.
+- Project template management.
+- Full asset catalog.
+- Full source atlas.
+- Requirements engineering platform.
+- Client portal.
+
+These are reserved for later packages.
+
+Design the current typed models so those capabilities can be integrated without unnecessary rewrites.
+
+Do not create empty placeholder pages for them.
+
+---
+
+## 25. Final response
+
+Provide a concise Persian engineering completion report.
+
+Include:
+
+1. Implemented project management capabilities.
+2. Routes and principal components.
+3. Changes to the existing shared task model.
+4. Confirmation that FP-04 and FP-05A use one authoritative task representation.
+5. Working cross-view and cross-user interactions.
+6. Project creation and membership behavior.
+7. Working Kanban and work breakdown interactions.
+8. Real API-supported capabilities.
+9. Preview-only capabilities.
+10. Automated test results.
+11. Production build and bundle size differences.
+12. Remaining limitations.
+13. A practical demonstration guide.
+
+The demonstration guide must include actual:
+
+- Actor names.
+- Project names.
+- Task titles.
+- Navigation paths.
+- Expected state transitions.
+- Cross-user verification steps.
+
+Do not generate extensive management documentation.
+
+Do not spend time on a separate preliminary audit.
+
+Do not stop after producing an implementation plan.
+
+Implement FP-05A now and stop before FP-05B.

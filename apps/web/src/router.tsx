@@ -6,7 +6,7 @@ import { RouteErrorBoundary, RouteLoadingFallback } from './shared/ui/RouteBound
 
 const StatusPage = lazy(() => import('./features/status/StatusPage').then((m) => ({ default: m.StatusPage })))
 const WorkspacePage = lazy(() => import('./features/projects/WorkspacePages').then((m) => ({ default: m.WorkspacePage })))
-const ProjectPage = lazy(() => import('./features/projects/WorkspacePages').then((m) => ({ default: m.ProjectPage })))
+const ProjectPage = lazy(() => import('./features/projects/ProjectWorkspacePage').then((m) => ({ default: m.ProjectWorkspacePage })))
 const SignInPage = lazy(() => import('./features/identity/IdentityPages').then((m) => ({ default: m.SignInPage })))
 const AuthCallbackPage = lazy(() => import('./features/identity/IdentityPages').then((m) => ({ default: m.AuthCallbackPage })))
 const AccessDeniedPage = lazy(() => import('./features/identity/IdentityPages').then((m) => ({ default: m.AccessDeniedPage })))
@@ -26,10 +26,21 @@ const PipelinesPage = lazy(() => import('./features/pipelines/PipelinesPage').th
 const ProductsPage = lazy(() => import('./features/products/ProductsPage').then((m) => ({ default: m.ProductsPage })))
 const SchedulesPage = lazy(() => import('./features/catalog/SchedulesPage').then((m) => ({ default: m.SchedulesPage })))
 const AdminPage = lazy(() => import('./features/admin/AdminPage').then((m) => ({ default: m.AdminPage })))
-const GlobalProjectsPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalProjectsPage })))
+const GlobalProjectsPage = lazy(() => import('./features/projects/ProjectPortfolioPage').then((m) => ({ default: m.ProjectPortfolioPage })))
 const GlobalCatalogPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalCatalogPage })))
-const GlobalSourcesPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.GlobalSourcesPage })))
-const MyWorkPage = lazy(() => import('./features/global/GlobalPages').then((m) => ({ default: m.MyWorkPage })))
+const SourceAtlasPage = lazy(() => import('./features/sources/SourceAtlasPage').then((m) => ({ default: m.SourceAtlasPage })))
+const SourceComparePage = lazy(() => import('./features/sources/SourceComparePage').then((m) => ({ default: m.SourceComparePage })))
+const SourceQueuePage = lazy(() => import('./features/sources/SourceQueuePage').then((m) => ({ default: m.SourceQueuePage })))
+const SourceMonitoringPage = lazy(() => import('./features/sources/SourceMonitoringPage').then((m) => ({ default: m.SourceMonitoringPage })))
+const SourcePlanningPage = lazy(() => import('./features/sources/SourcePlanningPage').then((m) => ({ default: m.SourcePlanningPage })))
+const SourceProfilePage = lazy(() => import('./features/sources/SourceProfilePage').then((m) => ({ default: m.SourceProfilePage })))
+const PublishersDirectoryPage = lazy(() => import('./features/sources/PublishersDirectoryPage').then((m) => ({ default: m.PublishersDirectoryPage })))
+const PersonalDailyPage = lazy(() => import('./features/personal/PersonalDailyPage').then((m) => ({ default: m.PersonalDailyPage })))
+const InboxPage = lazy(() => import('./features/personal/InboxPage').then((m) => ({ default: m.InboxPage })))
+const DecisionsPage = lazy(() => import('./features/personal/DecisionsPage').then((m) => ({ default: m.DecisionsPage })))
+const CalendarPage = lazy(() => import('./features/personal/CalendarPage').then((m) => ({ default: m.CalendarPage })))
+const BookmarksPage = lazy(() => import('./features/personal/BookmarksPage').then((m) => ({ default: m.BookmarksPage })))
+const NotificationsPage = lazy(() => import('./features/personal/NotificationsPage').then((m) => ({ default: m.NotificationsPage })))
 
 function withBoundary(element: ReactNode) {
   return (
@@ -49,10 +60,21 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/overview" replace /> },
       { path: 'overview', element: withBoundary(<StatusPage />) },
-      { path: 'my-work', element: withBoundary(<MyWorkPage />) },
+      { path: 'my-work', element: withBoundary(<PersonalDailyPage />) },
+      { path: 'inbox', element: withBoundary(<InboxPage />) },
+      { path: 'decisions', element: withBoundary(<DecisionsPage />) },
+      { path: 'calendar', element: withBoundary(<CalendarPage />) },
+      { path: 'bookmarks', element: withBoundary(<BookmarksPage />) },
+      { path: 'notifications', element: withBoundary(<NotificationsPage />) },
       { path: 'projects', element: withBoundary(<GlobalProjectsPage />) },
       { path: 'catalog', element: withBoundary(<GlobalCatalogPage />) },
-      { path: 'sources', element: withBoundary(<GlobalSourcesPage />) },
+      { path: 'sources', element: withBoundary(<SourceAtlasPage />) },
+      { path: 'sources/queue', element: withBoundary(<SourceQueuePage />) },
+      { path: 'sources/compare', element: withBoundary(<SourceComparePage />) },
+      { path: 'sources/monitoring', element: withBoundary(<SourceMonitoringPage />) },
+      { path: 'sources/planning', element: withBoundary(<SourcePlanningPage />) },
+      { path: 'sources/:sourceId', element: withBoundary(<SourceProfilePage />) },
+      { path: 'publishers', element: withBoundary(<PublishersDirectoryPage />) },
       { path: '_identity/probe', element: withBoundary(<AuthorizationPage />) },
       { path: 'workspaces', element: withBoundary(<WorkspacePage />) },
       { path: 'workspaces/:workspaceId', element: withBoundary(<WorkspacePage />) },
