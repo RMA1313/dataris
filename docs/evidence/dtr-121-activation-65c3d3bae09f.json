@@ -1,0 +1,44 @@
+{
+  "task": "DTR-121",
+  "environment": "dataris-public-pilot",
+  "activated_at": "2026-12-24",
+  "source": {
+    "git_revision": "65c3d3bae09f",
+    "dirty": true,
+    "fingerprint": "e9102c59d8a2550832de957506a139a2eac69e803cb23e0bc8beffd44b81581d"
+  },
+  "images": {
+    "api": {
+      "previous": "sha256:0b33a2be54ed8a8f0f4f2a3cbae5f4bd282811628206d86022efc7bdddf75d8d",
+      "current": "sha256:d1004855885479dc60d8baa89df049823532b4318b8324e50d7ae233f52e7987"
+    },
+    "airflow": {
+      "previous": "sha256:93c3a871219d5ebd2f9c9e89ada5b7e14ac2d5ebbd1e477fefa1dbdfaaf28c55",
+      "current": "sha256:b980998c6402630fa3d4152a6be1843db044843f0ffe511c608b6f957134c076"
+    }
+  },
+  "health": {
+    "api": "healthy",
+    "airflow_api_server": "healthy",
+    "airflow_scheduler": "healthy",
+    "airflow_dag_processor": "healthy",
+    "postgres": "healthy",
+    "keycloak": "healthy",
+    "frontend": "healthy"
+  },
+  "database": {
+    "applied_revision": "0043_data_requirements",
+    "migration_applied_by_acceptance": false
+  },
+  "verification": {
+    "migration_head_and_chain": "passed",
+    "windows_tls_verify_full": "passed",
+    "api_openapi_and_managed_processing_regressions": "56 passed, 35 postgres tests deselected",
+    "error_redaction_regression": "passed; exception message removed from server error logs",
+    "live_managed_gold": "not_run",
+    "live_multistage_pipeline": "not_run",
+    "live_failure_retry_and_recovery": "not_run"
+  },
+  "authenticated_workspace_api_smoke": "passed; read-only",
+  "retained_synthetic_acceptance_records": []
+}

@@ -1312,8 +1312,8 @@ def test_cancellation_reconciliation_preserves_active_and_unknown_owners(
                 )
             )
 
-    monkeypatch.setattr(operations, "_airflow_run", lambda *_: {"state": "failed"})
-    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_: ["failed"])
+    monkeypatch.setattr(operations, "_airflow_run", lambda *_args, **_kwargs: {"state": "failed"})
+    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_args, **_kwargs: ["failed"])
     request = journey["client"]
 
     def endpoint(operation_id):
@@ -1429,8 +1429,8 @@ def test_recover_action_confirms_persisted_terminated_attempt_idempotently(
             )
         )
 
-    monkeypatch.setattr(operations, "_airflow_run", lambda *_: {"state": "failed"})
-    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_: ["failed"])
+    monkeypatch.setattr(operations, "_airflow_run", lambda *_args, **_kwargs: {"state": "failed"})
+    monkeypatch.setattr(operations, "_airflow_task_states", lambda *_args, **_kwargs: ["failed"])
     monkeypatch.setattr(operations, "_process_owner_state", lambda *_: "confirmed_terminated")
     monkeypatch.setattr(
         operations, "classify_execution", lambda *_args, **_kwargs: "confirmed_terminated"

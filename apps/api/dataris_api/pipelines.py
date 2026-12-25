@@ -39,6 +39,11 @@ router.dependencies.append(Depends(authenticate_request))
 
 
 def _update_run_status(connection: Any, run_id: uuid.UUID, now: datetime) -> str:
+    current = connection.execute(
+        select(pipeline_runs.c.status).where(pipeline_runs.c.id == run_id).with_for_update()
+    ).scalar_one_or_none()
+    if current in {"succeeded", "failed", "cancelled"}:
+        return current
     states = list(
         connection.execute(
             select(pipeline_run_nodes.c.status).where(pipeline_run_nodes.c.run_id == run_id)
@@ -59,7 +64,7 @@ def _update_run_status(connection: Any, run_id: uuid.UUID, now: datetime) -> str
     )
     connection.execute(
         update(pipeline_runs)
-        .where(pipeline_runs.c.id == run_id)
+        .where(pipeline_runs.c.id == run_id, pipeline_runs.c.status.in_(("queued", "running")))
         .values(status=status, updated_at=now)
     )
     return status
@@ -470,6 +475,39 @@ def execute_node(connection_factory: Any, run_id: uuid.UUID, node_id: str) -> di
                     connection_factory, operation_id=operation_id, attempt=1
                 )
                 output_ids = result.get("output_asset_ids", [result.get("asset_id")])
+            with connection_factory() as connection:
+                operation = connection.execute(
+                    select(
+                        application_operations.c.status, application_operations.c.output_asset_ids
+                    ).where(application_operations.c.id == operation_id)
+                ).one_or_none()
+                if operation is not None and operation.status == "succeeded":
+                    output_ids = operation.output_asset_ids
+                    registered = (
+                        connection.execute(
+                            select(assets.c.id)
+                            .join(
+                                project_datasets,
+                                project_datasets.c.dataset_id == assets.c.dataset_id,
+                            )
+                            .where(
+                                assets.c.id.in_([uuid.UUID(str(value)) for value in output_ids]),
+                                assets.c.state == "finalized",
+                                project_datasets.c.project_id == claim["project_id"],
+                                project_datasets.c.enabled.is_(True),
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                else:
+                    registered = []
+            if operation is None or operation.status != "succeeded":
+                raise RuntimeError("Managed operation did not reach successful terminal state")
+            if not output_ids or any(value is None for value in output_ids):
+                raise RuntimeError("Managed operation returned no valid output assets")
+            if len(registered) != len(set(output_ids)):
+                raise RuntimeError("Managed operation outputs are not finalized in this project")
         output_ids = [str(value) for value in output_ids]
         with connection_factory() as connection, connection.begin():
             connection.execute(
@@ -864,6 +902,14 @@ def _pipeline_airflow_run_id(run_id: uuid.UUID) -> str:
 
 def _dispatch_pipeline(request: Request, run_id: uuid.UUID) -> None:
     """Submit the persisted application run under its stable Airflow identity."""
+    with request.app.state.engine.connect() as connection:
+        run = connection.execute(
+            select(pipeline_runs.c.status).where(pipeline_runs.c.id == run_id)
+        ).scalar_one_or_none()
+    if run is None:
+        raise ValueError("Pipeline run not found")
+    if run in {"succeeded", "failed", "cancelled"}:
+        return
     dispatcher = getattr(request.app.state, "pipeline_dispatch", None)
     if dispatcher is not None:
         dispatcher(_pipeline_airflow_run_id(run_id), run_id)
@@ -1352,6 +1398,39 @@ def get_run(workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, r
         "run": PipelineRunView.model_validate(dict(row)),
         "nodes": [PipelineRunNodeView.model_validate(dict(node)) for node in nodes],
     }
+
+
+@router.post(
+    "/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/dispatch",
+    status_code=202,
+)
+def redispatch_run(
+    workspace_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID, request: Request
+):
+    _scope(request, workspace_id, project_id, "project:execute")
+    if not request.app.state.csrf_valid(request, request.state.session):
+        raise HTTPException(403, "CSRF validation failed")
+    with request.app.state.engine.connect() as connection:
+        row = connection.execute(
+            select(pipeline_runs.c.status)
+            .join(pipelines, pipelines.c.id == pipeline_runs.c.pipeline_id)
+            .where(
+                pipeline_runs.c.id == run_id,
+                pipelines.c.project_id == project_id,
+                pipelines.c.workspace_id == workspace_id,
+            )
+        ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Pipeline run not found")
+    if row.status not in {"queued", "running"}:
+        raise HTTPException(409, "Only nonterminal pipeline runs can be redispatched")
+    try:
+        _dispatch_pipeline(request, run_id)
+    except Exception as error:
+        raise HTTPException(
+            503, "Pipeline dispatch remains uncertain; retry the same run"
+        ) from error
+    return {"run_id": str(run_id), "status": row.status, "dispatch": "submitted"}
 
 
 @router.get("/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/history")

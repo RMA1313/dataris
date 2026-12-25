@@ -1,0 +1,40 @@
+{
+  "executed_scenarios": [
+    "managed-silver"
+  ],
+  "execution_id": "7a2b24b58c074fefb817ade3f2f0d91a",
+  "failed_scenarios": {},
+  "missing_scenarios": [],
+  "passed_scenarios": [
+    "managed-silver"
+  ],
+  "project": "dataris-verify-7a2b24b58c07",
+  "requested_scenarios": [
+    "managed-silver"
+  ],
+  "result": 0,
+  "scenario_details": {
+    "managed-silver": {
+      "byte_size": 1916,
+      "expected_rows": [
+        {
+          "region": "north",
+          "value": 1
+        },
+        {
+          "region": "south",
+          "value": 2
+        }
+      ],
+      "lineage_execution_id": "f023ed28-5a57-4f61-9fe7-a9a09edbf21f",
+      "operation_id": "083295e9-df26-4fd3-b4b8-0203acd8360d",
+      "output_asset_id": "0b101dea-5017-4e91-9aa6-ae7788e42b5f",
+      "output_path": "silver/420035496c1625729a6582d60e5aeb6b0564058b284a6d472728985de08404de.parquet",
+      "quota_state": "committed",
+      "recipe_revision": 1,
+      "row_count": 2,
+      "schema": "region: string\nvalue: int64\n__dataris_source_record_ordinal: int64 not null\n__dataris_source_line_start: int64 not null\n__dataris_source_line_end: int64 not null",
+      "sha256": "c0384673c7eec608cb8419ffb19a20ed982cb7c56ce109b0c7ea6dab66f2f723"
+    }
+  }
+}

@@ -2160,7 +2160,14 @@ def redispatch_operation(
                 raise HTTPException(409, "Operation cancellation or dispatch already claimed it")
             _authorized_worker(connection, operation)
         else:
-            if operation["kind"] in {"url", "api"}:
+            reservation_purpose = {
+                "bronze": "bronze_outputs",
+                "url": "bronze_outputs",
+                "api": "bronze_outputs",
+                "silver": "silver_outputs",
+                "gold": "gold_outputs",
+            }.get(operation["kind"])
+            if reservation_purpose is not None:
                 operation_limit = connection.execute(
                     select(project_storage_quotas.c.operation_limit_bytes).where(
                         project_storage_quotas.c.project_id == project_id
@@ -2172,7 +2179,7 @@ def redispatch_operation(
                     connection,
                     project_id,
                     str(operation_id),
-                    "bronze_outputs",
+                    reservation_purpose,
                     operation_limit,
                 )
             connection.execute(

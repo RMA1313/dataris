@@ -74,8 +74,8 @@ def execute_managed_gold(
             op is None
             or op["kind"] != "gold"
             or op["status"] != "queued"
-            or op["attempt"] != 0
-            or attempt != 1
+            or attempt < 1
+            or op["attempt"] != attempt - 1
             or op["cancellation_requested_at"] is not None
             or op["airflow_run_id"] != f"dataris_{operation_id.hex}_attempt_{attempt}"
         ):
@@ -159,7 +159,7 @@ def execute_managed_gold(
             .where(
                 application_operations.c.id == operation_id,
                 application_operations.c.status == "queued",
-                application_operations.c.attempt == 0,
+                application_operations.c.attempt == attempt - 1,
             )
             .values(status="running", attempt=attempt, updated_at=func.now())
         )

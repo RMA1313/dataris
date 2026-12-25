@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import secrets
@@ -40,7 +41,12 @@ def test_migration_revision_ids_fit_alembic_version_column_and_chain_is_intact()
     revisions = list(scripts.walk_revisions())
     assert revisions
     assert all(len(revision.revision) <= 32 for revision in revisions)
-    assert scripts.get_current_head() == "0042_managed_product_operations"
+    assert scripts.get_heads() == ["0043_data_requirements"]
+    revision_by_id = {revision.revision: revision for revision in revisions}
+    assert revision_by_id["0043_data_requirements"].down_revision == (
+        "0042_managed_product_operations"
+    )
+    assert revision_by_id["0042_managed_product_operations"].down_revision == ("0041_data_products")
 
 
 class _IsolatedPostgres(tuple):
@@ -73,7 +79,7 @@ def _write_test_tls_certificates(certificate_directory: Path) -> None:
         .sign(ca_key, hashes.SHA256())
     )
     server_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    server_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    server_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
     server_certificate = (
         x509.CertificateBuilder()
         .subject_name(server_name)
@@ -83,7 +89,10 @@ def _write_test_tls_certificates(certificate_directory: Path) -> None:
         .not_valid_before(now - timedelta(minutes=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     (certificate_directory / "ca.crt").write_bytes(
@@ -399,7 +408,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text(f'SELECT version_num FROM "{operations_schema}".dataris_alembic_version')  # noqa: S608
                 ).scalar_one()
-                == "0042_managed_product_operations"
+                == "0043_data_requirements"
             )
             for purpose in (
                 "derived_outputs",
@@ -454,7 +463,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 connection.execute(
                     text("SELECT version_num FROM dataris_alembic_version")
                 ).scalar_one()
-                == "0042_managed_product_operations"
+                == "0043_data_requirements"
             )
             assert set(inspect(connection).get_table_names()) == {
                 "dataris_alembic_version",
@@ -522,6 +531,12 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 "project_storage_quotas",
                 "project_storage_reservations",
                 "storage_transfers",
+                "data_requirements",
+                "requirement_dataset_mappings",
+                "requirement_source_mappings",
+                "requirement_coverage_reviews",
+                "source_candidates",
+                "requirement_source_candidates",
             }
             assert any(
                 item["name"] == "ix_data_product_product"
@@ -592,7 +607,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
             revision = connection.execute(
                 text("SELECT version_num FROM dataris_alembic_version")
             ).scalar_one()
-            assert revision == "0042_managed_product_operations"
+            assert revision == "0043_data_requirements"
             assert "layer_acceptance_decisions" in inspector.get_table_names(schema=schema)
             assert "data_product_versions" in inspector.get_table_names(schema=schema)
             assert {"application_workspaces", "application_workspace_projects"} <= set(
@@ -682,7 +697,7 @@ def test_migrations_against_postgres(tmp_path: Path) -> None:
                 ),
                 {"schema": schema},
             ).scalar_one()
-            assert rows == 64
+            assert rows == 70
         with engine.connect() as connection:
             assert _schema_signature(connection, empty_schema) == _schema_signature(
                 connection, schema
@@ -978,7 +993,7 @@ def _verify_postgres_tls_connection(
         )
         trusted_settings = DatabaseSettings.from_mapping(
             {
-                "host": "localhost",
+                "host": "127.0.0.1",
                 "port": port,
                 "database": "dataris_test",
                 "username": "dataris_test",
@@ -990,7 +1005,7 @@ def _verify_postgres_tls_connection(
         )
         wrong_hostname = DatabaseSettings.from_mapping(
             {
-                "host": "127.0.0.1",
+                "host": "localhost",
                 "port": port,
                 "database": "dataris_test",
                 "username": "dataris_test",
@@ -1002,7 +1017,7 @@ def _verify_postgres_tls_connection(
         )
         untrusted_settings = DatabaseSettings.from_mapping(
             {
-                "host": "localhost",
+                "host": "127.0.0.1",
                 "port": port,
                 "database": "dataris_test",
                 "username": "dataris_test",

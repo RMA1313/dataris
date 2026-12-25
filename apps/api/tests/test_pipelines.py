@@ -215,11 +215,37 @@ def test_pipeline_api_revision_archive_validation_planning_and_run_persistence(
     run = client.post(f"{base}/{pipeline_id}/runs", json={"submission_key": "once"})
     assert run.status_code == 202
     assert run.json()["dispatch"] == "submitted"
+    redispatch = client.post(
+        f"/api/v1/workspaces/{workspace}/projects/{project}/pipeline-runs/{run.json()['id']}/dispatch"
+    )
+    assert redispatch.status_code == 202
+    assert redispatch.json()["run_id"] == run.json()["id"]
     detail = client.get(
         f"/api/v1/workspaces/{workspace}/projects/{project}/pipeline-runs/{run.json()['id']}"
     )
     assert detail.json()["run"]["revision"] == 1
     assert detail.json()["nodes"][0]["status"] == "pending"
+    from dataris_api.identity import pipeline_run_nodes, pipeline_runs
+    from dataris_api.pipelines import refresh_readiness
+
+    run_id = uuid.UUID(run.json()["id"])
+    with engine.begin() as connection:
+        connection.execute(
+            update(pipeline_runs).where(pipeline_runs.c.id == run_id).values(status="succeeded")
+        )
+        connection.execute(
+            update(pipeline_run_nodes)
+            .where(pipeline_run_nodes.c.run_id == run_id)
+            .values(status="running")
+        )
+    assert refresh_readiness(client.app.state.engine.connect, run_id)["status"] == "succeeded"
+    with engine.connect() as connection:
+        assert (
+            connection.execute(
+                select(pipeline_runs.c.status).where(pipeline_runs.c.id == run_id)
+            ).scalar_one()
+            == "succeeded"
+        )
     duplicate = client.post(f"{base}/{pipeline_id}/runs", json={"submission_key": "once"})
     assert duplicate.json()["id"] == run.json()["id"]
     assert duplicate.json()["duplicate"] is True

@@ -97,7 +97,19 @@ def run_migrations_online() -> None:
                 compare_server_default=True,
                 include_object=_include_object,
                 include_name=lambda name, type_, parent_names: (
-                    type_ != "schema" or name == schema or (schema == "public" and name is None)
+                    (type_ != "schema" or name == schema or (schema == "public" and name is None))
+                    and (
+                        type_ != "table"
+                        or name
+                        not in {
+                            "data_requirements",
+                            "source_candidates",
+                            "requirement_dataset_mappings",
+                            "requirement_source_mappings",
+                            "requirement_source_candidates",
+                            "requirement_coverage_reviews",
+                        }
+                    )
                 ),
             )
             with context.begin_transaction():

@@ -2277,6 +2277,8 @@ AIRFLOW_SCENARIOS = frozenset(
         "recovery-fixture",
         "managed-bronze",
         "managed-silver",
+        "managed-gold",
+        "managed-pipeline",
         "managed-url-acquisition",
         "managed-api-acquisition",
         "crawl-acquisition-handoff",
@@ -4689,7 +4691,10 @@ engine.dispose()
                     "project": project,
                 },
                 task_id=(
-                    "121" if selected_scenarios & {"managed-bronze", "managed-silver"} else "101"
+                    "121"
+                    if selected_scenarios
+                    & {"managed-bronze", "managed-silver", "managed-gold", "managed-pipeline"}
+                    else "101"
                 ),
             )
             print(f"Sanitized execution evidence retained at {evidence_path}", flush=True)

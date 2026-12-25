@@ -1,0 +1,53 @@
+{
+  "executed_scenarios": [
+    "managed-bronze",
+    "managed-silver"
+  ],
+  "execution_id": "48772ddfd1b74c9ba5e4929151fc1ab1",
+  "failed_scenarios": {},
+  "missing_scenarios": [],
+  "passed_scenarios": [
+    "managed-bronze",
+    "managed-silver"
+  ],
+  "project": "dataris-verify-48772ddfd1b7",
+  "requested_scenarios": [
+    "managed-bronze",
+    "managed-silver"
+  ],
+  "result": 0,
+  "scenario_details": {
+    "managed-bronze": {
+      "byte_size": 7439,
+      "input_sha256": "b6cab6b7fad7539e91afc2b173c32caddbf5aa1dea2f5a38e40d401deccf9d8a",
+      "operation_id": "850d2d52-7f1f-403a-bbb8-3d23ef89688f",
+      "output_asset_id": "d8e3d95d-e37e-46a3-8da8-d4eb5bfdf01c",
+      "output_path": "bronze/0a386c10-1fa4-4c4f-8454-7d65c49b67f0.json",
+      "processing_execution_id": "0a386c10-1fa4-4c4f-8454-7d65c49b67f0",
+      "quota_state": "committed",
+      "sha256": "48fcdc2d1da0140ab1bb43004dfd7162bae14507df130f4debf080cb6c2207f9"
+    },
+    "managed-silver": {
+      "byte_size": 1916,
+      "expected_rows": [
+        {
+          "region": "north",
+          "value": 1
+        },
+        {
+          "region": "south",
+          "value": 2
+        }
+      ],
+      "lineage_execution_id": "ce461e8a-d63b-4ebc-8a97-cf7d6bf6e036",
+      "operation_id": "5a447d8d-a749-4dd8-8a57-6ccd86d783dd",
+      "output_asset_id": "efa19324-2dd9-41a0-922b-f2f2b362505e",
+      "output_path": "silver/8b2b9ed4fcdfe801e21488c2aefbb315bf573d23f4916c03246ceaa3c4d4834a.parquet",
+      "quota_state": "committed",
+      "recipe_revision": 1,
+      "row_count": 2,
+      "schema": "region: string\nvalue: int64\n__dataris_source_record_ordinal: int64 not null\n__dataris_source_line_start: int64 not null\n__dataris_source_line_end: int64 not null",
+      "sha256": "c0384673c7eec608cb8419ffb19a20ed982cb7c56ce109b0c7ea6dab66f2f723"
+    }
+  }
+}

@@ -62,7 +62,7 @@ try {
   }
   await page.goto(`${config.WEB_ORIGIN}/overview`)
   await page.getByRole('combobox', { name: 'زبان' }).selectOption('en')
-  await page.getByRole('heading', { name: 'System overview' }).waitFor()
+  await page.getByRole('heading', { name: 'Home' }).waitFor()
   await page.reload({ waitUntil: 'domcontentloaded' })
   assert.equal(await page.locator('html').getAttribute('dir'), 'ltr', 'English preference persists through authenticated refresh')
   for (const route of routePaths) {

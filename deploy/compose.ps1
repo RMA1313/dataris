@@ -3,7 +3,7 @@ param(
     [ValidateSet(
         'setup', 'start', 'start-retained', 'validate-config', 'validate-ingress-config', 'start-ingress', 'stop-ingress', 'stop', 'status', 'ready', 'logs',
         'credentials', 'bootstrap-admin', 'initialize-airflow', 'migrate-registry',
-        'recreate-airflow', 'recreate-application', 'backup', 'verify-backup',
+        'recreate-airflow', 'recreate-application', 'activate-backend', 'backup', 'verify-backup',
         'doctor', 'verify-focused', 'verify-browser', 'verify-full', 'recover-verification'
     )]
     [string]$Action,
@@ -232,6 +232,25 @@ function Invoke-DeploymentCompose {
         [Parameter(Mandatory = $true)][string[]]$ComposeArguments
     )
 
+    $Revision = (& git -C $RepositoryRoot rev-parse --short=12 HEAD).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $Revision) { throw 'Could not identify the current Git revision.' }
+    $Changes = @(& git -C $RepositoryRoot status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the current Git working tree.' }
+    $Dirty = if ($Changes.Count) { 'true' } else { 'false' }
+    $Inputs = [System.Collections.Generic.List[string]]::new()
+    foreach ($Relative in @('src/dataris', 'apps/api', 'airflow/dags', 'airflow/config', 'pyproject.toml', 'uv.lock', 'apps/api/Dockerfile', 'airflow/Dockerfile')) {
+        $Path = Join-Path $RepositoryRoot $Relative
+        $Files = if (Test-Path -LiteralPath $Path -PathType Container) { Get-ChildItem -LiteralPath $Path -Recurse -File | Sort-Object FullName } else { @(Get-Item -LiteralPath $Path) }
+        foreach ($File in $Files) {
+            $RelativePath = [System.IO.Path]::GetRelativePath($RepositoryRoot, $File.FullName).Replace('\', '/')
+            $Inputs.Add("$RelativePath`0$((Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLowerInvariant())`n")
+        }
+    }
+    $FingerprintBytes = [System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes(($Inputs -join '')))
+    $Fingerprint = [Convert]::ToHexString($FingerprintBytes).ToLowerInvariant()
+    $env:DATARIS_SOURCE_REVISION = $Revision
+    $env:DATARIS_SOURCE_DIRTY = $Dirty
+    $env:DATARIS_SOURCE_FINGERPRINT = $Fingerprint
     & docker compose --project-name $DeploymentProjectName --env-file $EnvironmentFile --file $ComposeFile @ComposeArguments
     if ($LASTEXITCODE -ne 0) {
         throw "Docker Compose failed for the canonical $DeploymentProjectName project (exit $LASTEXITCODE)."
@@ -553,5 +572,10 @@ switch ($Action) {
     }
     'recreate-application' {
         Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--build', '--wait', '--wait-timeout', '300', 'api', 'frontend')
+    }
+    'activate-backend' {
+        Initialize-AirflowPasswordFile
+        Invoke-DeploymentCompose -ComposeArguments @('--profile', 'operations', 'build', 'api', 'airflow-init')
+        Invoke-DeploymentCompose -ComposeArguments @('up', '-d', '--no-deps', '--force-recreate', '--wait', '--wait-timeout', '300', 'api', 'airflow-api-server', 'airflow-scheduler', 'airflow-dag-processor')
     }
 }

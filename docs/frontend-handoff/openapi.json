@@ -10714,6 +10714,68 @@
         "summary": "Cancel Run"
       }
     },
+    "/api/v1/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/dispatch": {
+      "post": {
+        "operationId": "redispatch_run_api_v1_workspaces__workspace_id__projects__project_id__pipeline_runs__run_id__dispatch_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "description": "Open-ended JSON object; fields are defined by the runtime domain record.",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Redispatch Run"
+      }
+    },
     "/api/v1/workspaces/{workspace_id}/projects/{project_id}/pipeline-runs/{run_id}/history": {
       "get": {
         "operationId": "run_history_api_v1_workspaces__workspace_id__projects__project_id__pipeline_runs__run_id__history_get",

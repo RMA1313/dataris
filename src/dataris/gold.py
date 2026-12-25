@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import duckdb
 
@@ -180,7 +180,12 @@ def _execute_loaded_integration(
 
     logical_output_id, run_id, internal_operation_id = uuid4(), uuid4(), uuid4()
     if application_operation_id is not None:
-        run_id = application_operation_id
+        if application_attempt is None or application_attempt < 1:
+            raise IntegrationError("Managed Gold attempt identity is invalid")
+        run_id = uuid5(
+            UUID("d2ae6c5a-d0fa-45f6-a6b8-d1d628a34010"),
+            f"{application_operation_id}:{application_attempt}",
+        )
         internal_operation_id = application_operation_id
     remote_output = output_root.storage_type == "object_storage"
     if remote_output:
